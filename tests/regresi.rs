@@ -3380,6 +3380,44 @@ fungsi utama() -> bil {
 }
 
 #[test]
+fn ambil_dan_kurung_bersarang_memuat_ulang_bidang() {
+    let program = |panggil: &str| {
+        format!(
+            r#"
+struk Kotak {{
+    isi: Daftar<bil>,
+}}
+fungsi isi_baru(s: &ubah Kotak) -> bil {{
+    ubah baru: Daftar<bil> = daftar();
+    tambah(&ubah baru, 42);
+    s.isi = baru;
+    kembali 0
+}}
+fungsi utama() -> bil {{
+    ubah s = Kotak {{ isi: daftar() }};
+    tetap r = &ubah s;
+    tetap refs = [&r.isi];
+    cetak({panggil});
+    cetak(r.isi[0]);
+    kembali 0
+}}
+"#
+        )
+    };
+    let k = sama_di_dua_mesin(
+        "ambil-bersarang-ganti-bidang",
+        &program("ambil(ambil(refs, 0), isi_baru(r))"),
+    );
+    assert_eq!(k, "42\n42\n");
+
+    let k = sama_di_dua_mesin(
+        "kurung-bersarang-ganti-bidang",
+        &program("ambil(refs, 0)[isi_baru(r)]"),
+    );
+    assert_eq!(k, "42\n42\n");
+}
+
+#[test]
 fn ambil_larik_di_dalam_daftar_memakai_salinan_awal() {
     let k = sama_di_dua_mesin(
         "ambil-larik-dalam-daftar",

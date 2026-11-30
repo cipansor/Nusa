@@ -654,7 +654,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # 152 uji (148 regresi + 4 unit; penafsir + biner bila LLVM ada)
+cargo test                 # 153 uji (149 regresi + 4 unit; penafsir + biner bila LLVM ada)
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -665,8 +665,8 @@ artifact release.
 ```
 running 4 tests
 test result: ok. 4 passed; 0 failed
-running 148 tests
-test result: ok. 148 passed; 0 failed
+running 149 tests
+test result: ok. 149 passed; 0 failed
 ringkasan uji: 60 lulus, 0 gagal
 ```
 

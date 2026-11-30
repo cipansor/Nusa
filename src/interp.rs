@@ -35,6 +35,7 @@ pub enum Nilai {
         muatan: Option<Box<Nilai>>,
     },
     Ref(Sel),
+    RefTempat(TempatRef),
     Kosong,
 }
 
@@ -45,12 +46,19 @@ pub struct Mati {
 
 type Hasil<T> = Result<T, Mati>;
 
+#[derive(Clone)]
 enum Proyeksi {
     Medan(usize),
     Indeks(i64),
 }
 
 struct TempatTerurai {
+    akar: Sel,
+    proyeksi: Vec<Proyeksi>,
+}
+
+#[derive(Clone)]
+pub struct TempatRef {
     akar: Sel,
     proyeksi: Vec<Proyeksi>,
 }
@@ -284,18 +292,19 @@ impl<'a> Interp<'a> {
 
     /// Membaca nilai dari sel, mengikuti satu lapis referensi.
     fn baca_sel(&self, s: &Sel) -> Nilai {
-        let v = s.borrow().clone();
+        self.ikut_satu(s.borrow().clone())
+    }
+
+    fn ikut_satu(&self, v: Nilai) -> Nilai {
         match v {
             Nilai::Ref(dalam) => dalam.borrow().clone(),
+            Nilai::RefTempat(t) => self.baca_ref(&t, 0).unwrap_or(Nilai::Kosong),
             lain => lain,
         }
     }
 
     fn baca(&self, v: &Nilai) -> Nilai {
-        match v {
-            Nilai::Ref(s) => s.borrow().clone(),
-            lain => lain.clone(),
-        }
+        self.ikut_satu(v.clone())
     }
 
     // ---- bilangan --------------------------------------------------------
@@ -697,6 +706,10 @@ impl<'a> Interp<'a> {
                 let dalam = s.borrow().clone();
                 self.unsur(&dalam, i, baris)
             }
+            Nilai::RefTempat(t) => {
+                let dalam = self.baca_ref(t, baris)?;
+                self.unsur(&dalam, i, baris)
+            }
             _ => Err(self.mati("nilai ini tidak dapat diindeks".into())),
         }
     }
@@ -732,11 +745,16 @@ impl<'a> Interp<'a> {
                 let dalam = s.borrow().clone();
                 self.tulis_unsur(&dalam, i, v, baris)
             }
+            Nilai::RefTempat(t) => {
+                let mut t = t.clone();
+                t.proyeksi.push(Proyeksi::Indeks(i));
+                self.tulis_ref(&t, v, baris)
+            }
             _ => Err(self.mati("nilai ini tidak dapat diindeks".into())),
         }
     }
 
-    fn panjang(wadah: &Nilai) -> i64 {
+    fn panjang(&self, wadah: &Nilai) -> i64 {
         match wadah {
             Nilai::Larik(d) => d.borrow().len() as i64,
             Nilai::Irisan { panjang, .. } => *panjang as i64,
@@ -744,8 +762,9 @@ impl<'a> Interp<'a> {
             Nilai::Teks(t) => t.len() as i64,
             Nilai::Ref(s) => {
                 let dalam = s.borrow().clone();
-                Self::panjang(&dalam)
+                self.panjang(&dalam)
             }
+            Nilai::RefTempat(t) => self.panjang(&self.baca_ref(t, 0).unwrap_or(Nilai::Kosong)),
             _ => 0,
         }
     }
@@ -777,11 +796,124 @@ impl<'a> Interp<'a> {
     fn ikut_ref(&self, mut v: Nilai) -> Nilai {
         for _ in 0..64 {
             match v {
-                Nilai::Ref(s) => v = s.borrow().clone(),
+                Nilai::Ref(_) | Nilai::RefTempat(_) => v = self.ikut_satu(v),
                 lain => return lain,
             }
         }
         v
+    }
+
+    fn baca_proyeksi(&self, mut v: Nilai, proyeksi: &[Proyeksi], baris: u32) -> Hasil<Nilai> {
+        for p in proyeksi {
+            v = match p {
+                Proyeksi::Medan(i) => match self.ikut_ref(v) {
+                    Nilai::Struk { medan, .. } => medan.get(*i).cloned().unwrap_or(Nilai::Kosong),
+                    _ => return Err(self.mati("nilai bukan struk saat membaca tempat".into())),
+                },
+                Proyeksi::Indeks(i) => self.unsur(&v, *i, baris)?,
+            };
+        }
+        Ok(self.ikut_ref(v))
+    }
+
+    fn baca_ref(&self, t: &TempatRef, baris: u32) -> Hasil<Nilai> {
+        let v = self.baca_sel(&t.akar);
+        self.baca_proyeksi(v, &t.proyeksi, baris)
+    }
+
+    fn akar_tulis(&self, s: &Sel) -> Hasil<Sel> {
+        let v = s.borrow().clone();
+        match v {
+            Nilai::Ref(dalam) => self.akar_tulis(&dalam),
+            Nilai::RefTempat(t) if t.proyeksi.is_empty() => self.akar_tulis(&t.akar),
+            Nilai::RefTempat(_) => {
+                Err(self.mati("tidak dapat menulis menembus rujukan bersarang".into()))
+            }
+            _ => Ok(s.clone()),
+        }
+    }
+
+    fn tulis_proyeksi(
+        &self,
+        wadah: Nilai,
+        proyeksi: &[Proyeksi],
+        v: Nilai,
+        baris: u32,
+    ) -> Hasil<Nilai> {
+        let Some((p, sisa)) = proyeksi.split_first() else {
+            return Ok(v);
+        };
+        match wadah {
+            Nilai::Ref(s) => {
+                let dalam = s.borrow().clone();
+                let baru = self.tulis_proyeksi(dalam, proyeksi, v, baris)?;
+                *s.borrow_mut() = baru.clone();
+                Ok(baru)
+            }
+            Nilai::RefTempat(t) => {
+                let mut t = t;
+                t.proyeksi.extend_from_slice(proyeksi);
+                self.tulis_ref(&t, v, baris)?;
+                self.baca_ref(&t, baris)
+            }
+            Nilai::Struk { nama, mut medan } => {
+                let Proyeksi::Medan(i) = p else {
+                    return Err(self.mati("indeks pada struk tidak didukung".into()));
+                };
+                if let Some(slot) = medan.get_mut(*i) {
+                    let anak = slot.clone();
+                    *slot = self.tulis_proyeksi(anak, sisa, v, baris)?;
+                }
+                Ok(Nilai::Struk { nama, medan })
+            }
+            Nilai::Larik(d) => {
+                let Proyeksi::Indeks(i) = p else {
+                    return Err(self.mati("medan pada larik tidak didukung".into()));
+                };
+                let idx = self.batas(*i, d.borrow().len(), baris)?;
+                let anak = d.borrow()[idx].clone();
+                let baru = self.tulis_proyeksi(anak, sisa, v, baris)?;
+                d.borrow_mut()[idx] = baru;
+                Ok(Nilai::Larik(d))
+            }
+            Nilai::Irisan {
+                data,
+                mulai,
+                panjang,
+            } => {
+                let Proyeksi::Indeks(i) = p else {
+                    return Err(self.mati("medan pada irisan tidak didukung".into()));
+                };
+                let idx = self.batas(*i, panjang, baris)?;
+                let anak = data.borrow()[mulai + idx].clone();
+                let baru = self.tulis_proyeksi(anak, sisa, v, baris)?;
+                data.borrow_mut()[mulai + idx] = baru;
+                Ok(Nilai::Irisan {
+                    data,
+                    mulai,
+                    panjang,
+                })
+            }
+            Nilai::Daftar(d) => {
+                let Proyeksi::Indeks(i) = p else {
+                    return Err(self.mati("medan pada daftar tidak didukung".into()));
+                };
+                let idx = self.batas(*i, d.borrow().len(), baris)?;
+                let anak = d.borrow()[idx].clone();
+                let baru = self.tulis_proyeksi(anak, sisa, v, baris)?;
+                d.borrow_mut()[idx] = baru;
+                Ok(Nilai::Daftar(d))
+            }
+            _ => Err(self.mati("tempat ini tidak dapat ditulis".into())),
+        }
+    }
+
+    fn tulis_ref(&self, t: &TempatRef, v: Nilai, baris: u32) -> Hasil<()> {
+        let akar = self.akar_tulis(&t.akar)?;
+        let wadah = self.baca_sel(&akar);
+        let baru = self.tulis_proyeksi(wadah, &t.proyeksi, v, baris)?;
+        self.tulis_sel(&akar, baru);
+        Ok(())
     }
 
     fn medan_indeks(&self, t: &Ty, nama: &str) -> Option<usize> {
@@ -835,17 +967,8 @@ impl<'a> Interp<'a> {
     }
 
     fn baca_tempat_terurai(&self, t: &TempatTerurai, baris: u32) -> Hasil<Nilai> {
-        let mut v = self.ikut_ref(self.baca_sel(&t.akar));
-        for p in &t.proyeksi {
-            v = match p {
-                Proyeksi::Medan(i) => match self.ikut_ref(v) {
-                    Nilai::Struk { medan, .. } => medan.get(*i).cloned().unwrap_or(Nilai::Kosong),
-                    _ => return Err(self.mati("nilai bukan struk saat membaca ulang".into())),
-                },
-                Proyeksi::Indeks(i) => self.unsur(&v, *i, baris)?,
-            };
-        }
-        Ok(self.ikut_ref(v))
+        let v = self.baca_sel(&t.akar);
+        self.baca_proyeksi(v, &t.proyeksi, baris)
     }
 
     fn wadah_ulang(t: &Ty) -> bool {
@@ -858,6 +981,10 @@ impl<'a> Interp<'a> {
             Nilai::Bulat(n) => Ok(n),
             Nilai::Log(b) => Ok(b as i64),
             Nilai::Ref(s) => match s.borrow().clone() {
+                Nilai::Bulat(n) => Ok(n),
+                _ => Err(self.mati("diharapkan bilangan".into())),
+            },
+            Nilai::RefTempat(t) => match self.baca_ref(&t, 0)? {
                 Nilai::Bulat(n) => Ok(n),
                 _ => Err(self.mati("diharapkan bilangan".into())),
             },
@@ -915,7 +1042,10 @@ impl<'a> Interp<'a> {
                 let i = self.eks_bulat(indeks)?;
                 let w = match &tempat {
                     Some(t) => self.baca_tempat_terurai(t, e.span.baris)?,
-                    None => w,
+                    None => match &w {
+                        Nilai::RefTempat(t) => self.baca_ref(t, e.span.baris)?,
+                        _ => w,
+                    },
                 };
                 self.unsur(&w, i, e.span.baris)
             }
@@ -937,6 +1067,17 @@ impl<'a> Interp<'a> {
                 }
             }
             ExprKind::Alamat { dasar, .. } => {
+                if self.tempat_stabil(dasar) {
+                    if let Some(t) = self.urai_tempat(dasar)? {
+                        if !t.proyeksi.is_empty() {
+                            return Ok(Nilai::RefTempat(TempatRef {
+                                akar: t.akar,
+                                proyeksi: t.proyeksi,
+                            }));
+                        }
+                        return Ok(Nilai::Ref(t.akar));
+                    }
+                }
                 let s = self.sel_argumen(dasar)?;
                 Ok(Nilai::Ref(s))
             }
@@ -1319,11 +1460,20 @@ impl<'a> Interp<'a> {
     fn sel_argumen(&mut self, e: &Expr) -> Hasil<Sel> {
         match &e.kind {
             ExprKind::Alamat { dasar, .. } => self.sel_ekspresi(dasar),
-            ExprKind::Var(n) => self.sel(n),
+            ExprKind::Var(n) => {
+                let s = self.sel(n)?;
+                let v = s.borrow().clone();
+                match v {
+                    Nilai::Ref(dalam) => Ok(dalam),
+                    Nilai::RefTempat(t) if t.proyeksi.is_empty() => Ok(t.akar),
+                    _ => Ok(s),
+                }
+            }
             _ => {
                 let v = self.eks(e)?;
                 match v {
                     Nilai::Ref(s) => Ok(s),
+                    Nilai::RefTempat(t) => Ok(Rc::new(RefCell::new(Nilai::RefTempat(t)))),
                     lain => Ok(Rc::new(RefCell::new(lain))),
                 }
             }
@@ -1360,7 +1510,7 @@ impl<'a> Interp<'a> {
             }
             "panjang" => {
                 let w = self.eks(&args[0])?;
-                Ok(Nilai::Bulat(Self::panjang(&w)))
+                Ok(Nilai::Bulat(self.panjang(&w)))
             }
             "ambil" => {
                 let (w, tempat) =
@@ -1375,7 +1525,10 @@ impl<'a> Interp<'a> {
                 let i = self.eks_bulat(&args[1])?;
                 let w = match &tempat {
                     Some(t) => self.baca_tempat_terurai(t, baris)?,
-                    None => w,
+                    None => match &w {
+                        Nilai::RefTempat(t) => self.baca_ref(t, baris)?,
+                        _ => w,
+                    },
                 };
                 self.unsur(&w, i, baris)
             }
