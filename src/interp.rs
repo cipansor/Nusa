@@ -1226,17 +1226,16 @@ impl<'a> Interp<'a> {
     fn bawaan(&mut self, nama: &str, args: &[Expr], baris: u32) -> Hasil<Nilai> {
         match nama {
             "cetak" | "tulis" => {
-                let mut teks = String::new();
                 for a in args {
                     let v = self.eks(a)?;
                     let t = self.tipe(a);
-                    teks.push_str(&self.render(&v, &t));
+                    let teks = self.render(&v, &t);
+                    if !self.senyap {
+                        print!("{}", teks);
+                    }
                 }
-                if nama == "cetak" {
-                    teks.push('\n');
-                }
-                if !self.senyap {
-                    print!("{}", teks);
+                if nama == "cetak" && !self.senyap {
+                    println!();
                 }
                 Ok(Nilai::Kosong)
             }

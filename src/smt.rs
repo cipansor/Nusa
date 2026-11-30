@@ -1178,14 +1178,39 @@ impl<'a> Vc<'a> {
                     panjang: Some(panjang),
                 }
             }
-            ExprKind::StrukLit { .. }
-            | ExprKind::Medan { .. }
-            | ExprKind::Varian { .. }
-            | ExprKind::Alamat { .. } => Nl {
-                term: "0".into(),
-                ty: t,
-                panjang: None,
-            },
+            ExprKind::StrukLit { medan, .. } => {
+                for (_, v) in medan {
+                    self.eks(v, j);
+                }
+                self.lewat
+                    .get_or_insert_with(|| "literal struk belum dimodelkan oleh verifier".into());
+                Nl {
+                    term: "0".into(),
+                    ty: t,
+                    panjang: None,
+                }
+            }
+            ExprKind::Varian { muatan, .. } => {
+                if let Some(m) = muatan {
+                    self.eks(m, j);
+                }
+                self.lewat.get_or_insert_with(|| {
+                    "konstruksi enumerasi belum dimodelkan oleh verifier".into()
+                });
+                Nl {
+                    term: "0".into(),
+                    ty: t,
+                    panjang: None,
+                }
+            }
+            ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => {
+                self.eks(dasar, j);
+                Nl {
+                    term: "0".into(),
+                    ty: t,
+                    panjang: None,
+                }
+            }
             ExprKind::Panggil { nama, args } => self.panggil_eks(e, nama, args, j),
         }
     }

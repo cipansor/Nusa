@@ -229,55 +229,6 @@ impl Sema {
             self.struk
                 .insert(st.nama.clone(), StrukInfo { medan, indeks });
         }
-        // Semua nama struk kini dikenal, jadi rujukan maju dapat diperiksa
-        // dengan informasi medan yang lengkap.
-        for st in &prog.struk {
-            for m in &st.medan {
-                if !self.tipe_sah(&m.ty) {
-                    self.galat(
-                        berkas,
-                        m.span,
-                        format!(
-                            "tipe medan `{}` belum dikenal: `{}`",
-                            m.nama,
-                            m.ty.sebutan()
-                        ),
-                        "E0203",
-                    );
-                }
-                if let Ty::Array(d, _) = &m.ty {
-                    if !self.boleh_salin(d) {
-                        self.galat(
-                            berkas,
-                            m.span,
-                            format!("elemen larik `{}` harus bertipe yang dapat disalin", m.nama),
-                            "E0373",
-                        );
-                    }
-                }
-            }
-        }
-        let mut dilapor: HashSet<String> = HashSet::new();
-        for nama in siklus_struk(prog) {
-            if !dilapor.insert(nama.clone()) {
-                continue;
-            }
-            let span = prog
-                .struk
-                .iter()
-                .find(|s| s.nama == nama)
-                .map(|s| s.span)
-                .unwrap_or_default();
-            self.galat(
-                berkas,
-                span,
-                format!(
-                    "struk `{}` ikut dalam siklus tipe (rekursi tak berujung)",
-                    nama
-                ),
-                "E0204",
-            );
-        }
         for e in &prog.enumerasi {
             if self.enumerasi.contains_key(&e.nama) || self.struk.contains_key(&e.nama) {
                 self.galat(
@@ -323,7 +274,7 @@ impl Sema {
                         berkas,
                         e.span,
                         format!(
-                            "muatan varian `{}` bertipe `{}` belum didukung; gunakan bilangan, `pecah`, `log`, `huruf`, `teks`, atau referensi",
+                            "muatan varian `{}` bertipe `{}` belum didukung; gunakan bilangan, `pecah`, `log`, `huruf`, atau `teks`",
                             v,
                             t.sebutan()
                         ),
@@ -337,6 +288,55 @@ impl Sema {
                     varian: e.varian.clone(),
                     muatan: e.muatan.clone(),
                 },
+            );
+        }
+        // Semua struk dan enumerasi kini dikenal, jadi rujukan maju dan
+        // kepemilikan medan dapat diperiksa dengan informasi lengkap.
+        for st in &prog.struk {
+            for m in &st.medan {
+                if !self.tipe_sah(&m.ty) {
+                    self.galat(
+                        berkas,
+                        m.span,
+                        format!(
+                            "tipe medan `{}` belum dikenal: `{}`",
+                            m.nama,
+                            m.ty.sebutan()
+                        ),
+                        "E0203",
+                    );
+                }
+                if let Ty::Array(d, _) = &m.ty {
+                    if !self.boleh_salin(d) {
+                        self.galat(
+                            berkas,
+                            m.span,
+                            format!("elemen larik `{}` harus bertipe yang dapat disalin", m.nama),
+                            "E0373",
+                        );
+                    }
+                }
+            }
+        }
+        let mut dilapor: HashSet<String> = HashSet::new();
+        for nama in siklus_struk(prog) {
+            if !dilapor.insert(nama.clone()) {
+                continue;
+            }
+            let span = prog
+                .struk
+                .iter()
+                .find(|s| s.nama == nama)
+                .map(|s| s.span)
+                .unwrap_or_default();
+            self.galat(
+                berkas,
+                span,
+                format!(
+                    "struk `{}` ikut dalam siklus tipe (rekursi tak berujung)",
+                    nama
+                ),
+                "E0204",
             );
         }
         for f in &prog.fungsi {
@@ -454,7 +454,7 @@ impl Sema {
         }
     }
 
-    /// Muatan enumerasi disimpan dalam dua kata mesin; hanya tipe salin
+    /// Muatan enumerasi disimpan di dalam nilai enumerasi; hanya tipe salin
     /// berukuran tetap yang aman tanpa manajemen kepemilikan tambahan.
     fn muatan_sah(t: &Ty) -> bool {
         matches!(
@@ -468,7 +468,6 @@ impl Sema {
                 | Ty::Log
                 | Ty::Huruf
                 | Ty::Teks
-                | Ty::Ref { .. }
         )
     }
 
@@ -507,6 +506,9 @@ impl Sema {
     fn boleh_salin_dalam(&self, t: &Ty, dilihat: &mut HashSet<String>) -> bool {
         match t {
             Ty::Nama(n) => {
+                if let Some(e) = self.enumerasi.get(n) {
+                    return e.muatan.is_empty();
+                }
                 if !dilihat.insert(n.clone()) {
                     return true;
                 }
@@ -522,6 +524,38 @@ impl Sema {
             }
             Ty::Array(d, _) => self.boleh_salin_dalam(d, dilihat),
             _ => t.boleh_salin(),
+        }
+    }
+
+    fn mengandung_enum_bermuatan(&self, t: &Ty) -> bool {
+        self.mengandung_enum_bermuatan_dalam(t, &mut HashSet::new())
+    }
+
+    fn mengandung_enum_bermuatan_dalam(&self, t: &Ty, dilihat: &mut HashSet<String>) -> bool {
+        match t {
+            Ty::Nama(n) => {
+                if !dilihat.insert(n.clone()) {
+                    return false;
+                }
+                let hasil = if let Some(e) = self.enumerasi.get(n) {
+                    !e.muatan.is_empty()
+                } else {
+                    match self.struk.get(n) {
+                        Some(st) => st
+                            .medan
+                            .iter()
+                            .any(|(_, m)| self.mengandung_enum_bermuatan_dalam(m, dilihat)),
+                        None => false,
+                    }
+                };
+                dilihat.remove(n);
+                hasil
+            }
+            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => {
+                self.mengandung_enum_bermuatan_dalam(d, dilihat)
+            }
+            Ty::Ref { dalam, .. } => self.mengandung_enum_bermuatan_dalam(dalam, dilihat),
+            _ => false,
         }
     }
 
@@ -1677,20 +1711,12 @@ impl<'a> Pemeriksa<'a> {
                                 "E0325",
                             );
                         }
-                        if let Ty::Nama(n) = &ta {
-                            if self
-                                .s
-                                .enumerasi
-                                .get(n)
-                                .map(|i| !i.muatan.is_empty())
-                                .unwrap_or(false)
-                            {
-                                self.galat(
-                                    e.span,
-                                    "perbandingan `==`/`!=` untuk enumerasi bermuatan belum didukung; gunakan `cocok`".into(),
-                                    "E0389",
-                                );
-                            }
+                        if self.s.mengandung_enum_bermuatan(&ta) {
+                            self.galat(
+                                e.span,
+                                "perbandingan `==`/`!=` untuk tipe yang mengandung enumerasi bermuatan belum didukung; gunakan `cocok` atau bandingkan medannya".into(),
+                                "E0389",
+                            );
                         }
                         Ty::Log
                     }

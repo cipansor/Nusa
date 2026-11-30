@@ -1815,6 +1815,10 @@ fn substitusi_alias(prog: &mut Prog) {
                     eks(v, map);
                 }
             }
+            ExprKind::Varian {
+                muatan: Some(m), ..
+            } => eks(m, map),
+            ExprKind::Varian { muatan: None, .. } => {}
             _ => {}
         }
     }
@@ -1901,6 +1905,11 @@ fn substitusi_alias(prog: &mut Prog) {
     for s in &mut prog.struk {
         for m in &mut s.medan {
             m.ty = res(&m.ty, &map, 0);
+        }
+    }
+    for e in &mut prog.enumerasi {
+        for t in e.muatan.values_mut() {
+            *t = res(t, &map, 0);
         }
     }
 }

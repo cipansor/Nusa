@@ -442,6 +442,93 @@ fungsi utama() -> bil { kembali 0 }
 "#,
         "E0391",
     );
+    periksa(
+        "muatan-pinjaman",
+        r#"
+enumerasi E { A(&bil), B }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0386",
+    );
+    periksa(
+        "muatan-pinjaman-alias",
+        r#"
+jenis R = &bil;
+enumerasi E { A(R), B }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0386",
+    );
+}
+
+#[test]
+fn enum_bermuatan_tidak_menyalin_dan_kesetaraan_bersarang_ditolak() {
+    periksa(
+        "muatan-tidak-salin",
+        r#"
+enumerasi E { A(bil), B }
+fungsi pakai(e: E) -> bil { kembali 1 }
+fungsi utama() -> bil {
+    ubah e: E = E::A(1);
+    cetak(pakai(e));
+    cetak(pakai(e));
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+    periksa(
+        "kesetaraan-struk-muatan",
+        r#"
+struk S { p: P }
+enumerasi P { Nilai(pecah), Kosong }
+fungsi utama() -> bil {
+    ubah a: S = S { p: P::Nilai(0.0) };
+    ubah b: S = S { p: P::Nilai(0.0) };
+    cetak(a == b)
+    kembali 0
+}
+"#,
+        "E0389",
+    );
+}
+
+#[test]
+fn alias_dipakai_di_muatan_enum_dan_konstruktor() {
+    let k = sama_di_dua_mesin(
+        "muatan-alias",
+        r#"
+jenis Angka = bil;
+enumerasi E { A(Angka), B }
+fungsi utama() -> bil {
+    ubah e: E = E::A(1 sebagai Angka);
+    cocok e {
+        kasus A(n) { cetak(n) }
+        kasus B { cetak(0) }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "1\n");
+}
+
+#[test]
+fn interpolasi_mempertahankan_urutan_keluaran_di_dua_mesin() {
+    let k = sama_di_dua_mesin(
+        "interpolasi-urutan",
+        r#"
+fungsi hitung() -> bil {
+    cetak("Menghitung")
+    kembali 5
+}
+fungsi utama() -> bil {
+    cetak("Total: {hitung()}")
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "Total: Menghitung\n5\n");
 }
 
 #[test]
@@ -809,6 +896,46 @@ fungsi utama() -> bil {
         teks_galat(&o).contains("fungsi yang dilewati"),
         "{}",
         teks_galat(&o)
+    );
+}
+
+#[test]
+fn bebas_jaga_menolak_muatan_enum_yang_belum_dimodelkan() {
+    let d = dir("bebas-jaga-muatan");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+enumerasi Pesan { Angka(bil) }
+fungsi utama() -> bil {
+    ub jumlah: bil = 0;
+    ub total: bil = 10;
+    cetak(Pesan::Angka(total / jumlah))
+    kembali 0
+}
+"#,
+    );
+    let biner = d.join("program");
+    let o = jalankan(&[
+        "bangun",
+        f.to_str().unwrap(),
+        "-o",
+        biner.to_str().unwrap(),
+        "--bebas-jaga",
+    ]);
+    assert!(!o.status.success());
+    assert!(
+        teks_galat(&o).contains("fungsi yang dilewati"),
+        "{}",
+        teks_galat(&o)
+    );
+    let b = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!b.status.success());
+    let gabung = format!("{}{}", teks_keluar(&b), teks_galat(&b));
+    assert!(gabung.contains("belum dimodelkan"), "{gabung}");
+    assert!(
+        gabung.contains("dilewati") || gabung.contains("[lewat]"),
+        "{gabung}"
     );
 }
 

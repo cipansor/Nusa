@@ -329,15 +329,17 @@ cetak(luas(Bentuk::Titik))            // 0
 
 Muatan dibaca dengan mengikat nama pada `kasus Varian(nama)`. Tipe muatan yang
 didukung saat ini: `bil`, `bil32`, `bil8`, `nat`, `nat8`, `pecah`, `log`,
-`huruf`, `teks`, dan `&T`. Muatan `struk`, `Daftar<T>`, larik, atau enumerasi
-lain ditolak dengan `E0386`; bungkus dulu ke dalam `struk` bila perlu beberapa
-nilai. Varian tanpa muatan tetap sah di dalam enumerasi bermuatan.
+`huruf`, dan `teks`. Muatan `struk`, `Daftar<T>`, larik, enumerasi lain, atau
+pinjaman (`&T`/`&ubah T`) ditolak dengan `E0386`; bungkus dulu ke dalam `struk`
+bila perlu beberapa nilai. Pinjaman ditolak karena pelacakan masa pinjaman
+belum mengikuti nilai yang tersimpan di dalam enumerasi. Varian tanpa muatan
+tetap sah di dalam enumerasi bermuatan.
 
 Enumerasi bermuatan berukuran 24 byte dan **tidak** menyalin otomatis seperti
-enumerasi biasa. Karena itu `==`/`!=` untuk enumerasi bermuatan ditolak
-(`E0389`); gunakan `cocok`. Untuk membandingkan isi, cocokkan lalu bandingkan
-muatannya. `cetak` pada enumerasi bermuatan mencetak nama variannya, sama
-seperti enumerasi biasa.
+enumerasi biasa. Karena itu `==`/`!=` untuk enumerasi bermuatan — juga untuk
+`struk`/larik yang memuatnya — ditolak (`E0389`); gunakan `cocok`. Untuk
+membandingkan isi, cocokkan lalu bandingkan muatannya. `cetak` pada enumerasi
+bermuatan mencetak nama variannya, sama seperti enumerasi biasa.
 
 Blok `takaman { … }` mematikan penjaga runtime untuk isinya (luber, batas
 indeks, bagi nol, geser tidak sah). Karena itu blok ini **tidak** termasuk
@@ -456,7 +458,7 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0386` | tipe muatan varian belum didukung |
 | `E0387` | varian bermuatan dikonstruksi tanpa muatan |
 | `E0388` | varian tanpa muatan diberi muatan |
-| `E0389` | `==`/`!=` pada enumerasi bermuatan |
+| `E0389` | `==`/`!=` pada enumerasi bermuatan atau tipe yang memuatnya |
 | `E0390` | mengikat muatan pada varian tanpa muatan |
 | `E0391` | lebih dari satu muatan pada satu varian |
 | `E0211` | ada jalur yang tidak mengembalikan nilai |
@@ -681,8 +683,8 @@ CLI lengkap.
 Yang **belum** (dan tidak diklaim ada):
 
 * muatan varian hanya satu nilai dan hanya tipe salin berukuran tetap (bukan
-  struk, `Daftar<T>`, larik, atau enumerasi lain); pencocokan pola bersarang
-  dan enumerasi rekursif belum ada;
+  struk, `Daftar<T>`, larik, enumerasi lain, atau pinjaman); pencocokan pola
+  bersarang dan enumerasi rekursif belum ada;
 * alias `cacah32` saat ini dipetakan ke `nat` (u64), bukan lebar u32; tipe
   nominal berlebar tetap untuk alias belum ada;
 * konkatenasi/pemotongan `teks` dan `Daftar<teks>` (butuh model kepemilikan
@@ -690,8 +692,9 @@ Yang **belum** (dan tidak diklaim ada):
 * fungsi generik, closure, dan tipe hasil `impl`/trait;
 * `Daftar<T>` untuk `T` non-skalar (kepemilikan bersarang ditolak, E0203);
 * larik yang memuat `Daftar<T>`;
-* verifikasi untuk `pecah`, `teks`, `Daftar<T>`, dan fungsi yang memakai
-  `henti`/`lanjut` (dilaporkan sebagai "dilewati"/"belum dimodelkan", bukan
+* verifikasi untuk `pecah`, `teks`, `Daftar<T>`, fungsi yang memakai
+  `henti`/`lanjut`, serta fungsi yang membangun literal `struk` atau
+  enumerasi (dilaporkan sebagai "dilewati"/"belum dimodelkan", bukan
   diklaim terbukti);
 * pemilihan simbol per-modul dan impor selektif belum ada; semua deklarasi
   impor digabung ke satu ruang nama, dan benturan nama dilaporkan sebagai
