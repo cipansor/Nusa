@@ -42,6 +42,7 @@ Halo, Nusantara!
 Perintah:
 
 ```bash
+nusa repl                           # coba-coba interaktif (atau cukup `nusa`)
 nusa jalan    berkas.ns             # EKSEKUSI 1: penafsir (tanpa biner)
 nusa bangun   berkas.ns [-o keluar] # EKSEKUSI 2: kompilasi ke biner native
 nusa jalankan berkas.ns             # kompilasi lalu jalankan binernya
@@ -110,6 +111,67 @@ harapan yang sama (`uji/harapan/*.txt`), termasuk kasus penjaga runtime
 Penafsir sengaja **tidak** melonggarkan keamanan: ia selalu memeriksa batas
 indeks, luber, dan pembagian nol walau `--bebas-jaga` diberikan — pembuangan
 penjaga hanya berlaku pada biner yang sudah terbukti.
+
+---
+
+## 2.1 REPL: coba-coba tanpa berkas
+
+Untuk pemula, `nusa repl` (atau cukup `nusa`) membuka sesi interaktif. Tidak
+perlu membuat berkas, tidak perlu `fungsi utama`, dan tidak perlu langkah
+kompilasi: tulis pernyataan atau ekspresi, tekan Enter, langsung lihat hasilnya.
+
+```console
+$ nusa repl
+Selamat datang di Nusa — mode coba-coba (REPL).
+Tulis pernyataan atau ekspresi, lalu tekan Enter. Contoh:
+    ubah nama = "Nusantara"
+    cetak("Halo, ", nama)
+    2 + 3
+Ketik :bantuan untuk daftar perintah, :keluar untuk keluar.
+nusa> ubah nama = "Nusantara"
+nusa> cetak("Halo, ", nama)
+Halo, Nusantara
+nusa> ubah d: Daftar<bil> = daftar()
+nusa> tambah(&ubah d, 5)
+nusa> tambah(&ubah d, 7)
+nusa> d
+[5, 7]
+nusa> fungsi kuadrat(n: bil) -> bil {
+  ...>     kembali n * n
+  ...> }
+ok: fungsi `kuadrat`
+nusa> kuadrat(9)
+81
+nusa> :keluar
+```
+
+Hal yang membuatnya ramah pemula:
+
+* **Ekspresi otomatis ditampilkan.** `2 + 3` langsung mencetak `5`; larik,
+  `Daftar<T>`, dan struk ditampilkan dalam bentuk yang mudah dibaca.
+* **Nilai variabel bertahan** dari satu baris ke baris berikutnya. Riwayat
+  sesi diputar ulang tanpa mengulang keluarannya.
+* **Tetap aman.** Setiap masukan melewati pemeriksaan tipe, kepemilikan, dan
+  peminjaman yang sama dengan kompilasi. Kesalahan ditolak sebelum dijalankan,
+  sesi tidak rusak, dan masukan yang gagal tidak masuk riwayat.
+* **Penjaga runtime tetap menyala.** Indeks di luar batas atau luber
+  dilaporkan dengan pesan jelas, lalu sesi lanjut.
+* **Saran cerdas.** Salah ketik nama menghasilkan *"mungkin maksud Anda …"*.
+* **Satu masukan = satu pernyataan.** Masukan baru tidak menyambung
+  ekspresi sebelumnya, jadi `-2` setelah `ubah x = 10` tetap bernilai negatif
+  dua, dan `[1, 2]` setelah sebuah nilai tetap menjadi larik.
+* **Blok multi-baris.** Kurung `{ … }` yang belum ditutup membuat REPL
+  menunggu dengan prompt `...>`. Ketik `:batal` untuk membatalkan entri yang
+  tertunda; `:bersih` mengosongkan sesi sekaligus membatalkan entri.
+* **Komentar blok aman.** Baris di dalam `/* … */` diperlakukan sebagai teks
+  sumber, jadi `:bersih` atau `:keluar` yang ikut tersalin tidak mengubah sesi.
+  Untuk membatalkan komentar yang belum ditutup, ketik `:paksa-batal`.
+
+Perintah sesi: `:bantuan`, `:bersih` (kosongkan sesi), `:batal` (batalkan entri
+tertunda), `:paksa-batal` (batalkan walau di dalam komentar blok), `:keluar`.
+
+Untuk melihat variabel, keputusan, perulangan, fungsi, dan daftar dalam satu
+program utuh, buka `contoh/pemula.ns`.
 
 ---
 
@@ -485,15 +547,16 @@ menghasilkan berkas apa pun.
 
 | Berkas | Isi | Baris |
 |---|---|---|
-| `src/lex.rs` | lexer, kata kunci Indonesia, `//` dan `/* */` | ±330 |
-| `src/parse.rs` | parser Pratt + pernyataan, tanpa titik koma | ±1.000 |
-| `src/sema.rs` | tipe, mutabilitas, kepemilikan, peminjaman, kontrak | ±1.500 |
-| `src/llvm.rs` | pembangkit LLVM IR tekstual (SSA via alloca), penjaga | ±1.500 |
-| `src/interp.rs` | penafsir pohon: nilai, wadah, penjaga, bawaan, cetak | ±950 |
-| `src/smt.rs` | pembangkit VC + SMT-LIB2 + panggilan Z3 | ±1.000 |
-| `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±90 |
-| `src/main.rs` | CLI: `jalan`/`bangun`/`jalankan`/`periksa`/`ir`/`bukti` | ±360 |
-| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor | ±90 |
+| `src/lex.rs` | lexer, kata kunci Indonesia, `//` dan `/* */` | ±640 |
+| `src/parse.rs` | parser Pratt + pernyataan, tanpa titik koma | ±1.570 |
+| `src/sema.rs` | tipe, mutabilitas, kepemilikan, peminjaman, kontrak | ±2.400 |
+| `src/llvm.rs` | pembangkit LLVM IR tekstual (SSA via alloca), penjaga | ±2.080 |
+| `src/interp.rs` | penafsir pohon: nilai, wadah, penjaga, bawaan, cetak | ±1.360 |
+| `src/smt.rs` | pembangkit VC + SMT-LIB2 + panggilan Z3 | ±1.570 |
+| `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±110 |
+| `src/main.rs` | CLI: `repl`/`jalan`/`bangun`/`jalankan`/`periksa`/`ir`/`bukti` | ±490 |
+| `src/repl.rs` | REPL interaktif: sesi, riwayat senyap, pemetaan galat lokal | ±380 |
+| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor | ±110 |
 
 IR yang dihasilkan memakai satu `alloca` per variabel (gaya `-O0`) dan
 menyerahkan seluruh optimasi (termasuk *mem2reg*) ke LLVM — sederhana untuk
@@ -504,7 +567,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # 55 uji regresi Rust (penafsir + biner bila LLVM ada)
+cargo test                 # 80 uji regresi Rust (penafsir + biner bila LLVM ada)
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -513,12 +576,12 @@ macOS, verifikasi Z3, cakupan, audit dependensi, ShellCheck, dokumentasi, dan
 artifact release.
 
 ```
-test result: ok. 55 passed; 0 failed
-ringkasan uji: 48 lulus, 0 gagal
+test result: ok. 60 passed; 0 failed
+ringkasan uji: 52 lulus, 0 gagal
 ```
 
-Cakupan: 8 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
-dengan biner** pada 7 contoh dan satu program unit (bilangan bertipe sempit,
+Cakupan: 9 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
+dengan biner** pada 8 contoh dan satu program unit (bilangan bertipe sempit,
 `sebagai`, `lanjut`/`henti`, teks, larik), verifikasi formal (semua terbukti
 vs. jujur tak terbukti), penjaga runtime di kedua mode, penolakan
 `--bebas-jaga`, dan 8 program tidak aman yang **wajib** ditolak dengan kode
@@ -530,7 +593,10 @@ dilewati, serta keluarnya loop yang tidak vakum di verifikator, konversi
 `pecah`↔bulat (termasuk NaN/luar rentang), geser di luar lebar,
 `takaman`/`--boleh-takaman`, kelengkapan `cocok`, penerima metode `tetap`,
 batas kedalaman parser, batas rekursi penafsir, impor modul/duplikasi (di
-kedua mesin), serta pinjaman dan pemindahan medan struk.
+kedua mesin), serta pinjaman dan pemindahan medan struk. REPL punya uji
+tersendiri: ekspresi terakhir dicetak, variabel bertahan antar-baris, galat
+tidak menghentikan sesi, saran nama terdekat muncul, dan galat runtime tidak
+masuk riwayat.
 
 ---
 
@@ -541,8 +607,8 @@ tanpa payload, `pilihan` + `cocok` dengan pemeriksaan kelengkapan, alias
 `jenis`, `impor` modul dengan deteksi duplikasi, kontrol alur lengkap, kontrak
 + invarian + `tegas`, verifikasi SMT untuk tipe bulat dan larik, penjaga
 runtime, `--bebas-jaga`, blok `takaman` yang wajib diaktifkan eksplisit, pesan
-galat berbahasa Indonesia, **dua mode eksekusi (penafsir + kompiler)**, dan
-CLI lengkap.
+galat berbahasa Indonesia dengan saran "mungkin maksud Anda", **tiga cara
+menjalankan (REPL + penafsir + kompiler)**, dan CLI lengkap.
 
 Yang **belum** (dan tidak diklaim ada):
 
@@ -572,7 +638,6 @@ Yang **belum** (dan tidak diklaim ada):
   seluruh bahasa yang dijelaskan di README ini berperilaku sama di kedua mode.
 
 Peta jalan: pola `pilih` → `teks` yang memiliki buffer → modul & `impor` →
-REPL interaktif di atas penafsir →
 generik → lemma/induksi di `smt.rs`.
 
 ---

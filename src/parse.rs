@@ -14,6 +14,9 @@ pub struct Pengurai<'a> {
     larang_struk_lit: u32,
     larang_compound: u32,
     kedalaman: u32,
+    /// Hanya untuk program sintetis REPL: titik koma pemisah entri boleh
+    /// berdiri sendiri. Berkas `.ns` tetap menolak pernyataan kosong.
+    abaikan_titik_koma: bool,
 }
 
 /// Batas rekursi pengurai. Cukup dalam untuk program nyata, cukup dangkal
@@ -34,6 +37,21 @@ pub fn urai(tok: &[(Tok, Span)], berkas: &str) -> HasilUrai {
 }
 
 pub fn urai_mulai(tok: &[(Tok, Span)], berkas: &str, id_awal: u32) -> HasilUrai {
+    urai_dengan(tok, berkas, id_awal, false)
+}
+
+/// Varian untuk program sintetis REPL, yang memisahkan entri dengan titik
+/// koma pada baris tersendiri.
+pub fn urai_mulai_repl(tok: &[(Tok, Span)], berkas: &str, id_awal: u32) -> HasilUrai {
+    urai_dengan(tok, berkas, id_awal, true)
+}
+
+fn urai_dengan(
+    tok: &[(Tok, Span)],
+    berkas: &str,
+    id_awal: u32,
+    abaikan_titik_koma: bool,
+) -> HasilUrai {
     let mut p = Pengurai {
         tok,
         pos: 0,
@@ -43,6 +61,7 @@ pub fn urai_mulai(tok: &[(Tok, Span)], berkas: &str, id_awal: u32) -> HasilUrai 
         larang_struk_lit: 0,
         larang_compound: 0,
         kedalaman: 0,
+        abaikan_titik_koma,
     };
     let prog = p.program();
     HasilUrai {
@@ -442,6 +461,12 @@ impl<'a> Pengurai<'a> {
         loop {
             if self.makan(&Tok::RBrace) {
                 break;
+            }
+            // Hanya program sintetis REPL memakai titik koma pemisah entri,
+            // dan hanya di tingkat teratas `utama`. Pernyataan kosong di dalam
+            // blok bersarang tetap ditolak seperti berkas `.ns`.
+            if self.abaikan_titik_koma && self.kedalaman == 1 && self.makan(&Tok::TitikKoma) {
+                continue;
             }
             if self.intip() == &Tok::Selesai {
                 self.diag.push(Diagnostik::galat(

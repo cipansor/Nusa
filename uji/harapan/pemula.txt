@@ -1,0 +1,10 @@
+Halo, Nusantara!
+Sudah boleh membuat KTP.
+Kuadrat 1 sampai 5:
+  1 x 1 = 1
+  2 x 2 = 4
+  3 x 3 = 9
+  4 x 4 = 16
+  5 x 5 = 25
+Banyak nilai: 3
+Nilai pertama: 80
