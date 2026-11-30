@@ -1807,3 +1807,85 @@ fn repl_deklarasi_dengan_teks_tak_tertutup_melaporkan_galat_lex() {
     assert!(teks_galat(&o).contains("E0007"), "{}", teks_galat(&o));
     assert!(!teks_galat(&o).contains("E0109"), "{}", teks_galat(&o));
 }
+
+#[test]
+fn interpolasi_teks_di_cetak_setara_di_dua_mesin() {
+    let isi = r#"
+struk Titik { x: bil, y: bil }
+fungsi kuadrat(n: bil) -> bil { kembali n * n }
+fungsi utama() -> bil {
+    tetap nama: teks = "Nusantara"
+    tetap t: Titik = Titik { x: 3, y: 4 }
+    tetap a: [bil; 3] = [10, 20, 30]
+    cetak("Halo, {nama}!")
+    cetak("titik = {t.x},{t.y}")
+    cetak("larik = {a[1]}")
+    cetak("hitung = {a[1] + t.x}, {kuadrat(t.y)}")
+    cetak("literal {{kurung}} dan {nama}")
+    cetak("{nama}")
+    kembali 0
+}
+"#;
+    let keluaran = sama_di_dua_mesin("interpolasi", isi);
+    assert_eq!(
+        keluaran,
+        "Halo, Nusantara!\ntitik = 3,4\nlarik = 20\nhitung = 23, 16\nliteral {kurung} dan Nusantara\nNusantara\n"
+    );
+}
+
+#[test]
+fn interpolasi_hanya_pada_argumen_cetak() {
+    let isi = r#"
+fungsi utama() -> bil {
+    tetap s: teks = "{nama}"
+    cetak(s)
+    cetak("{s}")
+    kembali 0
+}
+"#;
+    let keluaran = sama_di_dua_mesin("interpolasi-literal", isi);
+    assert_eq!(keluaran, "{nama}\n{nama}\n");
+}
+
+#[test]
+fn interpolasi_tak_tertutup_ditolak() {
+    periksa(
+        "interpolasi-tak-tertutup",
+        "fungsi utama() -> bil { cetak(\"{nama\") kembali 0 }\n",
+        "E0118",
+    );
+}
+
+#[test]
+fn interpolasi_kurung_tak_berpasangan_ditolak() {
+    periksa(
+        "interpolasi-kurung",
+        "fungsi utama() -> bil { cetak(\"}\") kembali 0 }\n",
+        "E0120",
+    );
+}
+
+#[test]
+fn interpolasi_kosong_ditolak() {
+    periksa(
+        "interpolasi-kosong",
+        "fungsi utama() -> bil { cetak(\"{}\") kembali 0 }\n",
+        "E0119",
+    );
+}
+
+#[test]
+fn repl_interpolasi_teks() {
+    let o = repl("ubah nama = \"Nusantara\"\ncetak(\"Halo, {nama}!\")\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "Halo, Nusantara!\n");
+}
+
+#[test]
+fn interpolasi_belum_lengkap_ditolak() {
+    periksa(
+        "interpolasi-belum-lengkap",
+        "fungsi utama() -> bil { cetak(\"{1 + }\") kembali 0 }\n",
+        "E0119",
+    );
+}

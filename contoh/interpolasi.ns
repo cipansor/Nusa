@@ -1,0 +1,19 @@
+// Interpolasi teks: masukkan nilai langsung ke dalam kalimat.
+struk Siswa { nama: teks, nilai: bil }
+
+fungsi predikat(n: bil) -> teks {
+    jika n >= 75 { kembali "lulus" } selain { kembali "belum" }
+}
+
+fungsi utama() -> bil {
+    tetap s: Siswa = Siswa { nama: "Nusantara", nilai: 82 }
+    tetap daftar: [bil; 3] = [70, 80, 90]
+
+    cetak("Halo, {s.nama}!")
+    cetak("Nilai {s.nama} = {s.nilai} ({predikat(s.nilai)})")
+    cetak("Rata-rata = {(daftar[0] + daftar[1] + daftar[2]) / 3}")
+    cetak("Kurung literal: {{contoh}}")
+    tulis("Tanpa baris baru: {s.nilai}")
+    cetak("")
+    kembali 0
+}

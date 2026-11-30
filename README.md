@@ -261,6 +261,8 @@ untuk x dalam larik { … }        // setiap elemen
 selama i < n {
     i = i + 1
 }
+
+ulang { … }                      // ulangi terus; keluar dengan `henti`
 ```
 
 ### 3.6 Fungsi dan kontrak
@@ -354,6 +356,26 @@ digabung diam-diam.
 `cetak(a, b, c)` mencetak semua argumen lalu satu baris baru; `tulis(...)`
 tanpa baris baru. Nilai `log` dicetak sebagai `benar`/`salah`, `enumerasi`
 sebagai nama variannya.
+
+### 3.12 Interpolasi teks
+
+Di dalam `cetak`/`tulis` (termasuk alias `ctk`, `cetakln`, `tls`), teks literal
+boleh memuat `{ekspresi}`:
+
+```
+tetap nama: teks = "Nusantara"
+tetap t: Titik = Titik { x: 3, y: 4 }
+cetak("Halo, {nama}!")            // Halo, Nusantara!
+cetak("titik = {t.x}, {t.y}")     // titik = 3, 4
+cetak("total = {2 + 3 * 4}")      // total = 14
+```
+
+Ini hanya gula sintaks: `cetak("Halo, {nama}!")` diurai menjadi
+`cetak("Halo, ", nama, "!")`, sehingga pemeriksaan tipe, penjaga runtime, dan
+keluaran kedua mesin tetap sama. Yang didukung adalah ekspresi Nusa biasa;
+kurung kurawal literal ditulis `{{` dan `}}`. Interpolasi hanya berlaku untuk
+argumen langsung `cetak`/`tulis`; teks biasa seperti
+`tetap s: teks = "{nama}"` tetap literal.
 
 ---
 
@@ -567,7 +589,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # 80 uji regresi Rust (penafsir + biner bila LLVM ada)
+cargo test                 # 87 uji (83 regresi + 4 unit; penafsir + biner bila LLVM ada)
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -576,12 +598,12 @@ macOS, verifikasi Z3, cakupan, audit dependensi, ShellCheck, dokumentasi, dan
 artifact release.
 
 ```
-test result: ok. 60 passed; 0 failed
-ringkasan uji: 52 lulus, 0 gagal
+test result: ok. 87 passed; 0 failed
+ringkasan uji: 56 lulus, 0 gagal
 ```
 
-Cakupan: 9 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
-dengan biner** pada 8 contoh dan satu program unit (bilangan bertipe sempit,
+Cakupan: 10 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
+dengan biner** pada 9 contoh dan satu program unit (bilangan bertipe sempit,
 `sebagai`, `lanjut`/`henti`, teks, larik), verifikasi formal (semua terbukti
 vs. jujur tak terbukti), penjaga runtime di kedua mode, penolakan
 `--bebas-jaga`, dan 8 program tidak aman yang **wajib** ditolak dengan kode
@@ -593,10 +615,11 @@ dilewati, serta keluarnya loop yang tidak vakum di verifikator, konversi
 `pecah`↔bulat (termasuk NaN/luar rentang), geser di luar lebar,
 `takaman`/`--boleh-takaman`, kelengkapan `cocok`, penerima metode `tetap`,
 batas kedalaman parser, batas rekursi penafsir, impor modul/duplikasi (di
-kedua mesin), serta pinjaman dan pemindahan medan struk. REPL punya uji
-tersendiri: ekspresi terakhir dicetak, variabel bertahan antar-baris, galat
-tidak menghentikan sesi, saran nama terdekat muncul, dan galat runtime tidak
-masuk riwayat.
+kedua mesin), serta pinjaman dan pemindahan medan struk. Interpolasi teks diuji
+untuk ekspresi, medan, indeks, kurung literal, kesetaraan dua mesin, dan
+penolakan `{`/`}` yang tidak berpasangan. REPL punya uji tersendiri: ekspresi
+terakhir dicetak, variabel bertahan antar-baris, galat tidak menghentikan sesi,
+saran nama terdekat muncul, dan galat runtime tidak masuk riwayat.
 
 ---
 
@@ -607,8 +630,9 @@ tanpa payload, `pilihan` + `cocok` dengan pemeriksaan kelengkapan, alias
 `jenis`, `impor` modul dengan deteksi duplikasi, kontrol alur lengkap, kontrak
 + invarian + `tegas`, verifikasi SMT untuk tipe bulat dan larik, penjaga
 runtime, `--bebas-jaga`, blok `takaman` yang wajib diaktifkan eksplisit, pesan
-galat berbahasa Indonesia dengan saran "mungkin maksud Anda", **tiga cara
-menjalankan (REPL + penafsir + kompiler)**, dan CLI lengkap.
+galat berbahasa Indonesia dengan saran "mungkin maksud Anda", interpolasi teks
+di `cetak`/`tulis`, **tiga cara menjalankan (REPL + penafsir + kompiler)**, dan
+CLI lengkap.
 
 Yang **belum** (dan tidak diklaim ada):
 
