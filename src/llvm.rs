@@ -1069,6 +1069,22 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    fn alamat_tempat(&mut self, e: &Expr) -> Option<String> {
+        let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
+        match &e.kind {
+            ExprKind::Var(_) => {
+                if matches!(t, Ty::Ref { .. }) {
+                    Some(self.nilai_tanpa_pindah(e).reg)
+                } else {
+                    Some(self.tempat_ptr(e))
+                }
+            }
+            ExprKind::Medan { .. } => Some(self.tempat_ptr(e)),
+            ExprKind::Alamat { .. } => Some(self.nilai_tanpa_pindah(e).reg),
+            _ => None,
+        }
+    }
+
     /// (pointer elemen, panjang, tipe elemen) untuk larik/irisan/daftar/teks.
     fn ptr_wadah(&mut self, e: &Expr) -> (String, String, Ty) {
         let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
@@ -1078,16 +1094,22 @@ impl<'a> Codegen<'a> {
         };
         match &t {
             Ty::Array(d, n) => {
-                let v = self.nilai_tanpa_pindah(e);
-                let v = self.nilai_ref(v);
-                let at = self.llty(&t);
-                let p = self.alloca(&at);
-                self.simpan(&p, &t, &v.reg);
-                let ep = self.tmp();
-                self.emit(&format!(
-                    "{} = getelementptr inbounds {}, {}* {}, i64 0, i64 0",
-                    ep, at, at, p
-                ));
+                let ep = match self.alamat_tempat(e) {
+                    Some(p) => p,
+                    None => {
+                        let v = self.nilai_tanpa_pindah(e);
+                        let v = self.nilai_ref(v);
+                        let at = self.llty(&t);
+                        let p = self.alloca(&at);
+                        self.simpan(&p, &t, &v.reg);
+                        let ep = self.tmp();
+                        self.emit(&format!(
+                            "{} = getelementptr inbounds {}, {}* {}, i64 0, i64 0",
+                            ep, at, at, p
+                        ));
+                        ep
+                    }
+                };
                 (ep, n.to_string(), (**d).clone())
             }
             Ty::Irisan(d) | Ty::Daftar(d) => {

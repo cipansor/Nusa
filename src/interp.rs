@@ -756,9 +756,9 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn wadah_daftar(t: &Ty) -> bool {
-        matches!(t, Ty::Daftar(_))
-            || matches!(t, Ty::Ref { dalam, .. } if matches!(&**dalam, Ty::Daftar(_)))
+    fn wadah_ulang(t: &Ty) -> bool {
+        matches!(t, Ty::Daftar(_) | Ty::Array(_, _))
+            || matches!(t, Ty::Ref { dalam, .. } if matches!(&**dalam, Ty::Daftar(_) | Ty::Array(_, _)))
     }
 
     fn eks_bulat(&mut self, e: &Expr) -> Hasil<i64> {
@@ -1261,7 +1261,7 @@ impl<'a> Interp<'a> {
             "ambil" => {
                 let w = self.eks(&args[0])?;
                 let i = self.eks_bulat(&args[1])?;
-                let w = if Self::tempat_stabil(&args[0]) && Self::wadah_daftar(&self.tipe(&args[0]))
+                let w = if Self::tempat_stabil(&args[0]) && Self::wadah_ulang(&self.tipe(&args[0]))
                 {
                     self.eks(&args[0])?
                 } else {

@@ -3344,10 +3344,12 @@ fungsi isi_baru(s: &ubah Kotak) -> bil {
     s.isi = baru;
     kembali 0
 }
+fungsi uji(s: &ubah Kotak) {
+    cetak(ambil(s.isi, isi_baru(s)));
+}
 fungsi utama() -> bil {
     ubah s = Kotak { isi: daftar() };
-    tetap r = &ubah s;
-    cetak(ambil(r.isi, isi_baru(r)));
+    uji(&ubah s);
     kembali 0
 }
 "#,
@@ -3360,17 +3362,40 @@ fn ambil_larik_dan_teks_tidak_mengunci_indeks_ubah() {
     let k = sama_di_dua_mesin(
         "ambil-larik-indeks-ubah",
         r#"
-fungsi f(a: &ubah [bil; 2]) -> bil {
+struk Wadah {
+    a: [bil; 2],
+}
+fungsi f(w: &ubah Wadah) -> bil {
+    w.a[0] = 9;
     kembali 0
 }
 fungsi utama() -> bil {
-    ubah a: [bil; 2] = [1, 2];
-    cetak(ambil(a, f(&ubah a)));
+    ubah w = Wadah { a: [1, 2] };
+    cetak(ambil(w.a, f(&ubah w)));
     kembali 0
 }
 "#,
     );
-    assert_eq!(k, "1\n");
+    assert_eq!(k, "9\n");
+
+    let k = sama_di_dua_mesin(
+        "ambil-larik-ganti-bidang",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+fungsi ganti(w: &ubah Wadah) -> bil {
+    w.a = [7, 8];
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah w = Wadah { a: [1, 2] };
+    cetak(ambil(w.a, ganti(&ubah w)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
 
     let k = sama_di_dua_mesin(
         "ambil-teks-indeks-ubah",
