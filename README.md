@@ -505,12 +505,14 @@ Setiap fungsi yang tipenya dapat dimodelkan (bilangan bulat, `log`, larik,
 irisan) diterjemahkan menjadi **kondisi verifikasi** (VC) dalam SMT-LIB2:
 
 * parameter menjadi simbol dengan batas domain tipe (`i64::MIN ≤ x ≤ i64::MAX`,
-  `0 ≤ len ≤ i64::MAX`);
+  `0 ≤ len ≤ i64::MAX`); nilai lokal yang di-*havoc* juga dibatasi domain tipenya;
 * `perlu` menjadi asumsi;
 * setiap operasi berisiko menjadi **kewajiban**: `-2^63 ≤ a+b ≤ 2^63-1`,
   `b ≠ 0`, `0 ≤ i < panjang(a)`;
 * `jika`/`selain` memecah jalur (nilai digabung dengan `ite`);
-* loop di-*havoc*, lalu **invarian** dipakai sebagai asumsi masuk dan kewajiban
+* loop rentang/koleksi dengan batas atau panjang tetap yang kecil dibuka per
+  iterasi agar bukti luber dan indeks tidak kehilangan nilai awal; loop lain
+  di-*havoc*, lalu **invarian** dipakai sebagai asumsi masuk dan kewajiban
   keluar;
 * `kembali` memeriksa `jamin` (dengan `hasil` = nilai kembali), termasuk
   `jamin` yang menyebut panjang atau elemen hasil koleksi;

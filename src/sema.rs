@@ -624,6 +624,7 @@ impl Sema {
             izinkan_ekspresi,
             probe_pindah: false,
             probe_pesan: None,
+            terjangkau: true,
         };
         for e in f.perlu.iter() {
             let t = cek.eks(e, None);
@@ -858,14 +859,22 @@ struct Pemeriksa<'a> {
     izinkan_ekspresi: bool,
     probe_pindah: bool,
     probe_pesan: Option<String>,
+    /// Pernyataan saat ini masih dapat dicapai dari awal blok.
+    terjangkau: bool,
 }
 
 impl Pemeriksa<'_> {
     fn galat(&mut self, span: Span, pesan: String, kode: &str) {
         if self.probe_pindah {
+            if !self.terjangkau {
+                return;
+            }
             if kode == "E0320" && self.probe_pesan.is_none() {
                 self.probe_pesan = Some(pesan);
             }
+            return;
+        }
+        if !self.terjangkau && matches!(kode, "E0320" | "E0321" | "E0331") {
             return;
         }
         self.s.galat(self.berkas, span, pesan, kode);
@@ -966,8 +975,62 @@ impl Pemeriksa<'_> {
         }
     }
 
+    fn cari_lingkup<'a>(k: &'a Kepemilikan, nama: &str) -> Option<&'a Var> {
+        k.lingkup.iter().rev().find_map(|l| l.get(nama))
+    }
+
+    /// Buang pengikatan yang cakupannya berakhir bersama iterasi. Hanya
+    /// pengikatan dengan id yang sama dengan keadaan masuk loop yang boleh
+    /// membawa status pindah ke iterasi berikutnya.
+    fn proyeksi_loop(awal: &Kepemilikan, snap: &Kepemilikan) -> Kepemilikan {
+        let mut hasil = awal.clone();
+        for (i, lap) in awal.lingkup.iter().enumerate() {
+            let Some(lap_snap) = snap.lingkup.get(i) else {
+                continue;
+            };
+            for (nama, v) in lap {
+                let Some(sv) = lap_snap.get(nama) else {
+                    continue;
+                };
+                if sv.id != v.id {
+                    continue;
+                }
+                if let Some(h) = hasil.lingkup.get_mut(i).and_then(|l| l.get_mut(nama)) {
+                    h.dipindah = sv.dipindah;
+                    h.dipindah_medan = sv.dipindah_medan.clone();
+                }
+            }
+        }
+        let mut pinjaman = awal.pinjaman.clone();
+        for (id, daftar) in &snap.pinjaman {
+            for p in daftar {
+                let Some(oleh) = &p.oleh else {
+                    continue;
+                };
+                let (Some(v_hasil), Some(v_snap)) = (
+                    Self::cari_lingkup(&hasil, oleh),
+                    Self::cari_lingkup(snap, oleh),
+                ) else {
+                    continue;
+                };
+                if v_hasil.id != v_snap.id {
+                    continue;
+                }
+                let sudah = pinjaman.get(id).is_some_and(|d| {
+                    d.iter()
+                        .any(|q| q.ubah == p.ubah && q.oleh == p.oleh && q.kedalaman == p.kedalaman)
+                });
+                if !sudah {
+                    pinjaman.entry(*id).or_default().push(p.clone());
+                }
+            }
+        }
+        hasil.pinjaman = pinjaman;
+        hasil
+    }
+
     fn periksa_pindah_loop(&mut self, awal: &Kepemilikan, p: &ProbeLoop) {
-        if self.probe_pindah {
+        if self.probe_pindah || !self.terjangkau {
             return;
         }
         let simpan_id = self.ctx.id_berikut;
@@ -975,6 +1038,7 @@ impl Pemeriksa<'_> {
         let simpan_dasar = self.ctx.sebagai_dasar;
         let simpan_selama = self.ctx.dalam_selama;
         let simpan_jamin = self.ctx.dalam_jamin;
+        let simpan_terjangkau = self.terjangkau;
 
         // Periksa badan sekali lagi dari keadaan akhir iterasi pertama. Ini
         // menangkap pemakaian nilai yang dipindahkan pada iterasi berikutnya,
@@ -982,6 +1046,7 @@ impl Pemeriksa<'_> {
         self.pulihkan_kepemilikan(awal);
         self.probe_pindah = true;
         self.probe_pesan = None;
+        self.terjangkau = true;
         self.masuk();
         if let Some((nama, ty)) = p.binder.clone() {
             let k = self.ctx.kedalaman;
@@ -1012,10 +1077,7 @@ impl Pemeriksa<'_> {
             self.eks(inv, Some(&Ty::Log));
         }
         self.ctx.dalam_selama += 1;
-        for st in &p.badan.stmts {
-            self.stmt(st);
-            self.akhir_pernyataan();
-        }
+        self.badan_loop(p.badan);
         self.ctx.dalam_selama -= 1;
         self.keluar();
         let pesan = self.probe_pesan.take();
@@ -1027,6 +1089,7 @@ impl Pemeriksa<'_> {
         self.ctx.sebagai_dasar = simpan_dasar;
         self.ctx.dalam_selama = simpan_selama;
         self.ctx.dalam_jamin = simpan_jamin;
+        self.terjangkau = simpan_terjangkau;
 
         if let Some(pesan) = pesan {
             if !self.s.diag.iter().any(|d| d.kode == "E0320") {
@@ -1052,10 +1115,11 @@ impl Pemeriksa<'_> {
             ada_berikut = true;
         }
         for st in &keluar.lanjut {
+            let proyeksi = Self::proyeksi_loop(awal, st);
             if ada_berikut {
-                Self::gabung_pindah(st, &mut berikut);
+                Self::gabung_pindah(&proyeksi, &mut berikut);
             } else {
-                berikut = st.clone();
+                berikut = proyeksi;
                 ada_berikut = true;
             }
         }
@@ -1065,7 +1129,8 @@ impl Pemeriksa<'_> {
             Self::gabung_pindah(&akhir_badan, &mut keluar_state);
         }
         for st in keluar.henti.iter().chain(keluar.lanjut.iter()) {
-            Self::gabung_pindah(st, &mut keluar_state);
+            let proyeksi = Self::proyeksi_loop(awal, st);
+            Self::gabung_pindah(&proyeksi, &mut keluar_state);
         }
 
         if ada_berikut {
@@ -1314,6 +1379,25 @@ impl Pemeriksa<'_> {
         self.blok_ikat(b, None);
     }
 
+    fn badan_loop(&mut self, b: &Block) {
+        let mut jatuh = self.terjangkau;
+        let mut mati: Option<Kepemilikan> = None;
+        for st in &b.stmts {
+            if !jatuh && mati.is_none() {
+                mati = Some(self.rekam_kepemilikan());
+            }
+            let simpan = self.terjangkau;
+            self.terjangkau = jatuh;
+            self.stmt(st);
+            self.akhir_pernyataan();
+            self.terjangkau = simpan;
+            jatuh = jatuh && alur_stmt(st).jatuh;
+        }
+        if let Some(k) = mati {
+            self.pulihkan_kepemilikan(&k);
+        }
+    }
+
     fn blok_ikat(&mut self, b: &Block, ikat: Option<(&str, Ty)>) {
         self.masuk();
         if let Some((nama, ty)) = ikat {
@@ -1331,10 +1415,7 @@ impl Pemeriksa<'_> {
                 },
             );
         }
-        for st in &b.stmts {
-            self.stmt(st);
-            self.akhir_pernyataan();
-        }
+        self.badan_loop(b);
         self.keluar();
     }
 
@@ -1604,10 +1685,7 @@ impl Pemeriksa<'_> {
                         kedalaman: k,
                     },
                 );
-                for st in &badan.stmts {
-                    self.stmt(st);
-                    self.akhir_pernyataan();
-                }
+                self.badan_loop(badan);
                 self.ctx.dalam_selama -= 1;
                 self.keluar();
                 let keluar = self.ctx.keluar_loop.pop().unwrap_or_default();
@@ -1683,10 +1761,7 @@ impl Pemeriksa<'_> {
                         kedalaman: k,
                     },
                 );
-                for st in &badan.stmts {
-                    self.stmt(st);
-                    self.akhir_pernyataan();
-                }
+                self.badan_loop(badan);
                 self.ctx.dalam_selama -= 1;
                 self.keluar();
                 let keluar = self.ctx.keluar_loop.pop().unwrap_or_default();
@@ -1774,7 +1849,7 @@ impl Pemeriksa<'_> {
                         "`henti` hanya sah di dalam `selama` atau `untuk`".into(),
                         "E0318",
                     );
-                } else if !self.probe_pindah {
+                } else if !self.probe_pindah && self.terjangkau {
                     let snap = self.rekam_kepemilikan();
                     if let Some(k) = self.ctx.keluar_loop.last_mut() {
                         k.henti.push(snap);
@@ -1788,7 +1863,7 @@ impl Pemeriksa<'_> {
                         "`lanjut` hanya sah di dalam `selama` atau `untuk`".into(),
                         "E0318",
                     );
-                } else if !self.probe_pindah {
+                } else if !self.probe_pindah && self.terjangkau {
                     let snap = self.rekam_kepemilikan();
                     if let Some(k) = self.ctx.keluar_loop.last_mut() {
                         k.lanjut.push(snap);

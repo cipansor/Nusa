@@ -289,6 +289,98 @@ impl Vc<'_> {
         self.bayang.pop();
     }
 
+    fn nilai_konstan(&self, e: &Expr, j: &Jalur) -> Option<i128> {
+        match &e.kind {
+            ExprKind::Bil(v) => Some(*v as i128),
+            ExprKind::Var(n) => j.env.get(n).and_then(|v| v.term.parse().ok()),
+            _ => None,
+        }
+    }
+
+    /// Buka loop rentang dengan batas konstan yang kecil. Ini mempertahankan
+    /// nilai awal penghitung sehingga bukti luber tidak kehilangan presisi,
+    /// sementara loop simbolik tetap memakai havoc.
+    fn coba_unroll_rentang(
+        &mut self,
+        j: &mut Jalur,
+        nama: &str,
+        dari: &Expr,
+        sampai: &Expr,
+        inklusif: bool,
+        badan: &Block,
+    ) -> bool {
+        let (Some(a), Some(b)) = (self.nilai_konstan(dari, j), self.nilai_konstan(sampai, j))
+        else {
+            return false;
+        };
+        let n = if inklusif { b - a + 1 } else { b - a };
+        if !(0..=MAKS_UNROLL).contains(&n) || ada_lompat(badan) {
+            return false;
+        }
+        let mut jj = j.clone();
+        let luar = jj.env.get(nama).cloned();
+        self.binder_mulai(nama, &jj);
+        for k in 0..n {
+            jj.env.insert(
+                nama.to_string(),
+                Nl {
+                    term: num(a + k),
+                    ty: Ty::Bil,
+                    panjang: None,
+                },
+            );
+            self.binder_blok(nama, badan, &mut jj);
+            if !jj.hidup {
+                break;
+            }
+        }
+        match luar {
+            Some(v) => {
+                jj.env.insert(nama.to_string(), v);
+            }
+            None => {
+                jj.env.remove(nama);
+            }
+        }
+        *j = jj;
+        true
+    }
+
+    /// Loop koleksi dengan panjang larik tetap dapat dibuka per elemen.
+    fn coba_unroll_isi(&mut self, j: &mut Jalur, nama: &str, wadah: &Nl, badan: &Block) -> bool {
+        let Ty::Array(_, n) = &wadah.ty else {
+            return false;
+        };
+        if *n > MAKS_UNROLL as usize || ada_lompat(badan) {
+            return false;
+        }
+        let mut jj = j.clone();
+        let luar = jj.env.get(nama).cloned();
+        self.binder_mulai(nama, &jj);
+        for k in 0..*n {
+            let el = Nl {
+                term: format!("(select {} {})", wadah.term, k),
+                ty: elemen(&wadah.ty),
+                panjang: None,
+            };
+            jj.env.insert(nama.to_string(), el);
+            self.binder_blok(nama, badan, &mut jj);
+            if !jj.hidup {
+                break;
+            }
+        }
+        match luar {
+            Some(v) => {
+                jj.env.insert(nama.to_string(), v);
+            }
+            None => {
+                jj.env.remove(nama);
+            }
+        }
+        *j = jj;
+        true
+    }
+
     fn panjang_nl(&self, n: &Nl) -> String {
         match &n.ty {
             Ty::Array(_, k) => k.to_string(),
@@ -625,6 +717,9 @@ impl Vc<'_> {
             } => {
                 let a = self.eks(dari, j);
                 let b = self.eks(sampai, j);
+                if self.coba_unroll_rentang(j, nama, dari, sampai, *inklusif, badan) {
+                    return;
+                }
                 let awal = self.segar(&format!("{}_awal", nama), &Ty::Bil);
                 let akhir = self.segar(&format!("{}_akhir", nama), &Ty::Bil);
                 let mut h = j.clone();
@@ -690,6 +785,9 @@ impl Vc<'_> {
                 nama, wadah, badan, ..
             } => {
                 let w = self.eks(wadah, j);
+                if self.coba_unroll_isi(j, nama, &w, badan) {
+                    return;
+                }
                 let len = self.panj(w.clone());
                 let i_sym = self.segar(&format!("{}_i", nama), &Ty::Bil);
                 let mut h = j.clone();
@@ -798,6 +896,9 @@ impl Vc<'_> {
             return;
         };
         let baru = self.segar(nama, &lama.ty);
+        if let Some(d) = domain(&lama.ty, &baru) {
+            j.pc.push(d);
+        }
         let panjang = match &lama.ty {
             Ty::Array(_, n) => Some(n.to_string()),
             Ty::Irisan(_) => {
@@ -823,6 +924,9 @@ impl Vc<'_> {
             return;
         };
         let baru = self.segar(nama, &lama.ty);
+        if let Some(d) = domain(&lama.ty, &baru) {
+            j.pc.push(d);
+        }
         let panjang = match &lama.ty {
             Ty::Array(_, n) => Some(n.to_string()),
             _ => lama.panjang,
@@ -1421,6 +1525,8 @@ fn st_span(st: &Stmt) -> Span {
 fn rentang_panjang(l: &str) -> String {
     format!("(and (>= {} 0) (<= {} 9223372036854775807))", l, l)
 }
+
+const MAKS_UNROLL: i128 = 64;
 
 fn num(v: i128) -> String {
     if v < 0 {
