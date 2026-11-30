@@ -1090,7 +1090,8 @@ impl<'a> Codegen<'a> {
     }
 
     /// Alamat asli hanya untuk tempat yang tidak berpindah saat indeks
-    /// dievaluasi; tempat berakar pada indeks daftar memakai salinan.
+    /// dievaluasi; tempat berakar pada indeks daftar (bukan larik tetap)
+    /// memakai salinan.
     fn alamat_tempat(&mut self, e: &Expr) -> Option<String> {
         if !self.tempat_stabil(e) {
             return None;
@@ -1104,7 +1105,7 @@ impl<'a> Codegen<'a> {
                     Some(self.tempat_ptr(e))
                 }
             }
-            ExprKind::Medan { .. } => Some(self.tempat_ptr(e)),
+            ExprKind::Medan { .. } | ExprKind::Indeks { .. } => Some(self.tempat_ptr(e)),
             ExprKind::Alamat { .. } => Some(self.nilai_tanpa_pindah(e).reg),
             _ => None,
         }

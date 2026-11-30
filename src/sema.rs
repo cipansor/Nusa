@@ -67,6 +67,8 @@ struct Var {
 struct Pinjaman {
     ubah: bool,
     oleh: Option<String>,
+    /// Jalur yang dipinjam; kosong berarti seluruh variabel.
+    jalur: String,
     kedalaman: usize,
 }
 
@@ -1068,6 +1070,7 @@ impl Pemeriksa<'_> {
             self.ctx.pinjaman.entry(id).or_default().push(Pinjaman {
                 ubah: false,
                 oleh: Some(oleh),
+                jalur: String::new(),
                 kedalaman: self.ctx.kedalaman,
             });
         }
@@ -1145,10 +1148,18 @@ impl Pemeriksa<'_> {
         self.ctx.id_berikut
     }
 
-    fn pinjaman_aktif(&self, id: u64, akar: &str, ubah_saja: bool) -> Option<String> {
+    fn jalur_bertumpuk(a: &str, b: &str) -> bool {
+        a.is_empty()
+            || b.is_empty()
+            || a == b
+            || a.starts_with(&format!("{}.", b))
+            || b.starts_with(&format!("{}.", a))
+    }
+
+    fn pinjaman_aktif(&self, id: u64, akar: &str, jalur: &str, ubah_saja: bool) -> Option<String> {
         if let Some(d) = self.ctx.pinjaman.get(&id) {
             for p in d {
-                if !ubah_saja || p.ubah {
+                if (!ubah_saja || p.ubah) && Self::jalur_bertumpuk(&p.jalur, jalur) {
                     return Some(match (&p.oleh, p.ubah) {
                         (Some(v), true) => format!("`&ubah {}` yang disimpan di `{}`", akar, v),
                         (Some(v), false) => format!("`&{}` yang disimpan di `{}`", akar, v),
@@ -1180,6 +1191,7 @@ impl Pemeriksa<'_> {
             self.ctx.pinjaman.entry(p.id).or_default().push(Pinjaman {
                 ubah: false,
                 oleh: None,
+                jalur: p.jalur.clone(),
                 kedalaman,
             });
         }
@@ -1354,7 +1366,7 @@ impl Pemeriksa<'_> {
                 "E0320",
             );
         }
-        if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, false) {
+        if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
             if self.pinjaman_dari_lain(t.id) {
                 self.galat(
                     span,
@@ -1561,7 +1573,7 @@ impl Pemeriksa<'_> {
                             "E0306",
                         );
                     }
-                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, false) {
+                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
                         if self.pinjaman_dari_lain(t.id) {
                             self.galat(
                                 *span,
@@ -1781,6 +1793,7 @@ impl Pemeriksa<'_> {
                     self.ctx.pinjaman.entry(t.id).or_default().push(Pinjaman {
                         ubah: false,
                         oleh: Some(format!("iterasi `{}`", nama)),
+                        jalur: String::new(),
                         kedalaman: self.ctx.kedalaman,
                     });
                 }
@@ -2118,7 +2131,7 @@ impl Pemeriksa<'_> {
                         if let Some(p) = konflik {
                             self.galat(e.span, format!("`{}` sudah dipindahkan (move): {}; nilai tidak boleh dipakai lagi", n, p), "E0320");
                         }
-                        if let Some(p) = self.pinjaman_aktif(v.id, n, true) {
+                        if let Some(p) = self.pinjaman_aktif(v.id, n, "", true) {
                             self.galat(
                                 e.span,
                                 format!("`{}` sedang dipinjam secara eksklusif oleh {}", n, p),
@@ -2126,7 +2139,7 @@ impl Pemeriksa<'_> {
                             );
                         }
                         if !self.s.boleh_salin(&v.ty) && self.ctx.jangan_pindah == 0 {
-                            if let Some(p) = self.pinjaman_aktif(v.id, n, false) {
+                            if let Some(p) = self.pinjaman_aktif(v.id, n, "", false) {
                                 self.galat(
                                     e.span,
                                     format!("tidak dapat memindahkan `{}` selama ada {}", n, p),
@@ -2328,7 +2341,7 @@ impl Pemeriksa<'_> {
                             "E0332",
                         );
                     }
-                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, false) {
+                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
                         self.galat(
                             e.span,
                             format!(
@@ -2338,7 +2351,7 @@ impl Pemeriksa<'_> {
                             "E0333",
                         );
                     }
-                } else if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, true) {
+                } else if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, true) {
                     self.galat(
                         e.span,
                         format!("tidak dapat meminjam `&{}` karena sudah ada {}", t.akar, p),
@@ -2349,6 +2362,7 @@ impl Pemeriksa<'_> {
                 self.ctx.pinjaman.entry(t.id).or_default().push(Pinjaman {
                     ubah: *ubah,
                     oleh: None,
+                    jalur: String::new(),
                     kedalaman: k,
                 });
                 let hasil = Ty::Ref {
@@ -2379,7 +2393,7 @@ impl Pemeriksa<'_> {
                     );
                 }
                 if let Some(t) = self.tempat(dasar) {
-                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, true) {
+                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, true) {
                         self.galat(
                             e.span,
                             format!("`{}` sedang dipinjam secara eksklusif oleh {}", t.akar, p),
@@ -2426,7 +2440,7 @@ impl Pemeriksa<'_> {
                     }
                 });
                 if let Some(t) = &tempat_dasar {
-                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, true) {
+                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, true) {
                         self.galat(
                             e.span,
                             format!("`{}` sedang dipinjam secara eksklusif oleh {}", t.akar, p),
@@ -2489,7 +2503,7 @@ impl Pemeriksa<'_> {
                     if matches!(td, Ty::Ref { .. }) {
                         self.galat(e.span, "tidak dapat memindahkan medan keluar dari pinjaman; salin dulu ke variabel lokal".into(), "E0377");
                     } else if let (Some(t), Some(jalur)) = (&tempat_dasar, &jalur_medan) {
-                        if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, false) {
+                        if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, jalur, false) {
                             self.galat(
                                 e.span,
                                 format!(
@@ -2792,7 +2806,7 @@ impl Pemeriksa<'_> {
                 "E0383",
             );
         }
-        if let Some(p) = self.pinjaman_aktif(tempat.id, &tempat.akar, false) {
+        if let Some(p) = self.pinjaman_aktif(tempat.id, &tempat.akar, &tempat.jalur, false) {
             self.galat(
                 args[0].span,
                 format!("tidak dapat mengubah `{}` selama ada {}", tempat.akar, p),

@@ -3520,6 +3520,111 @@ fungsi utama() -> bil {
 }
 
 #[test]
+fn indeks_larik_tetap_hanya_dievaluasi_sekali() {
+    let k = sama_di_dua_mesin(
+        "indeks-larik-sekali",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+struk Bungkus {
+    isi: [Wadah; 2],
+}
+fungsi pilih(c: &ubah Daftar<bil>) -> bil {
+    ubah x = c[0];
+    c.hapus(0);
+    c.tambah(x + 1);
+    kembali x
+}
+fungsi utama() -> bil {
+    ubah b = Bungkus { isi: [Wadah { a: [10, 0] }, Wadah { a: [20, 0] }] };
+    ubah c: Daftar<bil> = daftar();
+    tambah(&ubah c, 0);
+    cetak(ambil(b.isi[pilih(&ubah c)].a, 0));
+    cetak(c[0]);
+    c.hapus(0);
+    c.tambah(0);
+    cetak(b.isi[pilih(&ubah c)].a[0]);
+    cetak(c[0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n1\n10\n1\n");
+}
+
+#[test]
+fn ambil_larik_baris_memakai_alamat_asli() {
+    let k = sama_di_dua_mesin(
+        "ambil-larik-baris",
+        r#"
+struk B {
+    a: [[bil; 2]; 2],
+}
+fungsi ganti(b: &ubah B) -> bil {
+    b.a = [[7, 8], [9, 10]];
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah b = B { a: [[1, 2], [3, 4]] };
+    cetak(ambil(b.a[0], ganti(&ubah b)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
+}
+
+#[test]
+fn indeks_daftar_mengizinkan_pindah_medan_lain() {
+    let k = sama_di_dua_mesin(
+        "indeks-pindah-saudara",
+        r#"
+struk P {
+    aktif: Daftar<bil>,
+    cadangan: Daftar<bil>,
+}
+fungsi pakai(d: Daftar<bil>) -> bil {
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah a: Daftar<bil> = daftar();
+    tambah(&ubah a, 42);
+    ubah c: Daftar<bil> = daftar();
+    tambah(&ubah c, 7);
+    ubah p = P { aktif: a, cadangan: c };
+    cetak(p.aktif[pakai(p.cadangan)]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "42\n");
+}
+
+#[test]
+fn indeks_daftar_menolak_pindah_medan_penerima() {
+    periksa(
+        "indeks-pindah-penerima",
+        r#"
+struk P {
+    aktif: Daftar<bil>,
+}
+fungsi pakai(d: Daftar<bil>) -> bil {
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah a: Daftar<bil> = daftar();
+    tambah(&ubah a, 42);
+    ubah p = P { aktif: a };
+    cetak(p.aktif[pakai(p.aktif)]);
+    kembali 0
+}
+"#,
+        "E0331",
+    );
+}
+
+#[test]
 fn ambil_larik_dan_teks_tidak_mengunci_indeks_ubah() {
     let k = sama_di_dua_mesin(
         "ambil-larik-indeks-ubah",

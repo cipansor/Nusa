@@ -45,6 +45,16 @@ pub struct Mati {
 
 type Hasil<T> = Result<T, Mati>;
 
+enum Proyeksi {
+    Medan(usize),
+    Indeks(i64),
+}
+
+struct TempatTerurai {
+    akar: Sel,
+    proyeksi: Vec<Proyeksi>,
+}
+
 const KEDALAMAN_MAKS: usize = 2_000;
 
 #[derive(Clone)]
@@ -764,6 +774,80 @@ impl<'a> Interp<'a> {
         }
     }
 
+    fn ikut_ref(&self, mut v: Nilai) -> Nilai {
+        for _ in 0..64 {
+            match v {
+                Nilai::Ref(s) => v = s.borrow().clone(),
+                lain => return lain,
+            }
+        }
+        v
+    }
+
+    fn medan_indeks(&self, t: &Ty, nama: &str) -> Option<usize> {
+        let t = match t {
+            Ty::Ref { dalam, .. } => &**dalam,
+            lain => lain,
+        };
+        match t {
+            Ty::Nama(n) => self
+                .sema
+                .struk
+                .get(n)
+                .and_then(|s| s.indeks.get(nama).copied()),
+            _ => None,
+        }
+    }
+
+    /// Uraikan tempat stabil menjadi akar dan proyeksi yang sudah dievaluasi,
+    /// sehingga pembacaan ulang tidak menjalankan ekspresi indeks lagi.
+    fn urai_tempat(&mut self, e: &Expr) -> Hasil<Option<TempatTerurai>> {
+        if !self.tempat_stabil(e) {
+            return Ok(None);
+        }
+        match &e.kind {
+            ExprKind::Var(n) => Ok(Some(TempatTerurai {
+                akar: self.sel(n)?,
+                proyeksi: Vec::new(),
+            })),
+            ExprKind::Medan { dasar, nama } => {
+                let Some(mut t) = self.urai_tempat(dasar)? else {
+                    return Ok(None);
+                };
+                let ty = self.tipe(dasar);
+                let Some(i) = self.medan_indeks(&ty, nama) else {
+                    return Ok(None);
+                };
+                t.proyeksi.push(Proyeksi::Medan(i));
+                Ok(Some(t))
+            }
+            ExprKind::Alamat { dasar, .. } => self.urai_tempat(dasar),
+            ExprKind::Indeks { dasar, indeks } => {
+                let Some(mut t) = self.urai_tempat(dasar)? else {
+                    return Ok(None);
+                };
+                let i = self.eks_bulat(indeks)?;
+                t.proyeksi.push(Proyeksi::Indeks(i));
+                Ok(Some(t))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn baca_tempat_terurai(&self, t: &TempatTerurai, baris: u32) -> Hasil<Nilai> {
+        let mut v = self.ikut_ref(self.baca_sel(&t.akar));
+        for p in &t.proyeksi {
+            v = match p {
+                Proyeksi::Medan(i) => match self.ikut_ref(v) {
+                    Nilai::Struk { medan, .. } => medan.get(*i).cloned().unwrap_or(Nilai::Kosong),
+                    _ => return Err(self.mati("nilai bukan struk saat membaca ulang".into())),
+                },
+                Proyeksi::Indeks(i) => self.unsur(&v, *i, baris)?,
+            };
+        }
+        Ok(self.ikut_ref(v))
+    }
+
     fn wadah_ulang(t: &Ty) -> bool {
         matches!(t, Ty::Daftar(_) | Ty::Array(_, _))
             || matches!(t, Ty::Ref { dalam, .. } if matches!(&**dalam, Ty::Daftar(_) | Ty::Array(_, _)))
@@ -819,12 +903,19 @@ impl<'a> Interp<'a> {
                 }
             },
             ExprKind::Indeks { dasar, indeks } => {
-                let w = self.eks(dasar)?;
+                let (w, tempat) =
+                    if self.tempat_stabil(dasar) && Self::wadah_ulang(&self.tipe(dasar)) {
+                        match self.urai_tempat(dasar)? {
+                            Some(t) => (self.baca_tempat_terurai(&t, e.span.baris)?, Some(t)),
+                            None => (self.eks(dasar)?, None),
+                        }
+                    } else {
+                        (self.eks(dasar)?, None)
+                    };
                 let i = self.eks_bulat(indeks)?;
-                let w = if self.tempat_stabil(dasar) && Self::wadah_ulang(&self.tipe(dasar)) {
-                    self.eks(dasar)?
-                } else {
-                    w
+                let w = match &tempat {
+                    Some(t) => self.baca_tempat_terurai(t, e.span.baris)?,
+                    None => w,
                 };
                 self.unsur(&w, i, e.span.baris)
             }
@@ -1272,12 +1363,19 @@ impl<'a> Interp<'a> {
                 Ok(Nilai::Bulat(Self::panjang(&w)))
             }
             "ambil" => {
-                let w = self.eks(&args[0])?;
+                let (w, tempat) =
+                    if self.tempat_stabil(&args[0]) && Self::wadah_ulang(&self.tipe(&args[0])) {
+                        match self.urai_tempat(&args[0])? {
+                            Some(t) => (self.baca_tempat_terurai(&t, baris)?, Some(t)),
+                            None => (self.eks(&args[0])?, None),
+                        }
+                    } else {
+                        (self.eks(&args[0])?, None)
+                    };
                 let i = self.eks_bulat(&args[1])?;
-                let w = if self.tempat_stabil(&args[0]) && Self::wadah_ulang(&self.tipe(&args[0])) {
-                    self.eks(&args[0])?
-                } else {
-                    w
+                let w = match &tempat {
+                    Some(t) => self.baca_tempat_terurai(t, baris)?,
+                    None => w,
                 };
                 self.unsur(&w, i, baris)
             }
