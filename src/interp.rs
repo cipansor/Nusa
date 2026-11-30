@@ -1274,6 +1274,20 @@ impl<'a> Interp<'a> {
                 d.borrow_mut().insert(i, v);
                 Ok(Nilai::Kosong)
             }
+            "hapus" => {
+                let sel = self.sel_argumen(&args[0])?;
+                let i = self.eks_bulat(&args[1])?;
+                let d = match &*sel.borrow() {
+                    Nilai::Daftar(d) => d.clone(),
+                    _ => return Err(self.mati("`hapus` memerlukan `Daftar<T>`".into())),
+                };
+                let panjang = d.borrow().len();
+                if i < 0 || i as usize >= panjang {
+                    return Err(self.pelanggaran(2, baris));
+                }
+                d.borrow_mut().remove(i as usize);
+                Ok(Nilai::Kosong)
+            }
             "gagal" => {
                 let v = self.eks(&args[0])?;
                 let pesan = self.ke_teks(&v);

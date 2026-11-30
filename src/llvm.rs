@@ -2005,6 +2005,49 @@ impl<'a> Codegen<'a> {
                     ty: Ty::Kosong,
                 }
             }
+            "hapus" => {
+                let t0 = self.sema.tipe.get(&args[0].id).cloned().unwrap_or(Ty::Bil);
+                let elemen = match &t0 {
+                    Ty::Ref { dalam, .. } => match &**dalam {
+                        Ty::Daftar(t) => (**t).clone(),
+                        _ => Ty::Bil,
+                    },
+                    Ty::Daftar(t) => (**t).clone(),
+                    _ => Ty::Bil,
+                };
+                let d = if self.sema.metode.contains(&e.id) {
+                    Val {
+                        reg: self.tempat_ptr(&args[0]),
+                        ty: t0.clone(),
+                    }
+                } else {
+                    self.ekspresi(&args[0])
+                };
+                let dt = self.llty(&Ty::Daftar(Box::new(elemen.clone())));
+                let dp = self.tmp();
+                let lp = self.tmp();
+                self.emit(&format!(
+                    "{} = getelementptr {}, {}* {}, i32 0, i32 0",
+                    dp, dt, dt, d.reg
+                ));
+                self.emit(&format!(
+                    "{} = getelementptr {}, {}* {}, i32 0, i32 1",
+                    lp, dt, dt, d.reg
+                ));
+                let idx = self.ekspresi(&args[1]);
+                let idx64 = self.ke_i64(&idx);
+                let lv = self.muat(&lp, &Ty::Bil);
+                self.jaga_batas(&idx64, &lv, e.span.baris);
+                let uk = self.ukuran(&elemen);
+                self.emit(&format!(
+                    "call void @nusa_daftar_hapus(i8** {}, i64* {}, i64 {}, i64 {})",
+                    dp, lp, idx64, uk
+                ));
+                Val {
+                    reg: "0".into(),
+                    ty: Ty::Kosong,
+                }
+            }
             "panjang" => {
                 let a = &args[0];
                 let t = self.sema.tipe.get(&a.id).cloned().unwrap_or(Ty::Bil);
@@ -2273,6 +2316,7 @@ impl<'a> Codegen<'a> {
         s.push_str("declare void @nusa_baris()\n");
         s.push_str("declare void @nusa_daftar_tambah(i8**, i64*, i64*, i8*, i64)\n");
         s.push_str("declare void @nusa_daftar_sisip(i8**, i64*, i64*, i64, i8*, i64)\n");
+        s.push_str("declare void @nusa_daftar_hapus(i8**, i64*, i64, i64)\n");
         s.push_str("declare void @nusa_daftar_bebas(i8*)\n");
         s.push_str("declare i1 @nusa_teks_sama(i8*, i64, i8*, i64)\n");
         s.push_str("declare i32 @nusa_teks_banding(i8*, i64, i8*, i64)\n");

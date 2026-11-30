@@ -119,7 +119,7 @@ struct Kepemilikan {
 
 pub const BAWAAN: &[&str] = &[
     "cetak", "cetakln", "ctk", "tulis", "tls", "daftar", "tambah", "tmb", "panjang", "pjg",
-    "ambil", "amb", "gagal", "ggl", "sisip", "ssp",
+    "ambil", "amb", "gagal", "ggl", "sisip", "ssp", "hapus", "hps",
 ];
 
 /// Nama kanonik untuk sinonim fungsi bawaan (gaya PR #1/#3).
@@ -132,6 +132,7 @@ pub fn bawaan_kanonik(nama: &str) -> &str {
         "amb" => "ambil",
         "ggl" => "gagal",
         "ssp" => "sisip",
+        "hps" => "hapus",
         lain => lain,
     }
 }
@@ -2703,7 +2704,10 @@ impl Pemeriksa<'_> {
     }
 
     fn metode_ubah(&mut self, e: &Expr, args: &[Expr], nama: &str) -> Ty {
-        let butuh = if nama == "tambah" { 2 } else { 3 };
+        let butuh = match nama {
+            "tambah" | "hapus" => 2,
+            _ => 3,
+        };
         if args.len() != butuh {
             self.galat(
                 e.span,
@@ -2781,23 +2785,26 @@ impl Pemeriksa<'_> {
                 self.galat(
                     args[1].span,
                     format!(
-                        "indeks `sisip` harus bilangan bulat, bukan `{}`",
+                        "indeks `{}` harus bilangan bulat, bukan `{}`",
+                        nama,
                         ti.sebutan()
                     ),
                     "E0365",
                 );
             }
-            let tv = self.eks(&args[2], Some(&elemen));
-            if !self.cocok(&elemen, &tv) {
-                self.galat(
-                    args[2].span,
-                    format!(
-                        "`sisip` mengharapkan `{}`, tetapi diberi `{}`",
-                        elemen.sebutan(),
-                        tv.sebutan()
-                    ),
-                    "E0361",
-                );
+            if nama == "sisip" {
+                let tv = self.eks(&args[2], Some(&elemen));
+                if !self.cocok(&elemen, &tv) {
+                    self.galat(
+                        args[2].span,
+                        format!(
+                            "`sisip` mengharapkan `{}`, tetapi diberi `{}`",
+                            elemen.sebutan(),
+                            tv.sebutan()
+                        ),
+                        "E0361",
+                    );
+                }
             }
         }
         if !self.probe_pindah {
@@ -2817,7 +2824,7 @@ impl Pemeriksa<'_> {
         }
         nama = bawaan_kanonik(&nama).to_string();
         if metode && !self.s.baatan.iter().any(|b| b == &nama) {
-            self.galat(e.span, format!("tipe tidak punya metode `{}` (v0.1 hanya punya metode bawaan: panjang, ambil, tambah, sisip)", nama), "E0352");
+            self.galat(e.span, format!("tipe tidak punya metode `{}` (v0.1 hanya punya metode bawaan: panjang, ambil, tambah, sisip, hapus)", nama), "E0352");
             for a in args {
                 self.eks(a, None);
             }
@@ -2896,7 +2903,7 @@ impl Pemeriksa<'_> {
             }
             return sig.hasil;
         }
-        if metode && (nama == "tambah" || nama == "sisip") {
+        if metode && (nama == "tambah" || nama == "sisip" || nama == "hapus") {
             return self.metode_ubah(e, args, &nama);
         }
         if !self.probe_pindah {
@@ -3054,6 +3061,45 @@ impl Pemeriksa<'_> {
                             tv.sebutan()
                         ),
                         "E0361",
+                    );
+                }
+                Ty::Kosong
+            }
+            "hapus" => {
+                if args.len() != 2 {
+                    self.galat(
+                        e.span,
+                        "`hapus` memerlukan 2 argumen: wadah dan indeks".into(),
+                        "E0359",
+                    );
+                    for a in args {
+                        self.eks(a, None);
+                    }
+                    return Ty::Kosong;
+                }
+                self.ctx.jangan_pindah += 1;
+                let t0 = self.eks(&args[0], None);
+                self.ctx.jangan_pindah -= 1;
+                let sah = matches!(
+                    &t0,
+                    Ty::Ref { ubah: true, dalam } if matches!(&**dalam, Ty::Daftar(_))
+                );
+                if !sah {
+                    self.galat(
+                        args[0].span,
+                        "`hapus` memerlukan `&ubah Daftar<T>` (tulis `hapus(&ubah d, i)`)".into(),
+                        "E0360",
+                    );
+                }
+                let ti = self.eks(&args[1], Some(&Ty::Bil));
+                if !self.bulat(&ti) {
+                    self.galat(
+                        args[1].span,
+                        format!(
+                            "indeks `hapus` harus bilangan bulat, bukan `{}`",
+                            ti.sebutan()
+                        ),
+                        "E0365",
                     );
                 }
                 Ty::Kosong

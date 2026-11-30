@@ -3128,3 +3128,55 @@ fungsi utama() -> bil { kembali uji(0) }
     let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
     assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
 }
+
+#[test]
+fn hapus_daftar_setara_di_dua_mesin() {
+    let k = sama_di_dua_mesin(
+        "daftar-hapus",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(1);
+    d.tambah(2);
+    d.tambah(3);
+    d.hapus(1);
+    cetak(d.panjang(), ":", d[0], ",", d[1]);
+    hapus(&ubah d, 0);
+    cetak(d[0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "2:1,3\n3\n");
+}
+
+#[test]
+fn hapus_daftar_di_luar_batas_ditangkap_kedua_mesin() {
+    let d = dir("daftar-hapus-oob");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(1);
+    d.hapus(1);
+    kembali 0
+}
+"#,
+    );
+    let i = jalankan(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(i.status.code(), Some(1));
+    assert!(teks_galat(&i).contains("indeks di luar batas"));
+    if ada_llc() {
+        let b = d.join("program");
+        assert!(
+            jalankan(&["bangun", f.to_str().unwrap(), "-o", b.to_str().unwrap()])
+                .status
+                .success()
+        );
+        let r = Command::new(&b).output().unwrap();
+        assert_eq!(r.status.code(), Some(1));
+        assert!(teks_galat(&r).contains("indeks di luar batas"));
+    }
+}
