@@ -746,6 +746,21 @@ impl<'a> Interp<'a> {
         self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil)
     }
 
+    fn tempat_stabil(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Var(_) => true,
+            ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => {
+                Self::tempat_stabil(dasar)
+            }
+            _ => false,
+        }
+    }
+
+    fn wadah_daftar(t: &Ty) -> bool {
+        matches!(t, Ty::Daftar(_))
+            || matches!(t, Ty::Ref { dalam, .. } if matches!(&**dalam, Ty::Daftar(_)))
+    }
+
     fn eks_bulat(&mut self, e: &Expr) -> Hasil<i64> {
         match self.eks(e)? {
             Nilai::Bulat(n) => Ok(n),
@@ -1246,6 +1261,12 @@ impl<'a> Interp<'a> {
             "ambil" => {
                 let w = self.eks(&args[0])?;
                 let i = self.eks_bulat(&args[1])?;
+                let w = if Self::tempat_stabil(&args[0]) && Self::wadah_daftar(&self.tipe(&args[0]))
+                {
+                    self.eks(&args[0])?
+                } else {
+                    w
+                };
                 self.unsur(&w, i, baris)
             }
             "daftar" => Ok(Nilai::Daftar(Rc::new(RefCell::new(Vec::new())))),

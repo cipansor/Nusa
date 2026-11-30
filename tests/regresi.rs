@@ -3329,3 +3329,61 @@ fungsi utama() -> bil {
     );
     assert_eq!(k, "1:7\n");
 }
+
+#[test]
+fn ambil_memuat_ulang_bidang_daftar_yang_diganti() {
+    let k = sama_di_dua_mesin(
+        "ambil-ganti-bidang",
+        r#"
+struk Kotak {
+    isi: Daftar<bil>,
+}
+fungsi isi_baru(s: &ubah Kotak) -> bil {
+    ubah baru: Daftar<bil> = daftar();
+    tambah(&ubah baru, 42);
+    s.isi = baru;
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah s = Kotak { isi: daftar() };
+    tetap r = &ubah s;
+    cetak(ambil(r.isi, isi_baru(r)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "42\n");
+}
+
+#[test]
+fn ambil_larik_dan_teks_tidak_mengunci_indeks_ubah() {
+    let k = sama_di_dua_mesin(
+        "ambil-larik-indeks-ubah",
+        r#"
+fungsi f(a: &ubah [bil; 2]) -> bil {
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah a: [bil; 2] = [1, 2];
+    cetak(ambil(a, f(&ubah a)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "1\n");
+
+    let k = sama_di_dua_mesin(
+        "ambil-teks-indeks-ubah",
+        r#"
+fungsi f(t: &ubah teks) -> bil {
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah t: teks = "a";
+    cetak(ambil(t, f(&ubah t)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "a\n");
+}

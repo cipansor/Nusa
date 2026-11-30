@@ -3166,9 +3166,13 @@ impl Pemeriksa<'_> {
                     Ty::Ref { dalam, .. } => *dalam,
                     lain => lain,
                 };
-                let penerima = match &args[0].kind {
-                    ExprKind::Alamat { dasar, .. } => self.tempat(dasar),
-                    _ => self.tempat(&args[0]),
+                let penerima = if matches!(&t, Ty::Daftar(_)) {
+                    match &args[0].kind {
+                        ExprKind::Alamat { dasar, .. } => self.tempat(dasar),
+                        _ => self.tempat(&args[0]),
+                    }
+                } else {
+                    None
                 };
                 let posisi_pinjaman = penerima
                     .as_ref()
