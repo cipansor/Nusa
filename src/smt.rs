@@ -439,6 +439,10 @@ impl Vc<'_> {
         else {
             return false;
         };
+        let (lo, hi) = batas128(&Ty::Bil);
+        if !(lo..=hi).contains(&a) || !(lo..=hi).contains(&b) {
+            return false;
+        }
         let Some(n) = Self::ukuran_rentang(a, b, inklusif) else {
             return false;
         };

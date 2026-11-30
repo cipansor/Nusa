@@ -3073,3 +3073,58 @@ fungsi utama() -> bil {
     let o = jalankan(&["bukti", f.to_str().unwrap()]);
     assert!(o.status.success(), "{}", teks_galat(&o));
 }
+
+#[test]
+fn batas_loop_yang_luber_tidak_memanaskan_verifier() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-loop-luber");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah lo: bil = 0;
+    ubah hi: bil = 0;
+    untuk i dalam 0..1 {
+        lo = ((-9223372036854775808 * -9223372036854775808) * -2);
+        hi = lo + 1
+    }
+    untuk j dalam lo..hi {
+        tegas j == 0
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn batas_nat_simbolik_tinggi_ke_nol_tidak_dianggap_kosong() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-nat-simbolik");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi uji(a: nat) -> bil {
+    untuk i dalam a..0 {
+        tegas i >= 0
+    }
+    kembali 0
+}
+fungsi utama() -> bil { kembali uji(0) }
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
