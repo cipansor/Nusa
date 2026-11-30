@@ -2874,3 +2874,202 @@ fungsi utama() -> bil {
     let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
     assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
 }
+
+#[test]
+fn batas_nat_yang_melewati_batas_tanda_tidak_diunroll() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-nat-tanda");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub a: nat = 9223372036854775807;
+    ub b: nat = a + 1;
+    ubah d: bil = 0;
+    untuk i dalam a..b {
+        d = 1
+    }
+    kembali 1 / d
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn luber_konstan_verifier_tidak_panik() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("luber-konstan-verifier");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    kembali (((-9223372036854775808 * -9223372036854775808) * -2) / -1)
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn definisi_loop_di_cabang_terbawa_ke_gabung() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("gabung-definisi-loop");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi uji(p: log) -> bil {
+    ubah x: bil = 0;
+    jika p {
+        untuk i dalam 0..1 {
+            x = 1
+        }
+    }
+    tegas x >= 0
+    kembali 0
+}
+fungsi utama() -> bil { kembali uji(benar) }
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn batas_loop_kedua_tetap_konstan_setelah_loop_pertama() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-berurutan");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah n: bil = 0;
+    ubah d: bil = 0;
+    untuk i dalam 0..1 {
+        n = 2
+    }
+    untuk j dalam 0..n {
+        d = 1
+    }
+    kembali 1 / d
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn loop_dalam_panjang_tidak_menghabiskan_anggaran_luar() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("loop-dalam-panjang");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah d: bil = 0;
+    untuk i dalam 0..2 {
+        untuk j dalam 0..1000 { }
+        d = 1
+    }
+    kembali 1 / d
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn biaya_loop_bersarang_tidak_luber() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("biaya-loop-luber");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    untuk i dalam 0..1 {
+        untuk j dalam 0..1 {
+            untuk k dalam -9223372036854775808..9223372036854775807 {
+                kembali 0
+            }
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn panjang_rujukan_larik_tetap_terbaca() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("panjang-rujukan");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub a: [bil; 3] = [1, 2, 3];
+    tegas panjang(&a) == 3
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn batas_nat_biasa_tetap_diunroll() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-nat-biasa");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub a: nat = 2;
+    ub b: nat = 5;
+    ubah s: bil = 0;
+    untuk i dalam a..b {
+        s = s + 1
+    }
+    tegas s == 3
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}

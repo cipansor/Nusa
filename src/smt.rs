@@ -293,15 +293,55 @@ impl Vc<'_> {
         self.bayang.pop();
     }
 
+    fn tertanda(k: i128, t: &Ty) -> i128 {
+        match t {
+            Ty::Nat => (k as u64 as i64) as i128,
+            Ty::Nat8 | Ty::Huruf => (k as u8) as i128,
+            Ty::Bil8 => (k as i8) as i128,
+            Ty::Bil32 => (k as i32) as i128,
+            _ => k,
+        }
+    }
+
+    fn ukuran_rentang(a: i128, b: i128, inklusif: bool) -> Option<i128> {
+        if inklusif {
+            b.checked_sub(a)?.checked_add(1)
+        } else {
+            b.checked_sub(a)
+        }
+    }
+
     fn nilai_konstan(&self, e: &Expr, j: &Jalur) -> Option<i128> {
         match &e.kind {
-            ExprKind::Bil(v) => Some(*v as i128),
-            ExprKind::Var(n) => j.env.get(n).and_then(|v| v.konstan),
+            ExprKind::Bil(v) => {
+                let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
+                Some(Self::tertanda(*v as i128, &t))
+            }
+            ExprKind::Var(n) => j
+                .env
+                .get(n)
+                .and_then(|v| v.konstan.map(|k| Self::tertanda(k, &v.ty))),
             ExprKind::Uner(UnOp::Neg, x) => match &x.kind {
-                ExprKind::Bil(v) => Some(-(*v as i128)),
+                ExprKind::Bil(v) => {
+                    let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
+                    Some(Self::tertanda(-(*v as i128), &t))
+                }
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    fn term_tertanda(n: &Nl) -> String {
+        match n.ty {
+            Ty::Nat => format!(
+                "(ite (<= {} {}) {} (- {} 18446744073709551616))",
+                n.term,
+                i64::MAX,
+                n.term,
+                n.term
+            ),
+            _ => n.term.clone(),
         }
     }
 
@@ -319,32 +359,37 @@ impl Vc<'_> {
                     ..
                 } => {
                     let n = match (self.nilai_konstan(dari, j), self.nilai_konstan(sampai, j)) {
-                        (Some(a), Some(b)) => {
-                            let n = if *inklusif { b - a + 1 } else { b - a };
-                            usize::try_from(n.max(0)).unwrap_or(usize::MAX)
-                        }
+                        (Some(a), Some(b)) => match Self::ukuran_rentang(a, b, *inklusif) {
+                            Some(n) if n > 0 => {
+                                usize::try_from(n).unwrap_or(BIAYA_MAKS).min(BIAYA_MAKS)
+                            }
+                            Some(_) => 0,
+                            None => BIAYA_MAKS,
+                        },
                         _ => 1,
                     };
+                    let anak = self.beban_badan(badan, j);
                     if n > MAKS_UNROLL as usize {
-                        n
+                        1usize.saturating_add(anak)
                     } else {
-                        1 + n.saturating_mul(self.beban_badan(badan, j))
+                        1usize.saturating_add(n.saturating_mul(anak))
                     }
                 }
                 Stmt::UntukIsi { wadah, badan, .. } => {
                     let n = match self.sema.tipe.get(&wadah.id) {
-                        Some(Ty::Array(_, n)) => *n,
+                        Some(Ty::Array(_, n)) => (*n).min(BIAYA_MAKS),
                         _ => 1,
                     };
+                    let anak = self.beban_badan(badan, j);
                     if n > MAKS_UNROLL as usize {
-                        n
+                        1usize.saturating_add(anak)
                     } else {
-                        1 + n.saturating_mul(self.beban_badan(badan, j))
+                        1usize.saturating_add(n.saturating_mul(anak))
                     }
                 }
-                Stmt::Jika { maka, lain, .. } => {
-                    self.beban_badan(maka, j) + lain.as_ref().map_or(0, |b| self.beban_badan(b, j))
-                }
+                Stmt::Jika { maka, lain, .. } => self
+                    .beban_badan(maka, j)
+                    .saturating_add(lain.as_ref().map_or(0, |b| self.beban_badan(b, j))),
                 Stmt::Blok(b) | Stmt::Takaman(b) => self.beban_badan(b, j),
                 _ => 1,
             };
@@ -374,7 +419,6 @@ impl Vc<'_> {
             j.pc.push(format!("(= {} {})", sym, v.term));
             if let Some(v) = j.env.get_mut(&n) {
                 v.term = sym;
-                v.konstan = None;
             }
         }
     }
@@ -395,7 +439,12 @@ impl Vc<'_> {
         else {
             return false;
         };
-        let n = if inklusif { b - a + 1 } else { b - a };
+        let Some(n) = Self::ukuran_rentang(a, b, inklusif) else {
+            return false;
+        };
+        if n <= 0 {
+            return true;
+        }
         if !(0..=MAKS_UNROLL).contains(&n) || ada_lompat(badan) {
             return false;
         }
@@ -824,9 +873,11 @@ impl Vc<'_> {
                 }
                 let awal = self.segar(&format!("{}_awal", nama), &Ty::Bil);
                 let akhir = self.segar(&format!("{}_akhir", nama), &Ty::Bil);
+                let a_term = Self::term_tertanda(&a);
+                let b_term = Self::term_tertanda(&b);
                 let mut h = j.clone();
-                h.pc.push(format!("(= {} {})", awal, a.term));
-                h.pc.push(format!("(= {} {})", akhir, b.term));
+                h.pc.push(format!("(= {} {})", awal, a_term));
+                h.pc.push(format!("(= {} {})", akhir, b_term));
                 self.binder_mulai(nama, j);
                 let i_sym = self.segar(nama, &Ty::Bil);
                 h.env.insert(
@@ -870,7 +921,7 @@ impl Vc<'_> {
                 // yang diubah badan di-havok. Jangan sertakan `batas` badan,
                 // karena `i < akhir` bersama `i >= akhir` membuat asumsi palsu.
                 let mut keluar_ = j.clone();
-                keluar_.pc.push(format!("(= {} {})", akhir, b.term));
+                keluar_.pc.push(format!("(= {} {})", akhir, b_term));
                 let diubah = ditugaskan(badan);
                 self.havok_diubah(&mut keluar_, &diubah, Some(nama));
                 // Simbol keluar privat: jangan menimpa binding luar yang
@@ -1145,8 +1196,22 @@ impl Vc<'_> {
                         env.insert(nama.clone(), na.clone());
                     }
                 }
-                let mut pc = a.pc.clone();
-                pc.retain(|x| b.pc.contains(x));
+                let mut pc = Vec::new();
+                for x in &a.pc {
+                    if b.pc.contains(x) {
+                        pc.push(x.clone());
+                    }
+                }
+                for x in &a.pc {
+                    if !b.pc.contains(x) {
+                        pc.push(format!("(=> {} {})", k, x));
+                    }
+                }
+                for x in &b.pc {
+                    if !a.pc.contains(x) {
+                        pc.push(format!("(=> (not {}) {})", k, x));
+                    }
+                }
                 pc.extend(panjang_pc);
                 Jalur {
                     env,
@@ -1260,9 +1325,9 @@ impl Vc<'_> {
                         };
                         let res = format!("({} {} {})", ins, x.term, y.term);
                         let konstan = match (x.konstan, y.konstan, op) {
-                            (Some(a), Some(b), BinOp::Tambah) => Some(a + b),
-                            (Some(a), Some(b), BinOp::Kurang) => Some(a - b),
-                            (Some(a), Some(b), BinOp::Kali) => Some(a * b),
+                            (Some(a), Some(b), BinOp::Tambah) => a.checked_add(b),
+                            (Some(a), Some(b), BinOp::Kurang) => a.checked_sub(b),
+                            (Some(a), Some(b), BinOp::Kali) => a.checked_mul(b),
                             _ => None,
                         };
                         let (lo, hi) = batas128(&x.ty);
@@ -1307,8 +1372,8 @@ impl Vc<'_> {
                             ty: x.ty,
                             panjang: None,
                             konstan: match (x.konstan, y.konstan, op) {
-                                (Some(a), Some(b), BinOp::Bagi) if b != 0 => Some(a / b),
-                                (Some(a), Some(b), BinOp::Sisa) if b != 0 => Some(a % b),
+                                (Some(a), Some(b), BinOp::Bagi) => a.checked_div(b),
+                                (Some(a), Some(b), BinOp::Sisa) => a.checked_rem(b),
                                 _ => None,
                             },
                         }
@@ -1347,7 +1412,7 @@ impl Vc<'_> {
                                 term: res,
                                 ty: x.ty,
                                 panjang: None,
-                                konstan: x.konstan.map(|v| -v),
+                                konstan: x.konstan.and_then(|v| v.checked_neg()),
                             };
                         }
                         let pc = j.pc.clone();
@@ -1361,7 +1426,7 @@ impl Vc<'_> {
                             term: res,
                             ty: x.ty,
                             panjang: None,
-                            konstan: x.konstan.map(|v| -v),
+                            konstan: x.konstan.and_then(|v| v.checked_neg()),
                         }
                     }
                 }
@@ -1487,12 +1552,26 @@ impl Vc<'_> {
                     konstan: None,
                 }
             }
-            ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => {
+            ExprKind::Medan { dasar, .. } => {
                 self.eks(dasar, j);
+                let panjang = match &t {
+                    Ty::Array(_, n) => Some(n.to_string()),
+                    _ => None,
+                };
                 Nl {
                     term: "0".into(),
                     ty: t,
-                    panjang: None,
+                    panjang,
+                    konstan: None,
+                }
+            }
+            ExprKind::Alamat { dasar, .. } => {
+                let mut d = self.eks(dasar, j);
+                self.lengkapi_panjang(&mut d, j);
+                Nl {
+                    term: "0".into(),
+                    ty: t,
+                    panjang: d.panjang,
                     konstan: None,
                 }
             }
@@ -1710,6 +1789,7 @@ fn rentang_panjang(l: &str) -> String {
 
 const MAKS_UNROLL: i128 = 64;
 const ANGGARAN_UNROLL: usize = 256;
+const BIAYA_MAKS: usize = ANGGARAN_UNROLL + 1;
 
 fn num(v: i128) -> String {
     if v < 0 {
