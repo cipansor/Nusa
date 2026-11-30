@@ -163,9 +163,12 @@ Hal yang membuatnya ramah pemula:
 * **Blok multi-baris.** Kurung `{ … }` yang belum ditutup membuat REPL
   menunggu dengan prompt `...>`. Ketik `:batal` untuk membatalkan entri yang
   tertunda; `:bersih` mengosongkan sesi sekaligus membatalkan entri.
+* **Komentar blok aman.** Baris di dalam `/* … */` diperlakukan sebagai teks
+  sumber, jadi `:bersih` atau `:keluar` yang ikut tersalin tidak mengubah sesi.
+  Untuk membatalkan komentar yang belum ditutup, ketik `:paksa-batal`.
 
 Perintah sesi: `:bantuan`, `:bersih` (kosongkan sesi), `:batal` (batalkan entri
-tertunda), `:keluar`.
+tertunda), `:paksa-batal` (batalkan walau di dalam komentar blok), `:keluar`.
 
 Untuk melihat variabel, keputusan, perulangan, fungsi, dan daftar dalam satu
 program utuh, buka `contoh/pemula.ns`.
@@ -564,7 +567,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # 74 uji regresi Rust (penafsir + biner bila LLVM ada)
+cargo test                 # 77 uji regresi Rust (penafsir + biner bila LLVM ada)
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 

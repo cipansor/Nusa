@@ -1755,3 +1755,31 @@ fn repl_nama_berawalan_impor_bukan_perintah_impor() {
     );
     assert_eq!(teks_keluar(&o), "5\n8\n");
 }
+
+#[test]
+fn repl_komentar_blok_tidak_menjalankan_perintah() {
+    let o = repl("ubah x = 5\n/*\n:bersih\n:keluar\n:batal\n*/\nx\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "5\n");
+}
+
+#[test]
+fn repl_paksa_batal_keluar_dari_komentar() {
+    let o = repl("ubah x = 5\n/*\n:paksa-batal\nx\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(
+        teks_keluar(&o).contains("entri dibatalkan."),
+        "{}",
+        teks_keluar(&o)
+    );
+    assert!(teks_keluar(&o).ends_with("5\n"), "{}", teks_keluar(&o));
+}
+
+#[test]
+fn berkas_menolak_pernyataan_kosong() {
+    let d = dir("pernyataan-kosong");
+    let f = tulis(&d, "kosong.ns", "fungsi utama() {\n    ;\n}\n");
+    let o = jalankan(&["periksa", f.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", teks_keluar(&o));
+    assert!(teks_galat(&o).contains("E0112"), "{}", teks_galat(&o));
+}

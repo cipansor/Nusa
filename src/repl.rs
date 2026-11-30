@@ -83,11 +83,28 @@ impl Sesi {
             }
             let potong = baris.trim_end_matches(['\r', '\n']);
             let t = potong.trim();
+            let status_awal = if masukan.is_empty() {
+                StatusKurung::Selesai
+            } else {
+                status_kurung(&masukan)
+            };
+            let dalam_komentar = matches!(status_awal, StatusKurung::LanjutKomentar);
             if let Some(cmd) = t.strip_prefix(':') {
                 if masukan.is_empty() {
                     match self.perintah(cmd) {
                         Alur::Lanjut => {}
                         Alur::Keluar => break,
+                    }
+                    continue;
+                }
+                if dalam_komentar {
+                    // Di dalam komentar blok, baris seperti `:bersih` atau
+                    // `:keluar` adalah teks sumber, bukan perintah. Hanya
+                    // pembatalan paksa yang sengaja menembus komentar.
+                    if matches!(cmd.trim(), "paksa-batal" | "batal-paksa") {
+                        masukan.clear();
+                        println!("entri dibatalkan.");
+                        continue;
                     }
                 } else {
                     match cmd.trim() {
@@ -105,8 +122,8 @@ impl Sesi {
                             "sedang menunggu penutup blok; ketik :batal untuk membatalkan entri."
                         ),
                     }
+                    continue;
                 }
-                continue;
             }
             if masukan.is_empty() {
                 if t.is_empty() {
@@ -119,7 +136,7 @@ impl Sesi {
             masukan.push_str(potong);
             masukan.push('\n');
             match status_kurung(&masukan) {
-                StatusKurung::Lanjut => continue,
+                StatusKurung::Lanjut | StatusKurung::LanjutKomentar => continue,
                 StatusKurung::Selesai | StatusKurung::TakSah => {
                     let entri = std::mem::take(&mut masukan);
                     self.proses(&entri);
@@ -140,10 +157,11 @@ impl Sesi {
 
     fn bantuan(&self) {
         println!("Perintah:");
-        println!("  :bantuan   tampilkan bantuan ini");
-        println!("  :bersih    kosongkan sesi (variabel dan fungsi dihapus)");
-        println!("  :batal     batalkan entri yang sedang menunggu penutup blok");
-        println!("  :keluar    keluar dari REPL");
+        println!("  :bantuan      tampilkan bantuan ini");
+        println!("  :bersih       kosongkan sesi (variabel dan fungsi dihapus)");
+        println!("  :batal        batalkan entri yang sedang menunggu penutup blok");
+        println!("  :paksa-batal  batalkan entri walau sedang di dalam komentar blok");
+        println!("  :keluar       keluar dari REPL");
         println!("Tips:");
         println!("  - Tanpa titik koma; satu baris = satu pernyataan.");
         println!("  - Tulis `2 + 3` untuk langsung melihat hasilnya.");
@@ -166,7 +184,7 @@ impl Sesi {
                 println!("sesi dikosongkan.");
                 Alur::Lanjut
             }
-            "batal" | "batalkan" => {
+            "batal" | "batalkan" | "paksa-batal" | "batal-paksa" => {
                 println!("tidak ada entri tertunda.");
                 Alur::Lanjut
             }
@@ -231,7 +249,7 @@ impl Sesi {
                 cetak_diags(&lunak, &segs, &teks);
                 let _ = std::io::stdout().flush();
                 let kode = interp::jalan_sesi(&prog, &sema, riwayat, cetak_terakhir, &peta);
-                if kode == 0 {
+                if kode == 0 && total > riwayat {
                     self.riwayat.push(entri.to_string());
                     self.stmts_riwayat = total;
                 }
@@ -319,7 +337,7 @@ fn urai_periksa(teks: &str) -> Result<(Prog, sema::Sema, Vec<Diagnostik>), Vec<D
     if diag::ada_galat(&h.diag) {
         return Err(h.diag);
     }
-    let u = parse::urai_mulai(&h.token, NAMA_BERKAS, 1);
+    let u = parse::urai_mulai_repl(&h.token, NAMA_BERKAS, 1);
     if diag::ada_galat(&u.diag) {
         return Err(u.diag);
     }
@@ -419,15 +437,18 @@ fn ringkas_deklarasi(p: &Prog) -> String {
 enum StatusKurung {
     /// Kurung sudah seimbang; entri siap diproses.
     Selesai,
-    /// Masih ada kurung/komentar blok terbuka; minta baris lanjutan.
+    /// Masih ada kurung terbuka; minta baris lanjutan.
     Lanjut,
+    /// Masih di dalam komentar blok. Baris berikutnya adalah teks sumber,
+    /// bukan perintah, sampai `*/` menutup komentar.
+    LanjutKomentar,
     /// Teks atau huruf tidak ditutup sebelum akhir baris. Lexer akan
     /// melaporkannya; jangan menahan sesi menunggu penutup yang tak akan ada.
     TakSah,
 }
 
 /// Pindai `{ ( [` di luar teks, huruf, dan komentar. REPL meminta baris
-/// lanjutan hanya selama hasilnya `Lanjut`.
+/// lanjutan selama hasilnya `Lanjut` atau `LanjutKomentar`.
 fn status_kurung(s: &str) -> StatusKurung {
     let mut d = 0i32;
     let mut chars = s.chars().peekable();
@@ -488,7 +509,10 @@ fn status_kurung(s: &str) -> StatusKurung {
     if dalam_teks || dalam_huruf {
         return StatusKurung::TakSah;
     }
-    if kedalaman_komentar_blok > 0 || d > 0 {
+    if kedalaman_komentar_blok > 0 {
+        return StatusKurung::LanjutKomentar;
+    }
+    if d > 0 {
         StatusKurung::Lanjut
     } else {
         StatusKurung::Selesai
@@ -508,7 +532,9 @@ mod tests {
         assert_eq!(status_kurung("cetak('#')"), StatusKurung::Selesai);
         assert_eq!(status_kurung("untuk i dalam 0..3 {"), StatusKurung::Lanjut);
         assert_eq!(status_kurung("/* { */ 1"), StatusKurung::Selesai);
-        assert_eq!(status_kurung("/* { "), StatusKurung::Lanjut);
+        assert_eq!(status_kurung("/* { "), StatusKurung::LanjutKomentar);
+        assert_eq!(status_kurung("jika x { /* "), StatusKurung::LanjutKomentar);
+        assert_eq!(status_kurung("/* */ jika x {"), StatusKurung::Lanjut);
         assert_eq!(status_kurung("cetak(\"Halo)"), StatusKurung::TakSah);
         assert_eq!(status_kurung("cetak(\"Halo\n"), StatusKurung::TakSah);
         assert_eq!(status_kurung("cetak('a"), StatusKurung::TakSah);
