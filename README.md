@@ -157,10 +157,15 @@ Hal yang membuatnya ramah pemula:
 * **Penjaga runtime tetap menyala.** Indeks di luar batas atau luber
   dilaporkan dengan pesan jelas, lalu sesi lanjut.
 * **Saran cerdas.** Salah ketik nama menghasilkan *"mungkin maksud Anda …"*.
+* **Satu masukan = satu pernyataan.** Masukan baru tidak menyambung
+  ekspresi sebelumnya, jadi `-2` setelah `ubah x = 10` tetap bernilai negatif
+  dua, dan `[1, 2]` setelah sebuah nilai tetap menjadi larik.
 * **Blok multi-baris.** Kurung `{ … }` yang belum ditutup membuat REPL
-  menunggu dengan prompt `...>`.
+  menunggu dengan prompt `...>`. Ketik `:batal` untuk membatalkan entri yang
+  tertunda; `:bersih` mengosongkan sesi sekaligus membatalkan entri.
 
-Perintah sesi: `:bantuan`, `:bersih` (kosongkan sesi), `:keluar`.
+Perintah sesi: `:bantuan`, `:bersih` (kosongkan sesi), `:batal` (batalkan entri
+tertunda), `:keluar`.
 
 Untuk melihat variabel, keputusan, perulangan, fungsi, dan daftar dalam satu
 program utuh, buka `contoh/pemula.ns`.
@@ -559,7 +564,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # 60 uji regresi Rust (penafsir + biner bila LLVM ada)
+cargo test                 # 74 uji regresi Rust (penafsir + biner bila LLVM ada)
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 

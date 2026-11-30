@@ -1649,3 +1649,109 @@ fn repl_galat_runtime_tidak_masuk_riwayat() {
     );
     assert_eq!(teks_keluar(&o), "2\n");
 }
+
+#[test]
+fn repl_entri_baru_tidak_menyambung_ekspresi_lama() {
+    let o = repl("ubah x = 10\n-2\nx\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "-2\n10\n");
+}
+
+#[test]
+fn repl_larik_setelah_nilai_tidak_menjadi_indeks() {
+    let o = repl("ubah x = 1\n[1, 2]\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "[1, 2]\n");
+}
+
+#[test]
+fn repl_selain_tidak_menempel_pada_jika_sebelumnya() {
+    let o = repl("jika salah { cetak(\"a\") }\nselain { cetak(\"b\") }\n1 + 1\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(teks_galat(&o).contains("E0112"), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "2\n");
+}
+
+#[test]
+fn repl_kembali_bersarang_ditolak_dan_sesi_lanjut() {
+    let o = repl("jika benar { kembali }\n2 + 3\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(
+        teks_galat(&o).contains("tidak perlu `kembali`"),
+        "{}",
+        teks_galat(&o)
+    );
+    assert_eq!(teks_keluar(&o), "5\n");
+}
+
+#[test]
+fn repl_kutip_tak_ditutup_tidak_menahan_sesi() {
+    let o = repl("ubah x = 5\ncetak(\"Halo)\nx\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(teks_galat(&o).contains("E0007"), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "5\n");
+}
+
+#[test]
+fn repl_batal_membatalkan_entri_tertunda() {
+    let o = repl("ubah x = 5\njika benar {\n:batal\nx\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(
+        teks_keluar(&o).contains("entri dibatalkan."),
+        "{}",
+        teks_keluar(&o)
+    );
+    assert!(teks_keluar(&o).ends_with("5\n"), "{}", teks_keluar(&o));
+}
+
+#[test]
+fn repl_menampilkan_struk_dengan_medan_terpindah_ditolak() {
+    let o = repl(
+        "struk Kotak { isi: Daftar<bil> }\n\
+         ubah k = Kotak { isi: daftar() }\n\
+         ubah d = k.isi\n\
+         tambah(&ubah d, 5)\n\
+         k\n\
+         d\n",
+    );
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(teks_galat(&o).contains("E0320"), "{}", teks_galat(&o));
+    assert!(teks_keluar(&o).ends_with("[5]\n"), "{}", teks_keluar(&o));
+}
+
+#[test]
+fn repl_medan_saudara_yang_belum_dipindah_tetap_bisa_dibaca() {
+    let o = repl(
+        "struk Pasangan { a: Daftar<bil>, b: bil }\n\
+         ubah p = Pasangan { a: daftar(), b: 7 }\n\
+         ubah q = p.a\n\
+         p.b\n",
+    );
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(teks_keluar(&o).ends_with("7\n"), "{}", teks_keluar(&o));
+}
+
+#[test]
+fn repl_galat_fungsi_memakai_baris_deklarasi() {
+    let o = repl("fungsi bagi(n: bil) -> bil {\n    kembali n / 0\n}\nbagi(5)\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let galat = teks_galat(&o);
+    assert!(
+        galat.contains("pembagian dengan nol pada baris 2"),
+        "{}",
+        galat
+    );
+    assert!(!galat.contains("baris 0"), "{}", galat);
+}
+
+#[test]
+fn repl_nama_berawalan_impor_bukan_perintah_impor() {
+    let o = repl("ubah impor_data = 5\nimpor_data\nimpor_data = 8\nimpor_data\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(
+        !teks_galat(&o).contains("impor hanya berlaku"),
+        "{}",
+        teks_galat(&o)
+    );
+    assert_eq!(teks_keluar(&o), "5\n8\n");
+}

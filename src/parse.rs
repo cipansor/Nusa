@@ -443,6 +443,11 @@ impl<'a> Pengurai<'a> {
             if self.makan(&Tok::RBrace) {
                 break;
             }
+            // Titik koma liar (mis. batas pernyataan buatan REPL) bukan
+            // pernyataan kosong yang perlu dilaporkan.
+            if self.makan(&Tok::TitikKoma) {
+                continue;
+            }
             if self.intip() == &Tok::Selesai {
                 self.diag.push(Diagnostik::galat(
                     self.berkas,

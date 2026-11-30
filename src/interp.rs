@@ -64,8 +64,9 @@ pub struct Interp<'a> {
     /// Bila benar, `cetak`/`tulis` tidak menulis apa pun. Dipakai REPL untuk
     /// memutar ulang riwayat sesi tanpa mengulang keluarannya.
     senyap: bool,
-    /// Selisih nomor baris agar pesan runtime REPL menunjuk masukan pengguna.
-    baris_offset: u32,
+    /// Rentang baris global tiap potongan masukan REPL: `(mulai, jumlah)`.
+    /// Dipakai memetakan galat runtime kembali ke nomor baris lokal potongan.
+    peta_baris: Vec<(u32, u32)>,
 }
 
 pub fn jalan(prog: &Prog, sema: &Sema, jaga: bool) -> i32 {
@@ -77,7 +78,7 @@ pub fn jalan(prog: &Prog, sema: &Sema, jaga: bool) -> i32 {
         lingkup: vec![HashMap::new()],
         kedalaman: 0,
         senyap: false,
-        baris_offset: 0,
+        peta_baris: Vec::new(),
     };
     let hasil = it.mulai();
     let _ = std::io::stdout().flush();
@@ -94,12 +95,14 @@ pub fn jalan(prog: &Prog, sema: &Sema, jaga: bool) -> i32 {
 /// riwayat sesi (diputar ulang tanpa mengulang keluarannya), sedangkan
 /// pernyataan sesudahnya adalah masukan baru. Bila pernyataan terakhir
 /// berupa ekspresi dan `cetak_terakhir` benar, nilainya dicetak.
+/// `peta_baris` memetakan baris global program sintetis ke baris lokal
+/// potongan masukan asal, sehingga galat runtime menunjuk kode pengguna.
 pub fn jalan_sesi(
     prog: &Prog,
     sema: &Sema,
     jumlah_riwayat: usize,
     cetak_terakhir: bool,
-    baris_offset: u32,
+    peta_baris: &[(u32, u32)],
 ) -> i32 {
     let mut it = Interp {
         prog,
@@ -109,7 +112,7 @@ pub fn jalan_sesi(
         lingkup: vec![HashMap::new()],
         kedalaman: 0,
         senyap: false,
-        baris_offset,
+        peta_baris: peta_baris.to_vec(),
     };
     let hasil = it.mulai_sesi(jumlah_riwayat, cetak_terakhir);
     let _ = std::io::stdout().flush();
@@ -204,6 +207,21 @@ impl<'a> Interp<'a> {
         Mati { pesan }
     }
 
+    /// Nomor baris lokal potongan masukan REPL yang memuat `baris` global.
+    /// Bila tidak ada yang cocok (mis. pembungkus sintetis), pakai potongan
+    /// terakhir agar penunjuk tetap dekat dengan kode pengguna.
+    fn baris_lokal(&self, baris: u32) -> u32 {
+        for (mulai, n) in self.peta_baris.iter().rev() {
+            if baris >= *mulai && baris < *mulai + *n {
+                return baris - *mulai + 1;
+            }
+        }
+        if let Some((mulai, n)) = self.peta_baris.last() {
+            return baris.saturating_sub(*mulai).saturating_add(1).clamp(1, *n);
+        }
+        baris
+    }
+
     fn pelanggaran(&self, kode: u32, baris: u32) -> Mati {
         let pesan = match kode {
             1 => "luber bilangan (overflow)",
@@ -213,11 +231,7 @@ impl<'a> Interp<'a> {
             _ => "pelanggaran runtime",
         };
         Mati {
-            pesan: format!(
-                "{} pada baris {}",
-                pesan,
-                baris.saturating_sub(self.baris_offset)
-            ),
+            pesan: format!("{} pada baris {}", pesan, self.baris_lokal(baris)),
         }
     }
 
@@ -535,7 +549,7 @@ impl<'a> Interp<'a> {
                     };
                     return Err(self.mati(format!(
                         "`tegas` gagal pada baris {}{}",
-                        span.baris.saturating_sub(self.baris_offset),
+                        self.baris_lokal(span.baris),
                         tambahan
                     )));
                 }

@@ -80,6 +80,10 @@ struct FungsiCtx {
     pinjaman: HashMap<u64, Vec<Pinjaman>>,
     id_berikut: u64,
     jangan_pindah: u32,
+    /// Sedang mengevaluasi dasar proyeksi (`a.b`, `a[i]`), sehingga pemeriksaan
+    /// medan yang sudah dipindah dilakukan oleh simpul proyeksinya, bukan oleh
+    /// pemeriksaan variabel di dasarnya.
+    sebagai_dasar: u32,
     kedalaman: usize,
     dalam_selama: u32,
     dalam_jamin: bool,
@@ -434,6 +438,7 @@ impl Sema {
             pinjaman: HashMap::new(),
             id_berikut: 0,
             jangan_pindah: 0,
+            sebagai_dasar: 0,
             kedalaman: 0,
             dalam_selama: 0,
             dalam_jamin: false,
@@ -1386,7 +1391,8 @@ impl<'a> Pemeriksa<'a> {
                 }
                 match self.cari(n).cloned() {
                     Some(v) => {
-                        let konflik = if self.ctx.jangan_pindah == 0 {
+                        let konflik = if self.ctx.jangan_pindah == 0 || self.ctx.sebagai_dasar == 0
+                        {
                             self.cek_terpindah(n, "")
                         } else if v.dipindah {
                             Some("seluruh nilai".to_string())
@@ -1629,7 +1635,9 @@ impl<'a> Pemeriksa<'a> {
             }
             ExprKind::Indeks { dasar, indeks } => {
                 self.ctx.jangan_pindah += 1;
+                self.ctx.sebagai_dasar += 1;
                 let td = self.eks(dasar, None);
+                self.ctx.sebagai_dasar -= 1;
                 self.ctx.jangan_pindah -= 1;
                 let ti = self.eks(indeks, Some(&Ty::Bil));
                 if !self.bulat(&ti) {
@@ -1674,7 +1682,9 @@ impl<'a> Pemeriksa<'a> {
             }
             ExprKind::Medan { dasar, nama } => {
                 self.ctx.jangan_pindah += 1;
+                self.ctx.sebagai_dasar += 1;
                 let td = self.eks(dasar, None);
+                self.ctx.sebagai_dasar -= 1;
                 self.ctx.jangan_pindah -= 1;
                 let tempat_dasar = self.tempat(dasar);
                 let jalur_medan = tempat_dasar.as_ref().map(|t| {
