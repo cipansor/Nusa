@@ -91,6 +91,8 @@ struct Nl {
     term: String,
     ty: Ty,
     panjang: Option<String>,
+    /// Nilai eksak bila diketahui; `None` berarti simbol/ekspresi simbolik.
+    konstan: Option<i128>,
 }
 
 type Env = HashMap<String, Nl>;
@@ -109,6 +111,7 @@ struct Vc<'a> {
     bayang: Vec<HashSet<String>>,
     param_nilai: HashMap<String, Nl>,
     kontrak_aktif: Vec<String>,
+    unroll_budget: usize,
 }
 
 pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
@@ -163,6 +166,7 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
             bayang: Vec::new(),
             param_nilai: HashMap::new(),
             kontrak_aktif: Vec::new(),
+            unroll_budget: ANGGARAN_UNROLL,
         };
         let hasil = vc.jalankan();
         if hasil.dilewati.is_some() {
@@ -292,8 +296,86 @@ impl Vc<'_> {
     fn nilai_konstan(&self, e: &Expr, j: &Jalur) -> Option<i128> {
         match &e.kind {
             ExprKind::Bil(v) => Some(*v as i128),
-            ExprKind::Var(n) => j.env.get(n).and_then(|v| v.term.parse().ok()),
+            ExprKind::Var(n) => j.env.get(n).and_then(|v| v.konstan),
+            ExprKind::Uner(UnOp::Neg, x) => match &x.kind {
+                ExprKind::Bil(v) => Some(-(*v as i128)),
+                _ => None,
+            },
             _ => None,
+        }
+    }
+
+    /// Perkiraan biaya iterasi badan, dipakai agar loop bersarang tidak
+    /// mengalikan pekerjaan tanpa batas.
+    fn beban_badan(&self, b: &Block, j: &Jalur) -> usize {
+        let mut total = 0usize;
+        for st in &b.stmts {
+            let biaya = match st {
+                Stmt::UntukRentang {
+                    dari,
+                    sampai,
+                    inklusif,
+                    badan,
+                    ..
+                } => {
+                    let n = match (self.nilai_konstan(dari, j), self.nilai_konstan(sampai, j)) {
+                        (Some(a), Some(b)) => {
+                            let n = if *inklusif { b - a + 1 } else { b - a };
+                            usize::try_from(n.max(0)).unwrap_or(usize::MAX)
+                        }
+                        _ => 1,
+                    };
+                    if n > MAKS_UNROLL as usize {
+                        n
+                    } else {
+                        1 + n.saturating_mul(self.beban_badan(badan, j))
+                    }
+                }
+                Stmt::UntukIsi { wadah, badan, .. } => {
+                    let n = match self.sema.tipe.get(&wadah.id) {
+                        Some(Ty::Array(_, n)) => *n,
+                        _ => 1,
+                    };
+                    if n > MAKS_UNROLL as usize {
+                        n
+                    } else {
+                        1 + n.saturating_mul(self.beban_badan(badan, j))
+                    }
+                }
+                Stmt::Jika { maka, lain, .. } => {
+                    self.beban_badan(maka, j) + lain.as_ref().map_or(0, |b| self.beban_badan(b, j))
+                }
+                Stmt::Blok(b) | Stmt::Takaman(b) => self.beban_badan(b, j),
+                _ => 1,
+            };
+            total = total.saturating_add(biaya);
+            if total > ANGGARAN_UNROLL {
+                break;
+            }
+        }
+        total
+    }
+
+    /// Ganti nilai variabel yang berubah dengan simbol segar dan simpan
+    /// definisinya sebagai persamaan. Ini mencegah ekspresi loop tumbuh
+    /// eksponensial saat variabel dipakai berulang.
+    fn segarkan_diubah(&mut self, j: &mut Jalur, d: &Diubah, suffix: i128) {
+        let mut nama: Vec<String> = d.seluruh.iter().cloned().collect();
+        for n in &d.elemen {
+            if !d.seluruh.contains(n) {
+                nama.push(n.clone());
+            }
+        }
+        for n in nama {
+            let Some(v) = j.env.get(&n).cloned() else {
+                continue;
+            };
+            let sym = self.segar(&format!("{}__iter{}", n, suffix), &v.ty);
+            j.pc.push(format!("(= {} {})", sym, v.term));
+            if let Some(v) = j.env.get_mut(&n) {
+                v.term = sym;
+                v.konstan = None;
+            }
         }
     }
 
@@ -317,6 +399,13 @@ impl Vc<'_> {
         if !(0..=MAKS_UNROLL).contains(&n) || ada_lompat(badan) {
             return false;
         }
+        let n_usize = n as usize;
+        let kerja = n_usize.saturating_mul(self.beban_badan(badan, j).max(1));
+        if n_usize > self.unroll_budget || kerja > self.unroll_budget {
+            return false;
+        }
+        self.unroll_budget -= n_usize;
+        let diubah = ditugaskan(badan);
         let mut jj = j.clone();
         let luar = jj.env.get(nama).cloned();
         self.binder_mulai(nama, &jj);
@@ -327,12 +416,14 @@ impl Vc<'_> {
                     term: num(a + k),
                     ty: Ty::Bil,
                     panjang: None,
+                    konstan: Some(a + k),
                 },
             );
             self.binder_blok(nama, badan, &mut jj);
             if !jj.hidup {
                 break;
             }
+            self.segarkan_diubah(&mut jj, &diubah, k);
         }
         match luar {
             Some(v) => {
@@ -351,9 +442,16 @@ impl Vc<'_> {
         let Ty::Array(_, n) = &wadah.ty else {
             return false;
         };
-        if *n > MAKS_UNROLL as usize || ada_lompat(badan) {
+        let kerja = n.saturating_mul(self.beban_badan(badan, j).max(1));
+        if *n > MAKS_UNROLL as usize
+            || *n > self.unroll_budget
+            || kerja > self.unroll_budget
+            || ada_lompat(badan)
+        {
             return false;
         }
+        self.unroll_budget -= *n;
+        let diubah = ditugaskan(badan);
         let mut jj = j.clone();
         let luar = jj.env.get(nama).cloned();
         self.binder_mulai(nama, &jj);
@@ -362,12 +460,14 @@ impl Vc<'_> {
                 term: format!("(select {} {})", wadah.term, k),
                 ty: elemen(&wadah.ty),
                 panjang: None,
+                konstan: None,
             };
             jj.env.insert(nama.to_string(), el);
             self.binder_blok(nama, badan, &mut jj);
             if !jj.hidup {
                 break;
             }
+            self.segarkan_diubah(&mut jj, &diubah, k as i128);
         }
         match luar {
             Some(v) => {
@@ -504,6 +604,7 @@ impl Vc<'_> {
                 term: s,
                 ty: p.ty.clone(),
                 panjang,
+                konstan: None,
             };
             env.insert(p.nama.clone(), nilai.clone());
             self.param_nilai.insert(p.nama.clone(), nilai);
@@ -634,6 +735,7 @@ impl Vc<'_> {
                             term: format!("(store {} {} {})", dasar_n.term, i.term, v.term),
                             ty: dasar_n.ty.clone(),
                             panjang: dasar_n.panjang.clone(),
+                            konstan: None,
                         };
                         j.env.insert(nama.clone(), baru);
                     }
@@ -733,6 +835,7 @@ impl Vc<'_> {
                         term: i_sym.clone(),
                         ty: Ty::Bil,
                         panjang: None,
+                        konstan: None,
                     },
                 );
                 let batas = if *inklusif {
@@ -797,6 +900,7 @@ impl Vc<'_> {
                     term: format!("(select {} {})", w.term, i_sym),
                     ty: elemen(&w.ty),
                     panjang: None,
+                    konstan: None,
                 };
                 self.binder_mulai(nama, j);
                 h.env.insert(nama.clone(), el);
@@ -914,6 +1018,7 @@ impl Vc<'_> {
                 term: baru,
                 ty: lama.ty,
                 panjang,
+                konstan: None,
             },
         );
     }
@@ -929,14 +1034,31 @@ impl Vc<'_> {
         }
         let panjang = match &lama.ty {
             Ty::Array(_, n) => Some(n.to_string()),
-            _ => lama.panjang,
+            _ => lama.panjang.clone(),
         };
+        let elemen_domain = match &lama.ty {
+            Ty::Array(t, n) => Some((t.as_ref(), n.to_string())),
+            Ty::Irisan(t) => Some((t.as_ref(), panjang.clone().unwrap_or_else(|| "0".into()))),
+            _ => None,
+        };
+        if let Some((t, len)) = elemen_domain {
+            if matches!(t, Ty::Nat | Ty::Nat8 | Ty::Huruf) {
+                let sel = format!("(select {} i)", baru);
+                if let Some(d) = domain(t, &sel) {
+                    j.pc.push(format!(
+                        "(forall ((i Int)) (=> (and (>= i 0) (< i {})) {}))",
+                        len, d
+                    ));
+                }
+            }
+        }
         j.env.insert(
             nama.to_string(),
             Nl {
                 term: baru,
                 ty: lama.ty,
                 panjang,
+                konstan: None,
             },
         );
     }
@@ -1012,6 +1134,11 @@ impl Vc<'_> {
                                 term,
                                 ty: na.ty.clone(),
                                 panjang,
+                                konstan: if na.konstan == nb.konstan {
+                                    na.konstan
+                                } else {
+                                    None
+                                },
                             },
                         );
                     } else {
@@ -1037,33 +1164,42 @@ impl Vc<'_> {
                 term: num(*v as i128),
                 ty: t,
                 panjang: None,
+                konstan: Some(*v as i128),
             },
             ExprKind::Huruf(v) => Nl {
                 term: v.to_string(),
                 ty: Ty::Huruf,
                 panjang: None,
+                konstan: Some(*v as i128),
             },
             ExprKind::Log(b) => Nl {
                 term: b.to_string(),
                 ty: Ty::Log,
                 panjang: None,
+                konstan: Some(*b as i128),
             },
             ExprKind::Pecah(_) => Nl {
                 term: "0".into(),
                 ty: Ty::Pecah,
                 panjang: None,
+                konstan: None,
             },
-            ExprKind::Teks(_) => Nl {
-                term: "0".into(),
-                ty: Ty::Teks,
-                panjang: None,
-            },
+            ExprKind::Teks(t) => {
+                let n = t.len();
+                Nl {
+                    term: "0".into(),
+                    ty: Ty::Teks,
+                    panjang: Some(n.to_string()),
+                    konstan: None,
+                }
+            }
             ExprKind::Var(n) => match j.env.get(n) {
                 Some(x) => x.clone(),
                 None => Nl {
                     term: "0".into(),
                     ty: t,
                     panjang: None,
+                    konstan: None,
                 },
             },
             ExprKind::Biner(op, a, b) => {
@@ -1081,6 +1217,7 @@ impl Vc<'_> {
                             term: "false".into(),
                             ty: Ty::Log,
                             panjang: None,
+                            konstan: None,
                         };
                     };
                     return Nl {
@@ -1091,6 +1228,7 @@ impl Vc<'_> {
                         },
                         ty: Ty::Log,
                         panjang: None,
+                        konstan: None,
                     };
                 }
                 if bool_ty(&t) {
@@ -1109,6 +1247,7 @@ impl Vc<'_> {
                         term: format!("({} {} {})", ins, x.term, y.term),
                         ty: Ty::Log,
                         panjang: None,
+                        konstan: None,
                     };
                 }
                 let pc = j.pc.clone();
@@ -1120,12 +1259,19 @@ impl Vc<'_> {
                             _ => "*",
                         };
                         let res = format!("({} {} {})", ins, x.term, y.term);
+                        let konstan = match (x.konstan, y.konstan, op) {
+                            (Some(a), Some(b), BinOp::Tambah) => Some(a + b),
+                            (Some(a), Some(b), BinOp::Kurang) => Some(a - b),
+                            (Some(a), Some(b), BinOp::Kali) => Some(a * b),
+                            _ => None,
+                        };
                         let (lo, hi) = batas128(&x.ty);
                         if self.spek {
                             return Nl {
                                 term: res,
                                 ty: x.ty,
                                 panjang: None,
+                                konstan,
                             };
                         }
                         self.tugas(
@@ -1138,6 +1284,7 @@ impl Vc<'_> {
                             term: res,
                             ty: x.ty,
                             panjang: None,
+                            konstan,
                         }
                     }
                     BinOp::Bagi | BinOp::Sisa => {
@@ -1159,6 +1306,11 @@ impl Vc<'_> {
                             term: res,
                             ty: x.ty,
                             panjang: None,
+                            konstan: match (x.konstan, y.konstan, op) {
+                                (Some(a), Some(b), BinOp::Bagi) if b != 0 => Some(a / b),
+                                (Some(a), Some(b), BinOp::Sisa) if b != 0 => Some(a % b),
+                                _ => None,
+                            },
                         }
                     }
                     BinOp::GeserKiri | BinOp::GeserKanan => {
@@ -1167,12 +1319,14 @@ impl Vc<'_> {
                             term: x.term,
                             ty: x.ty,
                             panjang: None,
+                            konstan: None,
                         }
                     }
                     _ => Nl {
                         term: "0".into(),
                         ty: t,
                         panjang: None,
+                        konstan: None,
                     },
                 }
             }
@@ -1183,6 +1337,7 @@ impl Vc<'_> {
                         term: format!("(not {})", x.term),
                         ty: Ty::Log,
                         panjang: None,
+                        konstan: None,
                     },
                     UnOp::Neg => {
                         let res = format!("(- 0 {})", x.term);
@@ -1192,6 +1347,7 @@ impl Vc<'_> {
                                 term: res,
                                 ty: x.ty,
                                 panjang: None,
+                                konstan: x.konstan.map(|v| -v),
                             };
                         }
                         let pc = j.pc.clone();
@@ -1205,6 +1361,7 @@ impl Vc<'_> {
                             term: res,
                             ty: x.ty,
                             panjang: None,
+                            konstan: x.konstan.map(|v| -v),
                         }
                     }
                 }
@@ -1216,6 +1373,7 @@ impl Vc<'_> {
                         term: "0".into(),
                         ty: t,
                         panjang: None,
+                        konstan: None,
                     };
                 }
                 let i = self.eks(indeks, j);
@@ -1225,6 +1383,7 @@ impl Vc<'_> {
                         term: format!("(select {} {})", d.term, i.term),
                         ty: elemen(&d.ty),
                         panjang: None,
+                        konstan: None,
                     };
                 }
                 let pc = j.pc.clone();
@@ -1238,6 +1397,7 @@ impl Vc<'_> {
                     term: format!("(select {} {})", d.term, i.term),
                     ty: elemen(&d.ty),
                     panjang: None,
+                    konstan: None,
                 }
             }
             ExprKind::Sebagai { nilai, ty } => {
@@ -1247,6 +1407,7 @@ impl Vc<'_> {
                         term: x.term,
                         ty: ty.clone(),
                         panjang: None,
+                        konstan: None,
                     };
                 }
                 let (lo, hi) = batas128(ty);
@@ -1267,6 +1428,7 @@ impl Vc<'_> {
                     term: x.term,
                     ty: ty.clone(),
                     panjang: None,
+                    konstan: None,
                 }
             }
             ExprKind::ArrayLit(isi) => {
@@ -1284,6 +1446,7 @@ impl Vc<'_> {
                     term: nama,
                     ty,
                     panjang: Some(panjang),
+                    konstan: None,
                 }
             }
             ExprKind::StrukLit { medan, .. } => {
@@ -1296,6 +1459,7 @@ impl Vc<'_> {
                     term: "0".into(),
                     ty: t,
                     panjang: None,
+                    konstan: None,
                 }
             }
             ExprKind::Varian {
@@ -1320,6 +1484,7 @@ impl Vc<'_> {
                     term,
                     ty: t,
                     panjang: None,
+                    konstan: None,
                 }
             }
             ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => {
@@ -1328,6 +1493,7 @@ impl Vc<'_> {
                     term: "0".into(),
                     ty: t,
                     panjang: None,
+                    konstan: None,
                 }
             }
             ExprKind::Panggil { nama, args } => self.panggil_eks(e, nama, args, j),
@@ -1345,17 +1511,28 @@ impl Vc<'_> {
                 term: "0".into(),
                 ty: Ty::Kosong,
                 panjang: None,
+                konstan: None,
             };
         }
         if let Some(Panggilan::Bawaan(_)) = jenis {
             match kanonik {
                 "panjang" => {
                     let a = self.eks(&args[0], j);
-                    let l = self.panj(a);
+                    let Some(l) = a.panjang.clone() else {
+                        self.lewat = Some("panjang nilai tanpa metadata belum dimodelkan".into());
+                        return Nl {
+                            term: "0".into(),
+                            ty: Ty::Bil,
+                            panjang: None,
+                            konstan: None,
+                        };
+                    };
+                    let konstan = l.parse::<i128>().ok();
                     return Nl {
                         term: l,
                         ty: Ty::Bil,
                         panjang: None,
+                        konstan,
                     };
                 }
                 "ambil" => {
@@ -1373,6 +1550,7 @@ impl Vc<'_> {
                         term: format!("(select {} {})", a.term, i.term),
                         ty: elemen(&a.ty),
                         panjang: None,
+                        konstan: None,
                     };
                 }
                 _ => {
@@ -1383,6 +1561,7 @@ impl Vc<'_> {
                         term: "0".into(),
                         ty: hasil_ty,
                         panjang: None,
+                        konstan: None,
                     };
                 }
             }
@@ -1438,6 +1617,7 @@ impl Vc<'_> {
                             term: v.term.clone(),
                             ty: p.ty.clone(),
                             panjang: v.panjang.clone(),
+                            konstan: None,
                         },
                     );
                 }
@@ -1448,6 +1628,7 @@ impl Vc<'_> {
                             term: res.clone(),
                             ty: hasil.clone(),
                             panjang: panjang_hasil.clone(),
+                            konstan: None,
                         },
                     );
                 }
@@ -1486,6 +1667,7 @@ impl Vc<'_> {
             term: res,
             ty: hasil,
             panjang: panjang_hasil,
+            konstan: None,
         }
     }
 }
@@ -1527,6 +1709,7 @@ fn rentang_panjang(l: &str) -> String {
 }
 
 const MAKS_UNROLL: i128 = 64;
+const ANGGARAN_UNROLL: usize = 256;
 
 fn num(v: i128) -> String {
     if v < 0 {

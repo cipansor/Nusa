@@ -2676,3 +2676,173 @@ fungsi utama() -> bil {
         assert_eq!(teks_keluar(&run), "3\n");
     }
 }
+
+#[test]
+fn panjang_teks_bukan_batas_nol_palsu() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("panjang-teks-loop");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub n: bil = panjang("abc");
+    ubah d: bil = 1;
+    untuk i dalam 0..n {
+        d = 0
+    }
+    kembali 1 / d
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", teks_keluar(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("pembagi tidak nol"), "{gabung}");
+    if ada_llc() {
+        let biner = d.join("program");
+        let b = jalankan(&[
+            "bangun",
+            f.to_str().unwrap(),
+            "-o",
+            biner.to_str().unwrap(),
+            "--bebas-jaga",
+        ]);
+        assert!(!b.status.success(), "{}", teks_galat(&b));
+    }
+}
+
+#[test]
+fn loop_ganda_tidak_meledakkan_ekspresi_verifier() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("loop-ganda-ekspresi");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah x: bil = 0;
+    untuk i dalam 0..32 {
+        x = x + x
+    }
+    tegas x == 0
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn loop_bersarang_memakai_anggaran_unroll_bersama() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("loop-bersarang-anggaran");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    untuk i dalam 0..64 {
+        untuk j dalam 0..64 {
+            untuk k dalam 0..64 {
+                tegas i >= 0
+            }
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn batas_rentang_negatif_tetap_diunroll() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-negatif-unroll");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah s: bil = 0;
+    untuk i dalam -2..0 {
+        s = s + 1
+    }
+    tegas s == 2
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn elemen_nat_yang_di_havok_tetap_berdomain_nat() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("elemen-nat-havok");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi uji(n: bil) -> bil {
+    ubah a: [nat8; 2] = [1, 2];
+    ubah i: bil = 0;
+    selama i < n {
+        a[0] = 255;
+        i = i + 1
+    }
+    tegas a[0] >= 0
+    kembali 0
+}
+fungsi utama() -> bil { kembali uji(1) }
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn panjang_teks_literal_akurat() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("panjang-teks-akurat");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub s: teks = "abc";
+    tegas panjang("abc") == 3
+    tegas panjang(s) == 3
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
