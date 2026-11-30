@@ -1252,7 +1252,7 @@ impl<'a> Interp<'a> {
             "tambah" => {
                 let sel = self.sel_argumen(&args[0])?;
                 let v = self.eks(&args[1])?;
-                let d = match &*sel.borrow() {
+                let d = match self.baca_sel(&sel) {
                     Nilai::Daftar(d) => d.clone(),
                     _ => return Err(self.mati("`tambah` memerlukan `Daftar<T>`".into())),
                 };
@@ -1263,7 +1263,7 @@ impl<'a> Interp<'a> {
                 let sel = self.sel_argumen(&args[0])?;
                 let i = self.eks_bulat(&args[1])? as usize;
                 let v = self.eks(&args[2])?;
-                let d = match &*sel.borrow() {
+                let d = match self.baca_sel(&sel) {
                     Nilai::Daftar(d) => d.clone(),
                     _ => return Err(self.mati("`sisip` memerlukan `Daftar<T>`".into())),
                 };
@@ -1277,7 +1277,7 @@ impl<'a> Interp<'a> {
             "hapus" => {
                 let sel = self.sel_argumen(&args[0])?;
                 let i = self.eks_bulat(&args[1])?;
-                let d = match &*sel.borrow() {
+                let d = match self.baca_sel(&sel) {
                     Nilai::Daftar(d) => d.clone(),
                     _ => return Err(self.mati("`hapus` memerlukan `Daftar<T>`".into())),
                 };

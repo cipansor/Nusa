@@ -2737,6 +2737,13 @@ impl Pemeriksa<'_> {
             Some(t) => t,
             None => return Ty::Kosong,
         };
+        if let Some(p) = self.cek_terpindah(&tempat.akar, &tempat.jalur) {
+            self.galat(
+                args[0].span,
+                format!("`{}` tidak boleh dipakai: {}", tempat.akar, p),
+                "E0320",
+            );
+        }
         if !tempat.ubah {
             self.galat(
                 args[0].span,
@@ -2755,7 +2762,14 @@ impl Pemeriksa<'_> {
             Ty::Daftar(t) => (**t).clone(),
             Ty::Ref { ubah: true, dalam } => match &**dalam {
                 Ty::Daftar(t) => (**t).clone(),
-                _ => Ty::Bil,
+                _ => {
+                    self.galat(
+                        args[0].span,
+                        format!("metode `{}` hanya berlaku untuk `Daftar<T>`", nama),
+                        "E0384",
+                    );
+                    Ty::Bil
+                }
             },
             _ => {
                 self.galat(
@@ -3152,7 +3166,29 @@ impl Pemeriksa<'_> {
                     Ty::Ref { dalam, .. } => *dalam,
                     lain => lain,
                 };
+                let penerima = match &args[0].kind {
+                    ExprKind::Alamat { dasar, .. } => self.tempat(dasar),
+                    _ => self.tempat(&args[0]),
+                };
+                let posisi_pinjaman = penerima
+                    .as_ref()
+                    .map(|p| self.ctx.pinjaman.entry(p.id).or_default().len());
+                if let Some(p) = &penerima {
+                    let kedalaman = self.ctx.kedalaman;
+                    self.ctx.pinjaman.entry(p.id).or_default().push(Pinjaman {
+                        ubah: false,
+                        oleh: None,
+                        kedalaman,
+                    });
+                }
                 let ti = self.eks(&args[1], Some(&Ty::Bil));
+                if let (Some(p), Some(pos)) = (&penerima, posisi_pinjaman) {
+                    if let Some(d) = self.ctx.pinjaman.get_mut(&p.id) {
+                        if pos < d.len() {
+                            d.remove(pos);
+                        }
+                    }
+                }
                 if !self.bulat(&ti) {
                     self.galat(
                         args[1].span,

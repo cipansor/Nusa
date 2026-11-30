@@ -3180,3 +3180,152 @@ fungsi utama() -> bil {
         assert!(teks_galat(&r).contains("indeks di luar batas"));
     }
 }
+
+#[test]
+fn hapus_lewat_parameter_rujukan_setara() {
+    let k = sama_di_dua_mesin(
+        "hapus-param-rujukan",
+        r#"
+fungsi buang(d: &ubah Daftar<bil>) {
+    d.hapus(0)
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    buang(&ubah d);
+    cetak(d.panjang());
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "0\n");
+}
+
+#[test]
+fn hapus_lewat_pinjaman_tersimpan_setara() {
+    let k = sama_di_dua_mesin(
+        "hapus-pinjaman-tersimpan",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    tetap p = &ubah d;
+    hapus(p, 0);
+    cetak(p.panjang());
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "0\n");
+}
+
+#[test]
+fn hapus_lewat_pemilik_lama_ditolak() {
+    periksa(
+        "hapus-pemilik-lama",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    tetap e = d;
+    d.hapus(0);
+    cetak(e.panjang());
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+}
+
+#[test]
+fn hapus_pada_pinjaman_bil_ditolak() {
+    periksa(
+        "hapus-pinjaman-bil",
+        r#"
+fungsi rusak(n: &ubah bil) {
+    n.hapus(0)
+}
+fungsi utama() -> bil {
+    ubah x: bil = 1;
+    rusak(&ubah x);
+    kembali 0
+}
+"#,
+        "E0384",
+    );
+}
+
+#[test]
+fn ambil_tidak_boleh_memutasi_wadah_di_indeks() {
+    periksa(
+        "ambil-mutasi-indeks",
+        r#"
+fungsi buang(d: &ubah Daftar<bil>) -> bil {
+    hapus(d, 0);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    cetak(ambil(d, buang(&ubah d)));
+    kembali 0
+}
+"#,
+        "E0333",
+    );
+}
+
+#[test]
+fn ambil_memuat_ulang_panjang_setelah_indeks_memutasi_alias() {
+    let d = dir("ambil-alias-mutasi");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi buang(d: &ubah Daftar<bil>) -> bil {
+    hapus(d, 0);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    tetap p = &ubah d;
+    cetak(ambil(p, buang(p)));
+    kembali 0
+}
+"#,
+    );
+    let i = jalankan(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(i.status.code(), Some(1));
+    assert!(teks_galat(&i).contains("indeks di luar batas"));
+    if ada_llc() {
+        let b = d.join("program");
+        assert!(
+            jalankan(&["bangun", f.to_str().unwrap(), "-o", b.to_str().unwrap()])
+                .status
+                .success()
+        );
+        let r = Command::new(&b).output().unwrap();
+        assert_eq!(r.status.code(), Some(1));
+        assert!(teks_galat(&r).contains("indeks di luar batas"));
+    }
+}
+
+#[test]
+fn pinjaman_tersimpan_bisa_tambah_sisip_hapus() {
+    let k = sama_di_dua_mesin(
+        "pinjaman-tersimpan-mutasi",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tetap p = &ubah d;
+    tambah(p, 7);
+    sisip(p, 0, 3);
+    hapus(p, 0);
+    cetak(p.panjang(), ":", p[0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "1:7\n");
+}

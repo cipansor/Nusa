@@ -1059,6 +1059,16 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    fn tempat_stabil(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Var(_) => true,
+            ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => {
+                Self::tempat_stabil(dasar)
+            }
+            _ => false,
+        }
+    }
+
     /// (pointer elemen, panjang, tipe elemen) untuk larik/irisan/daftar/teks.
     fn ptr_wadah(&mut self, e: &Expr) -> (String, String, Ty) {
         let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
@@ -1946,7 +1956,7 @@ impl<'a> Codegen<'a> {
                     Ty::Daftar(t) => (**t).clone(),
                     _ => Ty::Bil,
                 };
-                let d = if self.sema.metode.contains(&e.id) {
+                let d = if self.sema.metode.contains(&e.id) && !matches!(&t0, Ty::Ref { .. }) {
                     Val {
                         reg: self.tempat_ptr(&args[0]),
                         ty: t0.clone(),
@@ -2015,7 +2025,7 @@ impl<'a> Codegen<'a> {
                     Ty::Daftar(t) => (**t).clone(),
                     _ => Ty::Bil,
                 };
-                let d = if self.sema.metode.contains(&e.id) {
+                let d = if self.sema.metode.contains(&e.id) && !matches!(&t0, Ty::Ref { .. }) {
                     Val {
                         reg: self.tempat_ptr(&args[0]),
                         ty: t0.clone(),
@@ -2072,8 +2082,20 @@ impl<'a> Codegen<'a> {
                 }
             }
             "ambil" => {
-                let (base_ptr, len, elemen) = self.ptr_wadah(&args[0]);
+                let (base_awal, len_awal, elemen) = self.ptr_wadah(&args[0]);
                 let idx = self.ekspresi(&args[1]);
+                let perlu_ulang = Self::tempat_stabil(&args[0])
+                    && match self.sema.tipe.get(&args[0].id) {
+                        Some(Ty::Daftar(_)) => true,
+                        Some(Ty::Ref { dalam, .. }) => matches!(&**dalam, Ty::Daftar(_)),
+                        _ => false,
+                    };
+                let (base_ptr, len) = if perlu_ulang {
+                    let (base, len, _) = self.ptr_wadah(&args[0]);
+                    (base, len)
+                } else {
+                    (base_awal, len_awal)
+                };
                 let i64i = self.ke_i64(&idx);
                 self.jaga_batas(&i64i, &len, e.span.baris);
                 let et = self.llty(&elemen);
