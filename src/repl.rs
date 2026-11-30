@@ -426,7 +426,7 @@ fn ada_kembali(stmts: &[Stmt]) -> bool {
         | Stmt::UntukRentang { badan, .. }
         | Stmt::UntukIsi { badan, .. } => ada_kembali(&badan.stmts),
         Stmt::Cocok { kasus, lainnya, .. } => {
-            kasus.iter().any(|(_, b)| ada_kembali(&b.stmts))
+            kasus.iter().any(|k| ada_kembali(&k.badan.stmts))
                 || lainnya
                     .as_ref()
                     .map(|b| ada_kembali(&b.stmts))

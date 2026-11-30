@@ -1,7 +1,7 @@
 //! Pengurai (parser) bahasa NUSA.
 
 use crate::ast::*;
-use crate::diag::Diagnostik;
+use crate::diag::{Diagnostik, Tingkat};
 use crate::lex::Tok;
 use std::collections::HashMap;
 
@@ -71,7 +71,11 @@ fn urai_dengan(
     }
 }
 
-impl<'a> Pengurai<'a> {
+fn nama_cetak(nama: &str) -> bool {
+    matches!(nama, "cetak" | "cetakln" | "ctk" | "tulis" | "tls")
+}
+
+impl Pengurai<'_> {
     fn id_baru(&mut self) -> u32 {
         let i = self.id;
         self.id += 1;
@@ -158,34 +162,51 @@ impl<'a> Pengurai<'a> {
             }
             lain => {
                 let sp = self.intip_span();
-                self.diag.push(Diagnostik::galat(
-                    self.berkas,
-                    sp,
+                let pesan = if crate::lex::KATA_KUNCI.iter().any(|(_, t)| *t == lain) {
+                    format!(
+                        "{} adalah kata kunci, jadi tidak boleh dipakai sebagai {}; pilih nama lain",
+                        lain.sebutan(),
+                        konteks
+                    )
+                } else {
                     format!(
                         "mengharapkan nama pada {}, tetapi menemukan {}",
                         konteks,
                         lain.sebutan()
-                    ),
-                    "E0102",
-                ));
+                    )
+                };
+                self.diag
+                    .push(Diagnostik::galat(self.berkas, sp, pesan, "E0102"));
                 None
             }
         }
     }
 
+    fn lompat_medan(&mut self) {
+        while !matches!(self.intip(), Tok::Koma | Tok::RBrace | Tok::Selesai) {
+            self.maju();
+        }
+    }
+
     fn lompat_ke_batas(&mut self) {
+        let awal = self.pos;
         loop {
             match self.intip() {
                 Tok::TitikKoma => {
                     self.maju();
-                    return;
+                    break;
                 }
-                Tok::RBrace | Tok::Selesai => return,
-                Tok::Fungsi | Tok::Struk | Tok::Enumerasi => return,
+                Tok::RBrace | Tok::Selesai => break,
+                Tok::Fungsi | Tok::Struk | Tok::Enumerasi => break,
                 _ => {
                     self.maju();
                 }
             }
+        }
+        // Kata kunci yang muncul di posisi nama (mis. medan `bentuk`) membuat
+        // pemulihan berhenti tanpa maju; paksa satu langkah agar tidak berputar.
+        if self.pos == awal && !matches!(self.intip(), Tok::Selesai | Tok::RBrace) {
+            self.maju();
         }
     }
 
@@ -290,8 +311,15 @@ impl<'a> Pengurai<'a> {
                 return None;
             }
             let Some((mn, msp)) = self.harap_ident("nama medan") else {
-                self.lompat_ke_batas();
-                continue;
+                self.lompat_medan();
+                if self.makan(&Tok::Koma) {
+                    continue;
+                }
+                if self.intip() == &Tok::Selesai {
+                    return None;
+                }
+                self.makan(&Tok::RBrace);
+                break;
             };
             self.harap(Tok::TitikDua, "medan struk");
             let ty = self.tipe();
@@ -318,6 +346,7 @@ impl<'a> Pengurai<'a> {
         let (nama, _) = self.harap_ident("`enumerasi`")?;
         self.harap(Tok::LBrace, "badan enumerasi")?;
         let mut varian = Vec::new();
+        let mut muatan = HashMap::new();
         loop {
             if self.makan(&Tok::RBrace) {
                 break;
@@ -325,10 +354,36 @@ impl<'a> Pengurai<'a> {
             if self.intip() == &Tok::Selesai {
                 return None;
             }
-            match self.harap_ident("nama varian") {
-                Some((v, _)) => varian.push(v),
-                None => self.lompat_ke_batas(),
+            let Some((v, vsp)) = self.harap_ident("nama varian") else {
+                self.lompat_medan();
+                if self.makan(&Tok::Koma) {
+                    continue;
+                }
+                if self.intip() == &Tok::Selesai {
+                    return None;
+                }
+                self.makan(&Tok::RBrace);
+                break;
+            };
+            if self.makan(&Tok::LPar) {
+                let t = self.tipe();
+                if self.makan(&Tok::Koma) {
+                    self.diag.push(Diagnostik::galat(
+                        self.berkas,
+                        vsp,
+                        "varian hanya boleh punya satu muatan; bungkus beberapa nilai dalam `struk`"
+                            .into(),
+                        "E0391",
+                    ));
+                    while !self.makan(&Tok::RPar) && self.intip() != &Tok::Selesai {
+                        self.maju();
+                    }
+                } else if self.harap(Tok::RPar, "akhir muatan varian").is_none() {
+                    return None;
+                }
+                muatan.insert(v.clone(), t);
             }
+            varian.push(v);
             if !self.makan(&Tok::Koma) {
                 self.harap(Tok::RBrace, "akhir daftar varian")?;
                 break;
@@ -338,6 +393,7 @@ impl<'a> Pengurai<'a> {
         Some(Enumerasi {
             nama,
             varian,
+            muatan,
             span: mulai,
         })
     }
@@ -671,14 +727,32 @@ impl<'a> Pengurai<'a> {
                 let mut lainnya = None;
                 while !self.makan(&Tok::RBrace) && self.intip() != &Tok::Selesai {
                     if self.makan(&Tok::Kasus) {
+                        let ksp = self.intip_span();
                         let (nama, _) = match self.harap_ident("nama varian") {
                             Some(x) => x,
                             None => break,
                         };
+                        let mut ikat = None;
+                        if self.makan(&Tok::LPar) && !self.makan(&Tok::RPar) {
+                            let Some((n, _)) = self.harap_ident("nama ikatan muatan") else {
+                                break;
+                            };
+                            if n != "_" {
+                                ikat = Some(n);
+                            }
+                            if self.harap(Tok::RPar, "akhir ikatan muatan").is_none() {
+                                break;
+                            }
+                        }
                         self.makan(&Tok::TitikDua);
                         self.makan(&Tok::Panah);
                         let b = self.blok();
-                        kasus.push((nama, b));
+                        kasus.push(Kasus {
+                            varian: nama,
+                            ikat,
+                            badan: b,
+                            span: ksp,
+                        });
                     } else if self.makan(&Tok::Lainnya) {
                         self.makan(&Tok::TitikDua);
                         self.makan(&Tok::Panah);
@@ -1029,7 +1103,7 @@ impl<'a> Pengurai<'a> {
                 Tok::LPar => {
                     // panggilan hanya sah untuk nama fungsi
                     let sp = self.maju().1;
-                    let args = self.argumen();
+                    let mut args = self.argumen();
                     let (nama, span) = match &e.kind {
                         ExprKind::Var(n) => (n.clone(), e.span.gabung(&sp)),
                         _ => {
@@ -1042,6 +1116,9 @@ impl<'a> Pengurai<'a> {
                             (String::new(), e.span.gabung(&sp))
                         }
                     };
+                    if nama_cetak(&nama) {
+                        args = self.perluas_interpolasi(args);
+                    }
                     e = Expr {
                         id: self.id_baru(),
                         span,
@@ -1076,12 +1153,14 @@ impl<'a> Pengurai<'a> {
                             .unwrap_or(false)
                         {
                             let span = e.span.gabung(&nsp);
+                            let muatan = self.muatan_varian();
                             e = Expr {
                                 id: self.id_baru(),
                                 span,
                                 kind: ExprKind::Varian {
                                     enumerasi: enumerasi.clone(),
                                     varian: nama,
+                                    muatan,
                                 },
                             };
                             continue;
@@ -1147,6 +1226,234 @@ impl<'a> Pengurai<'a> {
         }
         self.harap(Tok::RPar, "akhir argumen");
         args
+    }
+
+    fn muatan_varian(&mut self) -> Option<Box<Expr>> {
+        if self.intip() != &Tok::LPar {
+            return None;
+        }
+        self.maju();
+        let e = self.ekspresi();
+        self.harap(Tok::RPar, "akhir muatan varian");
+        Some(Box::new(e))
+    }
+
+    /// Ganti argumen teks berisi `{...}` pada `cetak`/`tulis` menjadi beberapa
+    /// argumen biasa. Murni gula sintaks: semantik, penjaga, dan keluaran
+    /// kedua mesin tidak berubah.
+    fn perluas_interpolasi(&mut self, args: Vec<Expr>) -> Vec<Expr> {
+        let mut hasil = Vec::with_capacity(args.len());
+        for a in args {
+            let ganti = match &a.kind {
+                ExprKind::Teks(s) if s.contains('{') || s.contains('}') => {
+                    self.pecah_interpolasi(s, a.span)
+                }
+                _ => None,
+            };
+            match ganti {
+                Some(v) => hasil.extend(v),
+                None => hasil.push(a),
+            }
+        }
+        hasil
+    }
+
+    fn pecah_interpolasi(&mut self, s: &str, span: Span) -> Option<Vec<Expr>> {
+        let chars: Vec<char> = s.chars().collect();
+        let mut hasil = Vec::new();
+        let mut lit = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                '{' if i + 1 < chars.len() && chars[i + 1] == '{' => {
+                    lit.push('{');
+                    i += 2;
+                }
+                '}' if i + 1 < chars.len() && chars[i + 1] == '}' => {
+                    lit.push('}');
+                    i += 2;
+                }
+                '{' => {
+                    if !lit.is_empty() {
+                        hasil.push(self.teks_expr(std::mem::take(&mut lit), span));
+                    }
+                    let mut j = i + 1;
+                    let mut depth = 1u32;
+                    let mut dalam_teks = false;
+                    let mut dalam_huruf = false;
+                    while j < chars.len() {
+                        let c = chars[j];
+                        if dalam_teks {
+                            if c == '\\' {
+                                j += 2;
+                                continue;
+                            }
+                            if c == '"' {
+                                dalam_teks = false;
+                            }
+                            j += 1;
+                            continue;
+                        }
+                        if dalam_huruf {
+                            if c == '\\' {
+                                j += 2;
+                                continue;
+                            }
+                            if c == '\'' {
+                                dalam_huruf = false;
+                            }
+                            j += 1;
+                            continue;
+                        }
+                        match c {
+                            '"' => dalam_teks = true,
+                            '\'' => dalam_huruf = true,
+                            '{' => depth += 1,
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    if j >= chars.len() {
+                        self.diag.push(Diagnostik::galat(
+                            self.berkas,
+                            span,
+                            "interpolasi `{` tidak ditutup dengan `}`; tulis `{{` untuk kurung kurawal biasa".into(),
+                            "E0118",
+                        ));
+                        return None;
+                    }
+                    let mentah: String = chars[i + 1..j].iter().collect();
+                    let kiri = mentah.chars().count() - mentah.trim_start().chars().count();
+                    let isi = mentah.trim();
+                    let isp = Span::baru(
+                        span.baris,
+                        span.kol + i as u32 + 2 + kiri as u32,
+                        isi.chars().count() as u32,
+                    );
+                    let e = self.ekspresi_interpolasi(isi, isp)?;
+                    hasil.push(e);
+                    i = j + 1;
+                }
+                '}' => {
+                    self.diag.push(Diagnostik::galat(
+                        self.berkas,
+                        span,
+                        "`}` tanpa pasangan di teks cetak; tulis `}}` untuk kurung kurawal biasa"
+                            .into(),
+                        "E0120",
+                    ));
+                    return None;
+                }
+                c => {
+                    lit.push(c);
+                    i += 1;
+                }
+            }
+        }
+        if !lit.is_empty() {
+            hasil.push(self.teks_expr(lit, span));
+        }
+        Some(hasil)
+    }
+
+    fn ekspresi_interpolasi(&mut self, isi: &str, span: Span) -> Option<Expr> {
+        if isi.is_empty() {
+            self.diag.push(Diagnostik::galat(
+                self.berkas,
+                span,
+                "interpolasi kosong; tulis `{nama}`".into(),
+                "E0119",
+            ));
+            return None;
+        }
+        if isi.contains('\n') || isi.contains('\r') {
+            self.diag.push(Diagnostik::galat(
+                self.berkas,
+                span,
+                "interpolasi tidak boleh memuat baris baru".into(),
+                "E0119",
+            ));
+            return None;
+        }
+        if isi
+            .chars()
+            .last()
+            .map(|c| ".+-*/%,([=<>!&|".contains(c))
+            .unwrap_or(false)
+        {
+            self.diag.push(Diagnostik::galat(
+                self.berkas,
+                span,
+                "interpolasi belum lengkap; tulis ekspresi Nusa yang utuh di dalam `{...}`".into(),
+                "E0119",
+            ));
+            return None;
+        }
+
+        let mut h = crate::lex::lentik(isi, self.berkas);
+        for (_, sp) in &mut h.token {
+            sp.baris = span.baris;
+            sp.kol = span.kol + sp.kol.saturating_sub(1);
+        }
+        for d in &mut h.diag {
+            d.span.baris = span.baris;
+            d.span.kol = span.kol + d.span.kol.saturating_sub(1);
+        }
+        if h.diag.iter().any(|d| d.tingkat == Tingkat::Galat) {
+            self.diag.extend(h.diag);
+            return None;
+        }
+
+        let mut sub = Pengurai {
+            tok: &h.token,
+            pos: 0,
+            berkas: self.berkas,
+            diag: Vec::new(),
+            id: self.id,
+            larang_struk_lit: self.larang_struk_lit,
+            larang_compound: self.larang_compound,
+            kedalaman: self.kedalaman,
+            abaikan_titik_koma: false,
+        };
+        let e = sub.ekspresi();
+        self.id = sub.id;
+
+        let mut diags = h.diag;
+        diags.append(&mut sub.diag);
+        let galat = diags.iter().any(|d| d.tingkat == Tingkat::Galat);
+        self.diag.extend(diags);
+        if galat {
+            return None;
+        }
+        if let Some((_, sp)) = sub
+            .tok
+            .iter()
+            .skip(sub.pos)
+            .find(|(t, _)| !matches!(t, Tok::Selesai))
+        {
+            self.diag.push(Diagnostik::galat(
+                self.berkas,
+                *sp,
+                "interpolasi harus satu ekspresi".into(),
+                "E0119",
+            ));
+            return None;
+        }
+        Some(e)
+    }
+
+    fn teks_expr(&mut self, s: String, span: Span) -> Expr {
+        Expr {
+            id: self.id_baru(),
+            span,
+            kind: ExprKind::Teks(s),
+        }
     }
 
     fn utama(&mut self) -> Expr {
@@ -1249,12 +1556,14 @@ impl<'a> Pengurai<'a> {
                         Some(v) => v,
                         None => return self.eks_bil(0, sp),
                     };
+                    let muatan = self.muatan_varian();
                     return Expr {
                         id: self.id_baru(),
                         span: sp.gabung(&vsp),
                         kind: ExprKind::Varian {
                             enumerasi: nama,
                             varian,
+                            muatan,
                         },
                     };
                 }
@@ -1506,6 +1815,10 @@ fn substitusi_alias(prog: &mut Prog) {
                     eks(v, map);
                 }
             }
+            ExprKind::Varian {
+                muatan: Some(m), ..
+            } => eks(m, map),
+            ExprKind::Varian { muatan: None, .. } => {}
             _ => {}
         }
     }
@@ -1567,8 +1880,8 @@ fn substitusi_alias(prog: &mut Prog) {
                     ..
                 } => {
                     eks(nilai, map);
-                    for (_, b) in kasus {
-                        blok(b, map);
+                    for k in kasus {
+                        blok(&mut k.badan, map);
                     }
                     if let Some(b) = lainnya {
                         blok(b, map);
@@ -1592,6 +1905,11 @@ fn substitusi_alias(prog: &mut Prog) {
     for s in &mut prog.struk {
         for m in &mut s.medan {
             m.ty = res(&m.ty, &map, 0);
+        }
+    }
+    for e in &mut prog.enumerasi {
+        for t in e.muatan.values_mut() {
+            *t = res(t, &map, 0);
         }
     }
 }

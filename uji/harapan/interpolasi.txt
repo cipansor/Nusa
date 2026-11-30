@@ -1,0 +1,5 @@
+Halo, Nusantara!
+Nilai Nusantara = 82 (lulus)
+Rata-rata = 80
+Kurung literal: {contoh}
+Tanpa baris baru: 82

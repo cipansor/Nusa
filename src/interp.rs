@@ -32,6 +32,7 @@ pub enum Nilai {
     Varian {
         nama: String,
         indeks: usize,
+        muatan: Option<Box<Nilai>>,
     },
     Ref(Sel),
     Kosong,
@@ -378,7 +379,14 @@ impl<'a> Interp<'a> {
     // ---- pernyataan ------------------------------------------------------
 
     fn blok(&mut self, b: &Block) -> Hasil<Aliran> {
+        self.blok_ikat(b, None)
+    }
+
+    fn blok_ikat(&mut self, b: &Block, ikat: Option<(&str, Nilai)>) -> Hasil<Aliran> {
         self.lingkup.push(HashMap::new());
+        if let Some((nama, v)) = ikat {
+            self.ikat(nama, v);
+        }
         let mut hasil = Ok(Aliran::Normal);
         for st in &b.stmts {
             match self.stmt(st) {
@@ -568,8 +576,12 @@ impl<'a> Interp<'a> {
                 ..
             } => {
                 let v = self.eks(nilai)?;
-                let (enum_nama, indeks) = match v {
-                    Nilai::Varian { nama, indeks } => (nama, indeks),
+                let (enum_nama, indeks, muatan) = match v {
+                    Nilai::Varian {
+                        nama,
+                        indeks,
+                        muatan,
+                    } => (nama, indeks, muatan),
                     _ => return Err(self.mati("`cocok` memerlukan nilai enumerasi".into())),
                 };
                 let varian = self
@@ -577,9 +589,18 @@ impl<'a> Interp<'a> {
                     .enumerasi
                     .get(&enum_nama)
                     .and_then(|e| e.varian.get(indeks).cloned());
-                for (nama, b) in kasus {
-                    if Some(nama.as_str()) == varian.as_deref() {
-                        return self.blok(b);
+                for k in kasus {
+                    if Some(k.varian.as_str()) == varian.as_deref() {
+                        let ikat = match (&k.ikat, &muatan) {
+                            (Some(nama), Some(m)) => Some((nama.as_str(), (**m).clone())),
+                            (Some(_), None) => {
+                                return Err(
+                                    self.mati(format!("varian `{}` tidak punya muatan", k.varian))
+                                )
+                            }
+                            (None, _) => None,
+                        };
+                        return self.blok_ikat(&k.badan, ikat);
                     }
                 }
                 match lainnya {
@@ -705,7 +726,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn panjang(&self, wadah: &Nilai) -> i64 {
+    fn panjang(wadah: &Nilai) -> i64 {
         match wadah {
             Nilai::Larik(d) => d.borrow().len() as i64,
             Nilai::Irisan { panjang, .. } => *panjang as i64,
@@ -713,7 +734,7 @@ impl<'a> Interp<'a> {
             Nilai::Teks(t) => t.len() as i64,
             Nilai::Ref(s) => {
                 let dalam = s.borrow().clone();
-                self.panjang(&dalam)
+                Self::panjang(&dalam)
             }
             _ => 0,
         }
@@ -826,16 +847,25 @@ impl<'a> Interp<'a> {
                     medan: isi,
                 })
             }
-            ExprKind::Varian { enumerasi, varian } => {
+            ExprKind::Varian {
+                enumerasi,
+                varian,
+                muatan,
+            } => {
                 let idx = self
                     .sema
                     .enumerasi
                     .get(enumerasi)
                     .and_then(|e| e.varian.iter().position(|v| v == varian))
                     .unwrap_or(0);
+                let muatan = match muatan {
+                    Some(m) => Some(Box::new(self.eks(m)?)),
+                    None => None,
+                };
                 Ok(Nilai::Varian {
                     nama: enumerasi.clone(),
                     indeks: idx,
+                    muatan,
                 })
             }
             ExprKind::ArrayLit(isi) => {
@@ -1003,12 +1033,22 @@ impl<'a> Interp<'a> {
                 Nilai::Varian {
                     nama: n1,
                     indeks: i1,
+                    muatan: m1,
                 },
                 Nilai::Varian {
                     nama: n2,
                     indeks: i2,
+                    muatan: m2,
                 },
-            ) => n1 == n2 && i1 == i2,
+            ) => {
+                n1 == n2
+                    && i1 == i2
+                    && match (m1, m2) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => self.sama(x.as_ref(), y.as_ref()),
+                        _ => false,
+                    }
+            }
             (
                 Nilai::Struk {
                     nama: n1,
@@ -1186,23 +1226,22 @@ impl<'a> Interp<'a> {
     fn bawaan(&mut self, nama: &str, args: &[Expr], baris: u32) -> Hasil<Nilai> {
         match nama {
             "cetak" | "tulis" => {
-                let mut teks = String::new();
                 for a in args {
                     let v = self.eks(a)?;
                     let t = self.tipe(a);
-                    teks.push_str(&self.render(&v, &t));
+                    let teks = self.render(&v, &t);
+                    if !self.senyap {
+                        print!("{}", teks);
+                    }
                 }
-                if nama == "cetak" {
-                    teks.push('\n');
-                }
-                if !self.senyap {
-                    print!("{}", teks);
+                if nama == "cetak" && !self.senyap {
+                    println!();
                 }
                 Ok(Nilai::Kosong)
             }
             "panjang" => {
                 let w = self.eks(&args[0])?;
-                Ok(Nilai::Bulat(self.panjang(&w)))
+                Ok(Nilai::Bulat(Self::panjang(&w)))
             }
             "ambil" => {
                 let w = self.eks(&args[0])?;
@@ -1263,7 +1302,7 @@ impl<'a> Interp<'a> {
                 let b = (*n as u64) as u8;
                 (b as char).to_string()
             }
-            (Nilai::Varian { nama, indeks }, _) => self
+            (Nilai::Varian { nama, indeks, .. }, _) => self
                 .sema
                 .enumerasi
                 .get(nama)
@@ -1319,6 +1358,33 @@ impl<'a> Interp<'a> {
                     })
                     .collect();
                 format!("[{}]", bagian.join(", "))
+            }
+            (
+                Nilai::Varian {
+                    nama,
+                    indeks,
+                    muatan,
+                },
+                _,
+            ) => {
+                let vn = self
+                    .sema
+                    .enumerasi
+                    .get(nama)
+                    .and_then(|e| e.varian.get(*indeks).cloned())
+                    .unwrap_or_else(|| format!("{}::{}", nama, indeks));
+                match muatan {
+                    Some(m) => {
+                        let pt = self
+                            .sema
+                            .enumerasi
+                            .get(nama)
+                            .and_then(|e| e.muatan.get(&vn).cloned())
+                            .unwrap_or(Ty::Bil);
+                        format!("{}({})", vn, self.render_repl(m, &pt))
+                    }
+                    None => vn,
+                }
             }
             (Nilai::Struk { nama, medan }, _) => match self.sema.struk.get(nama) {
                 Some(info) => {

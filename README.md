@@ -106,7 +106,8 @@ contoh lewat **kedua** mode dan membandingkan keluarannya dengan berkas
 harapan yang sama (`uji/harapan/*.txt`), termasuk kasus penjaga runtime
 (`contoh/jaga.ns` menangkap indeks di luar batas di kedua mode) serta
 `contoh/padu.ns` yang memakai struk, enumerasi, `huruf`, `nat`, `pecah`,
-`Daftar<T>`, dan `teks` sekaligus.
+`Daftar<T>`, dan `teks` sekaligus, serta `contoh/muatan.ns` untuk enumerasi
+bermuatan dan `cocok` dengan pengikatan nilai.
 
 Penafsir sengaja **tidak** melonggarkan keamanan: ia selalu memeriksa batas
 indeks, luber, dan pembagian nol walau `--bebas-jaga` diberikan — pembuangan
@@ -228,7 +229,11 @@ Tanpa titik koma: akhir baris sudah memisahkan pernyataan (seperti Go).
 | `Daftar<T>` | vektor dinamis di heap | 24 byte |
 | `&T`, `&ubah T` | pinjaman | 8 byte |
 | `struk N { … }` | rekaman bernama | sesuai medan |
-| `enumerasi E { … }` | varian bernomor | 32-bit |
+| `enumerasi E { … }` | varian bernomor, boleh bermuatan | 4 byte (24 byte bila bermuatan) |
+
+Nama `struk` dan `enumerasi` boleh dirujuk sebelum deklarasinya di berkas yang
+sama. Siklus tipe langsung (mis. `A` memuat `B`, `B` memuat `A` tanpa
+`Daftar`/referensi) tetap ditolak dengan `E0204` karena ukurannya tak berujung.
 
 Literal bulat menyesuaikan tipe target bila muat (`tetap x: bil8 = 7`),
 tetapi tidak pernah menyempit diam-diam dari variabel — pakai `sebagai`.
@@ -261,6 +266,8 @@ untuk x dalam larik { … }        // setiap elemen
 selama i < n {
     i = i + 1
 }
+
+ulang { … }                      // ulangi terus; keluar dengan `henti`
 ```
 
 ### 3.6 Fungsi dan kontrak
@@ -298,6 +305,56 @@ cocok s {
 
 `cocok` harus menyebut setiap varian dari `pilihan`/`enumerasi` yang dicocokkan;
 varian yang hilang (`E0382`) dan varian asing (`E0380`) ditolak saat periksa.
+
+Varian boleh membawa **satu muatan**:
+
+```
+enumerasi Bentuk {
+    Lingkaran(pecah),
+    Kotak(pecah),
+    Titik
+}
+
+fungsi luas(b: Bentuk) -> pecah {
+    cocok b {
+        kasus Lingkaran(r) { kembali 3.0 * r * r }
+        kasus Kotak(s)    { kembali s * s }
+        kasus Titik       { kembali 0.0 }
+    }
+}
+
+cetak(luas(Bentuk::Lingkaran(2.0)))   // 12
+cetak(luas(Bentuk::Titik))            // 0
+```
+
+Muatan dibaca dengan mengikat nama pada `kasus Varian(nama)`. Tipe muatan yang
+didukung saat ini: `bil`, `bil32`, `bil8`, `nat`, `nat8`, `pecah`, `log`,
+`huruf`, dan `teks`. Muatan `struk`, `Daftar<T>`, larik, enumerasi lain, atau
+pinjaman (`&T`/`&ubah T`) ditolak dengan `E0386`; bungkus dulu ke dalam `struk`
+bila perlu beberapa nilai. Pinjaman ditolak karena pelacakan masa pinjaman
+belum mengikuti nilai yang tersimpan di dalam enumerasi. Varian tanpa muatan
+tetap sah di dalam enumerasi bermuatan.
+
+Enumerasi bermuatan berukuran 24 byte dan **tidak** menyalin otomatis seperti
+enumerasi biasa. Karena itu `==`/`!=` untuk enumerasi bermuatan — juga untuk
+`struk`/larik yang memuatnya — ditolak (`E0389`); gunakan `cocok`. Untuk
+membandingkan isi, cocokkan lalu bandingkan muatannya. `cetak` pada enumerasi
+bermuatan mencetak nama variannya, sama seperti enumerasi biasa.
+
+`cocok` pada enumerasi bermuatan memindahkan nilai yang dicocokkan. Pakai
+sekali, atau isi ulang sebelum dipakai lagi. `cetak`/`tulis` hanya membaca
+argumennya, jadi aman dipakai sebelum `cocok` — termasuk saat argumennya
+perbandingan yang memuat `Daftar`/`struk`. Pemindahan di dalam loop ditolak
+dengan `E0320` bila iterasi berikutnya dapat memakai nilai tanpa inisialisasi
+ulang. Cabang yang berakhir `henti`/`kembali` tidak membawa pemindahannya ke
+iterasi berikutnya; pemindahan pada cabang `henti` tetap tercatat pada keadaan
+keluar loop, sehingga pemakaian setelah loop tetap ditolak.
+
+Setiap cabang `cocok` diperiksa dari keadaan kepemilikan yang sama. Hasil
+gabungan memakai keadaan cabang yang melanjutkan, sehingga beberapa cabang
+boleh memindahkan nilai yang sama dan inisialisasi ulang di setiap cabang
+diterima; pemakaian setelah `cocok` tetap ditolak bila ada cabang yang
+melanjutkan tanpa mengisi ulang nilai yang dipindahkan.
 
 Blok `takaman { … }` mematikan penjaga runtime untuk isinya (luber, batas
 indeks, bagi nol, geser tidak sah). Karena itu blok ini **tidak** termasuk
@@ -355,6 +412,26 @@ digabung diam-diam.
 tanpa baris baru. Nilai `log` dicetak sebagai `benar`/`salah`, `enumerasi`
 sebagai nama variannya.
 
+### 3.12 Interpolasi teks
+
+Di dalam `cetak`/`tulis` (termasuk alias `ctk`, `cetakln`, `tls`), teks literal
+boleh memuat `{ekspresi}`:
+
+```
+tetap nama: teks = "Nusantara"
+tetap t: Titik = Titik { x: 3, y: 4 }
+cetak("Halo, {nama}!")            // Halo, Nusantara!
+cetak("titik = {t.x}, {t.y}")     // titik = 3, 4
+cetak("total = {2 + 3 * 4}")      // total = 14
+```
+
+Ini hanya gula sintaks: `cetak("Halo, {nama}!")` diurai menjadi
+`cetak("Halo, ", nama, "!")`, sehingga pemeriksaan tipe, penjaga runtime, dan
+keluaran kedua mesin tetap sama. Yang didukung adalah ekspresi Nusa biasa;
+kurung kurawal literal ditulis `{{` dan `}}`. Interpolasi hanya berlaku untuk
+argumen langsung `cetak`/`tulis`; teks biasa seperti
+`tetap s: teks = "{nama}"` tetap literal.
+
 ---
 
 ## 4. Keamanan memori
@@ -393,6 +470,12 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0333` | peminjaman eksklusif ganda |
 | `E0358` | `daftar()` tanpa anotasi tipe |
 | `E0371` | mengembalikan pinjaman (referensi menggantung) |
+| `E0386` | tipe muatan varian belum didukung |
+| `E0387` | varian bermuatan dikonstruksi tanpa muatan |
+| `E0388` | varian tanpa muatan diberi muatan |
+| `E0389` | `==`/`!=` pada enumerasi bermuatan atau tipe yang memuatnya |
+| `E0390` | mengikat muatan pada varian tanpa muatan |
+| `E0391` | lebih dari satu muatan pada satu varian |
 | `E0211` | ada jalur yang tidak mengembalikan nilai |
 
 ### 4.1 Contoh: peminjaman eksklusif
@@ -422,12 +505,14 @@ Setiap fungsi yang tipenya dapat dimodelkan (bilangan bulat, `log`, larik,
 irisan) diterjemahkan menjadi **kondisi verifikasi** (VC) dalam SMT-LIB2:
 
 * parameter menjadi simbol dengan batas domain tipe (`i64::MIN ≤ x ≤ i64::MAX`,
-  `0 ≤ len ≤ i64::MAX`);
+  `0 ≤ len ≤ i64::MAX`); nilai lokal yang di-*havoc* juga dibatasi domain tipenya;
 * `perlu` menjadi asumsi;
 * setiap operasi berisiko menjadi **kewajiban**: `-2^63 ≤ a+b ≤ 2^63-1`,
   `b ≠ 0`, `0 ≤ i < panjang(a)`;
 * `jika`/`selain` memecah jalur (nilai digabung dengan `ite`);
-* loop di-*havoc*, lalu **invarian** dipakai sebagai asumsi masuk dan kewajiban
+* loop rentang/koleksi dengan batas atau panjang tetap yang kecil dibuka per
+  iterasi agar bukti luber dan indeks tidak kehilangan nilai awal; loop lain
+  di-*havoc*, lalu **invarian** dipakai sebagai asumsi masuk dan kewajiban
   keluar;
 * `kembali` memeriksa `jamin` (dengan `hasil` = nilai kembali), termasuk
   `jamin` yang menyebut panjang atau elemen hasil koleksi;
@@ -567,7 +652,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # 80 uji regresi Rust (penafsir + biner bila LLVM ada)
+cargo test                 # 87 uji (83 regresi + 4 unit; penafsir + biner bila LLVM ada)
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -576,12 +661,12 @@ macOS, verifikasi Z3, cakupan, audit dependensi, ShellCheck, dokumentasi, dan
 artifact release.
 
 ```
-test result: ok. 60 passed; 0 failed
-ringkasan uji: 52 lulus, 0 gagal
+test result: ok. 87 passed; 0 failed
+ringkasan uji: 56 lulus, 0 gagal
 ```
 
-Cakupan: 9 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
-dengan biner** pada 8 contoh dan satu program unit (bilangan bertipe sempit,
+Cakupan: 10 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
+dengan biner** pada 9 contoh dan satu program unit (bilangan bertipe sempit,
 `sebagai`, `lanjut`/`henti`, teks, larik), verifikasi formal (semua terbukti
 vs. jujur tak terbukti), penjaga runtime di kedua mode, penolakan
 `--bebas-jaga`, dan 8 program tidak aman yang **wajib** ditolak dengan kode
@@ -593,10 +678,11 @@ dilewati, serta keluarnya loop yang tidak vakum di verifikator, konversi
 `pecah`↔bulat (termasuk NaN/luar rentang), geser di luar lebar,
 `takaman`/`--boleh-takaman`, kelengkapan `cocok`, penerima metode `tetap`,
 batas kedalaman parser, batas rekursi penafsir, impor modul/duplikasi (di
-kedua mesin), serta pinjaman dan pemindahan medan struk. REPL punya uji
-tersendiri: ekspresi terakhir dicetak, variabel bertahan antar-baris, galat
-tidak menghentikan sesi, saran nama terdekat muncul, dan galat runtime tidak
-masuk riwayat.
+kedua mesin), serta pinjaman dan pemindahan medan struk. Interpolasi teks diuji
+untuk ekspresi, medan, indeks, kurung literal, kesetaraan dua mesin, dan
+penolakan `{`/`}` yang tidak berpasangan. REPL punya uji tersendiri: ekspresi
+terakhir dicetak, variabel bertahan antar-baris, galat tidak menghentikan sesi,
+saran nama terdekat muncul, dan galat runtime tidak masuk riwayat.
 
 ---
 
@@ -607,12 +693,15 @@ tanpa payload, `pilihan` + `cocok` dengan pemeriksaan kelengkapan, alias
 `jenis`, `impor` modul dengan deteksi duplikasi, kontrol alur lengkap, kontrak
 + invarian + `tegas`, verifikasi SMT untuk tipe bulat dan larik, penjaga
 runtime, `--bebas-jaga`, blok `takaman` yang wajib diaktifkan eksplisit, pesan
-galat berbahasa Indonesia dengan saran "mungkin maksud Anda", **tiga cara
-menjalankan (REPL + penafsir + kompiler)**, dan CLI lengkap.
+galat berbahasa Indonesia dengan saran "mungkin maksud Anda", interpolasi teks
+di `cetak`/`tulis`, **tiga cara menjalankan (REPL + penafsir + kompiler)**, dan
+CLI lengkap.
 
 Yang **belum** (dan tidak diklaim ada):
 
-* pencocokan pola berpayload dan enumerasi berpayload (`E0101` dari parser);
+* muatan varian hanya satu nilai dan hanya tipe salin berukuran tetap (bukan
+  struk, `Daftar<T>`, larik, enumerasi lain, atau pinjaman); pencocokan pola
+  bersarang dan enumerasi rekursif belum ada;
 * alias `cacah32` saat ini dipetakan ke `nat` (u64), bukan lebar u32; tipe
   nominal berlebar tetap untuk alias belum ada;
 * konkatenasi/pemotongan `teks` dan `Daftar<teks>` (butuh model kepemilikan
@@ -620,8 +709,9 @@ Yang **belum** (dan tidak diklaim ada):
 * fungsi generik, closure, dan tipe hasil `impl`/trait;
 * `Daftar<T>` untuk `T` non-skalar (kepemilikan bersarang ditolak, E0203);
 * larik yang memuat `Daftar<T>`;
-* verifikasi untuk `pecah`, `teks`, `Daftar<T>`, dan fungsi yang memakai
-  `henti`/`lanjut` (dilaporkan sebagai "dilewati"/"belum dimodelkan", bukan
+* verifikasi untuk `pecah`, `teks`, `Daftar<T>`, fungsi yang memakai
+  `henti`/`lanjut`, serta fungsi yang membangun literal `struk` atau
+  enumerasi (dilaporkan sebagai "dilewati"/"belum dimodelkan", bukan
   diklaim terbukti);
 * pemilihan simbol per-modul dan impor selektif belum ada; semua deklarasi
   impor digabung ke satu ruang nama, dan benturan nama dilaporkan sebagai

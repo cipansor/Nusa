@@ -340,6 +340,408 @@ fungsi utama() -> bil { kembali 0 }
 }
 
 #[test]
+fn muatan_varian_dibawa_dan_dicocokkan_di_dua_mesin() {
+    let k = sama_di_dua_mesin(
+        "muatan-varian",
+        r#"
+enumerasi Bentuk { Lingkaran(pecah), Kotak(pecah), Titik }
+struk Gambar { wujud: Bentuk, nama: teks }
+enumerasi Pesan { Angka(bil), Teks(teks), Tanda(log), Huruf(huruf), Kecil(bil8), Kosong }
+
+fungsi luas(b: Bentuk) -> pecah {
+    cocok b {
+        kasus Lingkaran(r) { kembali 3.0 * r * r }
+        kasus Kotak(s) { kembali s * s }
+        kasus Titik { kembali 0.0 }
+    }
+}
+
+fungsi tampil(p: Pesan) {
+    cocok p {
+        kasus Angka(n) { cetak("angka=", n) }
+        kasus Teks(s) { cetak("teks=", s) }
+        kasus Tanda(b) { cetak("tanda=", b) }
+        kasus Huruf(c) { cetak("huruf=", c) }
+        kasus Kecil(n) { cetak("kecil=", n) }
+        kasus Kosong { cetak("kosong") }
+    }
+}
+
+fungsi utama() -> bil {
+    cetak(luas(Bentuk::Lingkaran(2.0)), " ", luas(Bentuk::Kotak(3.0)), " ", luas(Bentuk::Titik))
+    tampil(Pesan::Angka(7))
+    tampil(Pesan::Teks("halo"))
+    tampil(Pesan::Tanda(benar))
+    tampil(Pesan::Huruf('a'))
+    tampil(Pesan::Kecil(9))
+    tampil(Pesan::Kosong)
+    ubah g: Gambar = Gambar { wujud: Bentuk::Kotak(4.0), nama: "k" };
+    cetak(g.nama, " ", luas(g.wujud))
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(
+        k,
+        "12 9 0\nangka=7\nteks=halo\ntanda=benar\nhuruf=a\nkecil=9\nkosong\nk 16\n"
+    );
+}
+
+#[test]
+fn muatan_varian_yang_salah_ditolak() {
+    periksa(
+        "muatan-hilang",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil { ubah e: E = E::A; kembali 0 }
+"#,
+        "E0387",
+    );
+    periksa(
+        "muatan-berlebih",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil { ubah e: E = E::B(1); kembali 0 }
+"#,
+        "E0388",
+    );
+    periksa(
+        "muatan-sama",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil { cetak(E::A(1) == E::A(1)); kembali 0 }
+"#,
+        "E0389",
+    );
+    periksa(
+        "muatan-takdidukung",
+        r#"
+struk S { x: bil }
+enumerasi E { A(S), B }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0386",
+    );
+    periksa(
+        "muatan-ikat-salah",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil {
+    ubah e: E = E::B;
+    cocok e { kasus A { cetak(1) } kasus B(n) { cetak(n) } }
+    kembali 0
+}
+"#,
+        "E0390",
+    );
+    periksa(
+        "muatan-ganda",
+        r#"
+enumerasi E { A(bil, bil), B }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0391",
+    );
+    periksa(
+        "muatan-pinjaman",
+        r#"
+enumerasi E { A(&bil), B }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0386",
+    );
+    periksa(
+        "muatan-pinjaman-alias",
+        r#"
+jenis R = &bil;
+enumerasi E { A(R), B }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0386",
+    );
+}
+
+#[test]
+fn enum_bermuatan_tidak_menyalin_dan_kesetaraan_bersarang_ditolak() {
+    periksa(
+        "muatan-tidak-salin",
+        r#"
+enumerasi E { A(bil), B }
+fungsi pakai(e: E) -> bil { kembali 1 }
+fungsi utama() -> bil {
+    ubah e: E = E::A(1);
+    cetak(pakai(e));
+    cetak(pakai(e));
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+    periksa(
+        "kesetaraan-struk-muatan",
+        r#"
+struk S { p: P }
+enumerasi P { Nilai(pecah), Kosong }
+fungsi utama() -> bil {
+    ubah a: S = S { p: P::Nilai(0.0) };
+    ubah b: S = S { p: P::Nilai(0.0) };
+    cetak(a == b)
+    kembali 0
+}
+"#,
+        "E0389",
+    );
+}
+
+#[test]
+fn alias_dipakai_di_muatan_enum_dan_konstruktor() {
+    let k = sama_di_dua_mesin(
+        "muatan-alias",
+        r#"
+jenis Angka = bil;
+enumerasi E { A(Angka), B }
+fungsi utama() -> bil {
+    ubah e: E = E::A(1 sebagai Angka);
+    cocok e {
+        kasus A(n) { cetak(n) }
+        kasus B { cetak(0) }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "1\n");
+}
+
+#[test]
+fn cetak_tidak_memindahkan_enum_bermuatan() {
+    let k = sama_di_dua_mesin(
+        "cetak-muatan",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil {
+    ub e: E = E::A(7);
+    cetak(e);
+    cetak("nilai={e}");
+    cocok e {
+        kasus A(n) { cetak(n) }
+        kasus B { cetak(0) }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "A\nnilai=A\n7\n");
+}
+
+#[test]
+fn cabang_cocok_eksklusif_boleh_memindahkan_nilai_yang_sama() {
+    let k = sama_di_dua_mesin(
+        "cocok-eksklusif",
+        r#"
+enumerasi Rute { Kiri, Kanan }
+enumerasi Pesan { A(bil), B }
+fungsi pakai(p: Pesan) -> bil { kembali 1 }
+fungsi utama() -> bil {
+    ub pesan: Pesan = Pesan::A(1);
+    ub r: Rute = Rute::Kiri;
+    cocok r {
+        kasus Kiri { cetak(pakai(pesan)) }
+        kasus Kanan { cetak(pakai(pesan)) }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "1\n");
+    periksa(
+        "cocok-eksklusif-pakai-lagi",
+        r#"
+enumerasi Rute { Kiri, Kanan }
+enumerasi Pesan { A(bil), B }
+fungsi pakai(p: Pesan) -> bil { kembali 1 }
+fungsi utama() -> bil {
+    ub pesan: Pesan = Pesan::A(1);
+    ub r: Rute = Rute::Kiri;
+    cocok r {
+        kasus Kiri { cetak(pakai(pesan)) }
+        kasus Kanan { cetak(pakai(pesan)) }
+    }
+    cetak(pakai(pesan));
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+}
+
+#[test]
+fn cocok_di_loop_tidak_boleh_memindahkan_nilai_luar() {
+    periksa(
+        "cocok-loop-pindah",
+        r#"
+enumerasi E { A(bil), B }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    untuk i dalam 0..2 {
+        cocok s.p {
+            kasus A(n) { cetak(n) }
+            kasus B { cetak(0) }
+        }
+    }
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+}
+
+#[test]
+fn cocok_di_loop_boleh_setelah_inisialisasi_ulang() {
+    let k = sama_di_dua_mesin(
+        "cocok-loop-inisialisasi",
+        r#"
+enumerasi E { A(bil), B }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    untuk i dalam 0..2 {
+        s.p = E::A(7);
+        cocok s.p {
+            kasus A(n) { cetak(n) }
+            kasus B { cetak(0) }
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n7\n");
+}
+
+#[test]
+fn cocok_di_loop_boleh_jika_loop_langsung_henti() {
+    let k = sama_di_dua_mesin(
+        "cocok-loop-henti",
+        r#"
+enumerasi E { A(bil), B }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    untuk i dalam 0..2 {
+        cocok s.p {
+            kasus A(n) { cetak(n) }
+            kasus B { cetak(0) }
+        }
+        henti
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
+}
+
+#[test]
+fn literal_enum_tanpa_muatan_tidak_memblokir_verifikasi() {
+    let d = dir("enum-tanpa-muatan-bukti");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+enumerasi Status { Aktif, Nonaktif }
+fungsi utama() -> bil {
+    tegas Status::Aktif != Status::Nonaktif, "tag varian harus berbeda"
+    cetak(Status::Aktif);
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("0 fungsi dilewati"), "{gabung}");
+    assert!(!gabung.contains("[lewat]"), "{gabung}");
+    assert!(gabung.contains("terbukti"), "{gabung}");
+    if ada_llc() {
+        let biner = d.join("program");
+        let b = jalankan(&[
+            "bangun",
+            f.to_str().unwrap(),
+            "-o",
+            biner.to_str().unwrap(),
+            "--bebas-jaga",
+        ]);
+        assert!(b.status.success(), "{}", teks_galat(&b));
+    }
+}
+
+#[test]
+fn interpolasi_mempertahankan_urutan_keluaran_di_dua_mesin() {
+    let k = sama_di_dua_mesin(
+        "interpolasi-urutan",
+        r#"
+fungsi hitung() -> bil {
+    cetak("Menghitung")
+    kembali 5
+}
+fungsi utama() -> bil {
+    cetak("Total: {hitung()}")
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "Total: Menghitung\n5\n");
+}
+
+#[test]
+fn kata_kunci_di_posisi_nama_ditolak_tanpa_berputar() {
+    periksa(
+        "kata-kunci-medan",
+        r#"
+struk S { bentuk: bil }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0102",
+    );
+    periksa(
+        "kata-kunci-varian",
+        r#"
+enumerasi E { pilihan }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0102",
+    );
+}
+
+#[test]
+fn rujukan_maju_struk_bekerja_dan_siklus_ditolak() {
+    let k = sama_di_dua_mesin(
+        "rujukan-maju",
+        r#"
+struk A { b: B }
+struk B { x: bil }
+fungsi utama() -> bil {
+    ubah a: A = A { b: B { x: 3 } };
+    cetak(a.b.x)
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "3\n");
+    periksa(
+        "siklus-struk",
+        r#"
+struk A { b: B }
+struk B { a: A }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0204",
+    );
+}
+
+#[test]
 fn metode_pada_nilai_tetap_ditolak() {
     periksa(
         "statik",
@@ -658,6 +1060,46 @@ fungsi utama() -> bil {
         teks_galat(&o).contains("fungsi yang dilewati"),
         "{}",
         teks_galat(&o)
+    );
+}
+
+#[test]
+fn bebas_jaga_menolak_muatan_enum_yang_belum_dimodelkan() {
+    let d = dir("bebas-jaga-muatan");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+enumerasi Pesan { Angka(bil) }
+fungsi utama() -> bil {
+    ub jumlah: bil = 0;
+    ub total: bil = 10;
+    cetak(Pesan::Angka(total / jumlah))
+    kembali 0
+}
+"#,
+    );
+    let biner = d.join("program");
+    let o = jalankan(&[
+        "bangun",
+        f.to_str().unwrap(),
+        "-o",
+        biner.to_str().unwrap(),
+        "--bebas-jaga",
+    ]);
+    assert!(!o.status.success());
+    assert!(
+        teks_galat(&o).contains("fungsi yang dilewati"),
+        "{}",
+        teks_galat(&o)
+    );
+    let b = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!b.status.success());
+    let gabung = format!("{}{}", teks_keluar(&b), teks_galat(&b));
+    assert!(gabung.contains("belum dimodelkan"), "{gabung}");
+    assert!(
+        gabung.contains("dilewati") || gabung.contains("[lewat]"),
+        "{gabung}"
     );
 }
 
@@ -1806,4 +2248,883 @@ fn repl_deklarasi_dengan_teks_tak_tertutup_melaporkan_galat_lex() {
     assert!(o.status.success(), "{}", teks_galat(&o));
     assert!(teks_galat(&o).contains("E0007"), "{}", teks_galat(&o));
     assert!(!teks_galat(&o).contains("E0109"), "{}", teks_galat(&o));
+}
+
+#[test]
+fn interpolasi_teks_di_cetak_setara_di_dua_mesin() {
+    let isi = r#"
+struk Titik { x: bil, y: bil }
+fungsi kuadrat(n: bil) -> bil { kembali n * n }
+fungsi utama() -> bil {
+    tetap nama: teks = "Nusantara"
+    tetap t: Titik = Titik { x: 3, y: 4 }
+    tetap a: [bil; 3] = [10, 20, 30]
+    cetak("Halo, {nama}!")
+    cetak("titik = {t.x},{t.y}")
+    cetak("larik = {a[1]}")
+    cetak("hitung = {a[1] + t.x}, {kuadrat(t.y)}")
+    cetak("literal {{kurung}} dan {nama}")
+    cetak("{nama}")
+    kembali 0
+}
+"#;
+    let keluaran = sama_di_dua_mesin("interpolasi", isi);
+    assert_eq!(
+        keluaran,
+        "Halo, Nusantara!\ntitik = 3,4\nlarik = 20\nhitung = 23, 16\nliteral {kurung} dan Nusantara\nNusantara\n"
+    );
+}
+
+#[test]
+fn interpolasi_hanya_pada_argumen_cetak() {
+    let isi = r#"
+fungsi utama() -> bil {
+    tetap s: teks = "{nama}"
+    cetak(s)
+    cetak("{s}")
+    kembali 0
+}
+"#;
+    let keluaran = sama_di_dua_mesin("interpolasi-literal", isi);
+    assert_eq!(keluaran, "{nama}\n{nama}\n");
+}
+
+#[test]
+fn interpolasi_tak_tertutup_ditolak() {
+    periksa(
+        "interpolasi-tak-tertutup",
+        "fungsi utama() -> bil { cetak(\"{nama\") kembali 0 }\n",
+        "E0118",
+    );
+}
+
+#[test]
+fn interpolasi_kurung_tak_berpasangan_ditolak() {
+    periksa(
+        "interpolasi-kurung",
+        "fungsi utama() -> bil { cetak(\"}\") kembali 0 }\n",
+        "E0120",
+    );
+}
+
+#[test]
+fn interpolasi_kosong_ditolak() {
+    periksa(
+        "interpolasi-kosong",
+        "fungsi utama() -> bil { cetak(\"{}\") kembali 0 }\n",
+        "E0119",
+    );
+}
+
+#[test]
+fn repl_interpolasi_teks() {
+    let o = repl("ubah nama = \"Nusantara\"\ncetak(\"Halo, {nama}!\")\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "Halo, Nusantara!\n");
+}
+
+#[test]
+fn interpolasi_belum_lengkap_ditolak() {
+    periksa(
+        "interpolasi-belum-lengkap",
+        "fungsi utama() -> bil { cetak(\"{1 + }\") kembali 0 }\n",
+        "E0119",
+    );
+}
+
+#[test]
+fn enum_di_loop_koleksi_didispatch_benar() {
+    let keluaran = sama_di_dua_mesin(
+        "enum-loop-koleksi",
+        r#"
+enumerasi E { A, B }
+fungsi utama() -> bil {
+    ub xs: [E; 2] = [E::A, E::B];
+    untuk e dalam xs {
+        cocok e {
+            kasus A { cetak(1) }
+            kasus B { cetak(2) }
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "1\n2\n");
+}
+
+#[test]
+fn perbandingan_di_cetak_tidak_memindahkan_daftar() {
+    let keluaran = sama_di_dua_mesin(
+        "cetak-banding-daftar",
+        r#"
+struk S { a: Daftar<bil> }
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, 1);
+    ub s: S = S { a: d };
+    cetak(s == s);
+    cetak(s.a.panjang());
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "benar\n1\n");
+}
+
+#[test]
+fn verifikator_tidak_menganggap_cabang_enum_di_loop_tak_terjangkau() {
+    let d = dir("loop-havoc");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+enumerasi Status { Aktif, Nonaktif }
+fungsi utama() -> bil {
+    ubah status: Status = Status::Aktif;
+    ub data: [bil; 2] = [10, 20];
+    untuk x dalam [1, 2] {
+        jika status == Status::Nonaktif {
+            cetak(data[2]);
+        }
+        status = Status::Nonaktif;
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+    assert!(gabung.contains("indeks dalam batas"), "{gabung}");
+}
+
+#[test]
+fn pindah_di_cabang_henti_terbawa_keluar_loop() {
+    periksa(
+        "pindah-cabang-henti",
+        r#"
+enumerasi E { A(bil), B }
+enumerasi Rute { Kiri, Kanan }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    ub r: Rute = Rute::Kiri;
+    untuk i dalam 0..2 {
+        cocok r {
+            kasus Kiri {
+                cocok s.p {
+                    kasus A(n) { cetak(n) }
+                    kasus B { cetak(0) }
+                }
+                jika i == 0 { henti }
+                kembali 1
+            }
+            kasus Kanan { kembali 2 }
+        }
+    }
+    cocok s.p {
+        kasus A(n) { cetak(n) }
+        kasus B { cetak(0) }
+    }
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+}
+
+#[test]
+fn pindah_hanya_di_cabang_henti_tidak_menolak_iterasi_berikutnya() {
+    let keluaran = sama_di_dua_mesin(
+        "pindah-hanya-henti",
+        r#"
+enumerasi E { A(bil), B }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    ub i: bil = 0;
+    selama i < 2 {
+        i = i + 1;
+        jika i == 1 {
+            cocok s.p {
+                kasus A(n) { cetak(n) }
+                kasus B { cetak(0) }
+            }
+            henti
+        }
+        cetak(9)
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "7\n");
+}
+
+#[test]
+fn inisialisasi_ulang_di_setiap_cabang_cocok_diterima() {
+    let keluaran = sama_di_dua_mesin(
+        "inisialisasi-ulang-cabang",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil {
+    ubah e: E = E::A(1);
+    cocok e {
+        kasus A(n) { e = E::A(n) }
+        kasus B { e = E::B }
+    }
+    cocok e {
+        kasus A(n) { cetak(n) }
+        kasus B { cetak(0) }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "1\n");
+}
+
+#[test]
+fn lanjut_membuang_bayangan_lokal_sebelum_iterasi_berikutnya() {
+    periksa(
+        "lanjut-bayangan-kedaluwarsa",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, 1);
+    untuk i dalam 0..2 {
+        ub x: Daftar<bil> = d;
+        cetak(x.panjang());
+        ub d: Daftar<bil> = daftar();
+        lanjut
+    }
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+}
+
+#[test]
+fn henti_mati_setelah_kembali_tidak_meracuni_keluar_loop() {
+    let keluaran = sama_di_dua_mesin(
+        "henti-mati-setelah-kembali",
+        r#"
+enumerasi E { A, B }
+fungsi uji(d: Daftar<bil>) -> bil {
+    untuk i dalam 0..2 {
+        cocok E::A {
+            kasus A {
+                kembali 0
+                ub x: Daftar<bil> = d
+                cetak(x.panjang())
+                cetak(d.panjang())
+                henti
+            }
+            kasus B { }
+        }
+    }
+    kembali d.panjang()
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, 1);
+    cetak(uji(d))
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "0\n");
+}
+
+#[test]
+fn lanjut_mati_setelah_kembali_tidak_meracuni_keluar_loop() {
+    let keluaran = sama_di_dua_mesin(
+        "lanjut-mati-setelah-kembali",
+        r#"
+fungsi uji(d: Daftar<bil>) -> bil {
+    untuk i dalam 0..2 {
+        kembali 0
+        ub x: Daftar<bil> = d
+        cetak(x.panjang())
+        lanjut
+    }
+    kembali d.panjang()
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, 1);
+    cetak(uji(d))
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "0\n");
+}
+
+#[test]
+fn indeks_nat_yang_di_havok_tetap_berdomain_nat() {
+    let d = dir("indeks-nat-havok");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi uji(n: nat8) -> bil {
+    ub a: [bil; 2] = [10, 20];
+    ubah idx: nat8 = n;
+    selama idx < 2 {
+        jika idx < 2 {
+            cetak(a[idx])
+        }
+        idx = 0
+    }
+    kembali 0
+}
+fungsi utama() -> bil { kembali uji(0) }
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+    if ada_llc() {
+        let biner = d.join("program");
+        let b = jalankan(&[
+            "bangun",
+            f.to_str().unwrap(),
+            "-o",
+            biner.to_str().unwrap(),
+            "--bebas-jaga",
+        ]);
+        assert!(b.status.success(), "{}", teks_galat(&b));
+    }
+}
+
+#[test]
+fn loop_rentang_tetap_membuktikan_luber_penghitung() {
+    let d = dir("loop-rentang-luber");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah total: bil8 = 0;
+    untuk i dalam 0..2 {
+        total = total + 1
+    }
+    cetak(total)
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+    if ada_llc() {
+        let biner = d.join("program");
+        let b = jalankan(&[
+            "bangun",
+            f.to_str().unwrap(),
+            "-o",
+            biner.to_str().unwrap(),
+            "--bebas-jaga",
+        ]);
+        assert!(b.status.success(), "{}", teks_galat(&b));
+        let run = Command::new(&biner).output().unwrap();
+        assert!(run.status.success(), "{}", teks_galat(&run));
+        assert_eq!(teks_keluar(&run), "2\n");
+    }
+}
+
+#[test]
+fn loop_koleksi_tetap_membuktikan_luber_penghitung() {
+    let d = dir("loop-koleksi-luber");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah total: bil8 = 0;
+    ub xs: [bil8; 2] = [1, 2];
+    untuk x dalam xs {
+        total = total + x
+    }
+    cetak(total)
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+    if ada_llc() {
+        let biner = d.join("program");
+        let b = jalankan(&[
+            "bangun",
+            f.to_str().unwrap(),
+            "-o",
+            biner.to_str().unwrap(),
+            "--bebas-jaga",
+        ]);
+        assert!(b.status.success(), "{}", teks_galat(&b));
+        let run = Command::new(&biner).output().unwrap();
+        assert!(run.status.success(), "{}", teks_galat(&run));
+        assert_eq!(teks_keluar(&run), "3\n");
+    }
+}
+
+#[test]
+fn panjang_teks_bukan_batas_nol_palsu() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("panjang-teks-loop");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub n: bil = panjang("abc");
+    ubah d: bil = 1;
+    untuk i dalam 0..n {
+        d = 0
+    }
+    kembali 1 / d
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", teks_keluar(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("pembagi tidak nol"), "{gabung}");
+    if ada_llc() {
+        let biner = d.join("program");
+        let b = jalankan(&[
+            "bangun",
+            f.to_str().unwrap(),
+            "-o",
+            biner.to_str().unwrap(),
+            "--bebas-jaga",
+        ]);
+        assert!(!b.status.success(), "{}", teks_galat(&b));
+    }
+}
+
+#[test]
+fn loop_ganda_tidak_meledakkan_ekspresi_verifier() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("loop-ganda-ekspresi");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah x: bil = 0;
+    untuk i dalam 0..32 {
+        x = x + x
+    }
+    tegas x == 0
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn loop_bersarang_memakai_anggaran_unroll_bersama() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("loop-bersarang-anggaran");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    untuk i dalam 0..64 {
+        untuk j dalam 0..64 {
+            untuk k dalam 0..64 {
+                tegas i >= 0
+            }
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn batas_rentang_negatif_tetap_diunroll() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-negatif-unroll");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah s: bil = 0;
+    untuk i dalam -2..0 {
+        s = s + 1
+    }
+    tegas s == 2
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn elemen_nat_yang_di_havok_tetap_berdomain_nat() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("elemen-nat-havok");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi uji(n: bil) -> bil {
+    ubah a: [nat8; 2] = [1, 2];
+    ubah i: bil = 0;
+    selama i < n {
+        a[0] = 255;
+        i = i + 1
+    }
+    tegas a[0] >= 0
+    kembali 0
+}
+fungsi utama() -> bil { kembali uji(1) }
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn panjang_teks_literal_akurat() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("panjang-teks-akurat");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub s: teks = "abc";
+    tegas panjang("abc") == 3
+    tegas panjang(s) == 3
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn loop_rentang_dan_koleksi_bersarang_berbagi_anggaran() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("loop-campur-anggaran");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub xs: [bil; 4] = [1, 2, 3, 4];
+    untuk i dalam 0..4 {
+        untuk x dalam xs {
+            tegas i >= 0
+            tegas x >= 1
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn batas_nat_yang_melewati_batas_tanda_tidak_diunroll() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-nat-tanda");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub a: nat = 9223372036854775807;
+    ub b: nat = a + 1;
+    ubah d: bil = 0;
+    untuk i dalam a..b {
+        d = 1
+    }
+    kembali 1 / d
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn luber_konstan_verifier_tidak_panik() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("luber-konstan-verifier");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    kembali (((-9223372036854775808 * -9223372036854775808) * -2) / -1)
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn definisi_loop_di_cabang_terbawa_ke_gabung() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("gabung-definisi-loop");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi uji(p: log) -> bil {
+    ubah x: bil = 0;
+    jika p {
+        untuk i dalam 0..1 {
+            x = 1
+        }
+    }
+    tegas x >= 0
+    kembali 0
+}
+fungsi utama() -> bil { kembali uji(benar) }
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn batas_loop_kedua_tetap_konstan_setelah_loop_pertama() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-berurutan");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah n: bil = 0;
+    ubah d: bil = 0;
+    untuk i dalam 0..1 {
+        n = 2
+    }
+    untuk j dalam 0..n {
+        d = 1
+    }
+    kembali 1 / d
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn loop_dalam_panjang_tidak_menghabiskan_anggaran_luar() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("loop-dalam-panjang");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah d: bil = 0;
+    untuk i dalam 0..2 {
+        untuk j dalam 0..1000 { }
+        d = 1
+    }
+    kembali 1 / d
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn biaya_loop_bersarang_tidak_luber() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("biaya-loop-luber");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    untuk i dalam 0..1 {
+        untuk j dalam 0..1 {
+            untuk k dalam -9223372036854775808..9223372036854775807 {
+                kembali 0
+            }
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn panjang_rujukan_larik_tetap_terbaca() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("panjang-rujukan");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub a: [bil; 3] = [1, 2, 3];
+    tegas panjang(&a) == 3
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn batas_nat_biasa_tetap_diunroll() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-nat-biasa");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub a: nat = 2;
+    ub b: nat = 5;
+    ubah s: bil = 0;
+    untuk i dalam a..b {
+        s = s + 1
+    }
+    tegas s == 3
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+}
+
+#[test]
+fn batas_loop_yang_luber_tidak_memanaskan_verifier() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-loop-luber");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah lo: bil = 0;
+    ubah hi: bil = 0;
+    untuk i dalam 0..1 {
+        lo = ((-9223372036854775808 * -9223372036854775808) * -2);
+        hi = lo + 1
+    }
+    untuk j dalam lo..hi {
+        tegas j == 0
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
+
+#[test]
+fn batas_nat_simbolik_tinggi_ke_nol_tidak_dianggap_kosong() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("batas-nat-simbolik");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi uji(a: nat) -> bil {
+    untuk i dalam a..0 {
+        tegas i >= 0
+    }
+    kembali 0
+}
+fungsi utama() -> bil { kembali uji(0) }
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
 }
