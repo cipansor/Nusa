@@ -341,6 +341,14 @@ enumerasi biasa. Karena itu `==`/`!=` untuk enumerasi bermuatan — juga untuk
 membandingkan isi, cocokkan lalu bandingkan muatannya. `cetak` pada enumerasi
 bermuatan mencetak nama variannya, sama seperti enumerasi biasa.
 
+`cocok` pada enumerasi bermuatan memindahkan nilai yang dicocokkan. Pakai
+sekali, atau isi ulang sebelum dipakai lagi. `cetak`/`tulis` hanya membaca
+argumennya, jadi aman dipakai sebelum `cocok`. Pemindahan di dalam loop ditolak
+dengan `E0320` karena iterasi berikutnya akan memakai nilai yang sama tanpa
+inisialisasi ulang. Setiap cabang `cocok` diperiksa dari keadaan kepemilikan
+yang sama, sehingga beberapa cabang boleh memindahkan nilai yang sama; namun
+pemakaian setelah `cocok` tetap ditolak bila ada cabang yang memindahkannya.
+
 Blok `takaman { … }` mematikan penjaga runtime untuk isinya (luber, batas
 indeks, bagi nol, geser tidak sah). Karena itu blok ini **tidak** termasuk
 jaminan aman-memori bawaan: program ditolak dengan `E0385` kecuali kompilasi

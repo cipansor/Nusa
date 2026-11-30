@@ -514,6 +514,168 @@ fungsi utama() -> bil {
 }
 
 #[test]
+fn cetak_tidak_memindahkan_enum_bermuatan() {
+    let k = sama_di_dua_mesin(
+        "cetak-muatan",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil {
+    ub e: E = E::A(7);
+    cetak(e);
+    cetak("nilai={e}");
+    cocok e {
+        kasus A(n) { cetak(n) }
+        kasus B { cetak(0) }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "A\nnilai=A\n7\n");
+}
+
+#[test]
+fn cabang_cocok_eksklusif_boleh_memindahkan_nilai_yang_sama() {
+    let k = sama_di_dua_mesin(
+        "cocok-eksklusif",
+        r#"
+enumerasi Rute { Kiri, Kanan }
+enumerasi Pesan { A(bil), B }
+fungsi pakai(p: Pesan) -> bil { kembali 1 }
+fungsi utama() -> bil {
+    ub pesan: Pesan = Pesan::A(1);
+    ub r: Rute = Rute::Kiri;
+    cocok r {
+        kasus Kiri { cetak(pakai(pesan)) }
+        kasus Kanan { cetak(pakai(pesan)) }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "1\n");
+    periksa(
+        "cocok-eksklusif-pakai-lagi",
+        r#"
+enumerasi Rute { Kiri, Kanan }
+enumerasi Pesan { A(bil), B }
+fungsi pakai(p: Pesan) -> bil { kembali 1 }
+fungsi utama() -> bil {
+    ub pesan: Pesan = Pesan::A(1);
+    ub r: Rute = Rute::Kiri;
+    cocok r {
+        kasus Kiri { cetak(pakai(pesan)) }
+        kasus Kanan { cetak(pakai(pesan)) }
+    }
+    cetak(pakai(pesan));
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+}
+
+#[test]
+fn cocok_di_loop_tidak_boleh_memindahkan_nilai_luar() {
+    periksa(
+        "cocok-loop-pindah",
+        r#"
+enumerasi E { A(bil), B }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    untuk i dalam 0..2 {
+        cocok s.p {
+            kasus A(n) { cetak(n) }
+            kasus B { cetak(0) }
+        }
+    }
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+}
+
+#[test]
+fn cocok_di_loop_boleh_setelah_inisialisasi_ulang() {
+    let k = sama_di_dua_mesin(
+        "cocok-loop-inisialisasi",
+        r#"
+enumerasi E { A(bil), B }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    untuk i dalam 0..2 {
+        s.p = E::A(7);
+        cocok s.p {
+            kasus A(n) { cetak(n) }
+            kasus B { cetak(0) }
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n7\n");
+}
+
+#[test]
+fn cocok_di_loop_boleh_jika_loop_langsung_henti() {
+    let k = sama_di_dua_mesin(
+        "cocok-loop-henti",
+        r#"
+enumerasi E { A(bil), B }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    untuk i dalam 0..2 {
+        cocok s.p {
+            kasus A(n) { cetak(n) }
+            kasus B { cetak(0) }
+        }
+        henti
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
+}
+
+#[test]
+fn literal_enum_tanpa_muatan_tidak_memblokir_verifikasi() {
+    let d = dir("enum-tanpa-muatan-bukti");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+enumerasi Status { Aktif, Nonaktif }
+fungsi utama() -> bil {
+    cetak(Status::Aktif);
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("0 fungsi dilewati"), "{gabung}");
+    assert!(!gabung.contains("[lewat]"), "{gabung}");
+    if ada_llc() {
+        let biner = d.join("program");
+        let b = jalankan(&[
+            "bangun",
+            f.to_str().unwrap(),
+            "-o",
+            biner.to_str().unwrap(),
+            "--bebas-jaga",
+        ]);
+        assert!(b.status.success(), "{}", teks_galat(&b));
+    }
+}
+
+#[test]
 fn interpolasi_mempertahankan_urutan_keluaran_di_dua_mesin() {
     let k = sama_di_dua_mesin(
         "interpolasi-urutan",

@@ -95,6 +95,12 @@ struct FungsiCtx {
     dalam_jamin: bool,
 }
 
+#[derive(Clone)]
+struct Kepemilikan {
+    lingkup: Vec<HashMap<String, Var>>,
+    pinjaman: HashMap<u64, Vec<Pinjaman>>,
+}
+
 pub const BAWAAN: &[&str] = &[
     "cetak", "cetakln", "ctk", "tulis", "tls", "daftar", "tambah", "tmb", "panjang", "pjg",
     "ambil", "amb", "gagal", "ggl", "sisip", "ssp",
@@ -599,6 +605,8 @@ impl Sema {
             boleh_takaman,
             takaman: 0,
             izinkan_ekspresi,
+            probe_pindah: false,
+            probe_pesan: None,
         };
         for e in f.perlu.iter() {
             let t = cek.eks(e, None);
@@ -739,6 +747,28 @@ fn stmt_buntu(s: &Stmt) -> bool {
     }
 }
 
+/// Apakah blok selalu keluar dari loop saat ini lewat `henti`?
+fn selalu_henti_loop(b: &Block) -> bool {
+    b.stmts.iter().any(stmt_henti_loop)
+}
+
+fn stmt_henti_loop(s: &Stmt) -> bool {
+    match s {
+        Stmt::Henti(_) => true,
+        Stmt::Blok(b) | Stmt::Takaman(b) => selalu_henti_loop(b),
+        Stmt::Jika {
+            maka,
+            lain: Some(l),
+            ..
+        } => selalu_henti_loop(maka) && selalu_henti_loop(l),
+        Stmt::Cocok { kasus, lainnya, .. } => {
+            kasus.iter().all(|k| selalu_henti_loop(&k.badan))
+                && lainnya.as_ref().map(selalu_henti_loop).unwrap_or(true)
+        }
+        _ => false,
+    }
+}
+
 struct Pemeriksa<'a> {
     s: &'a mut Sema,
     ctx: &'a mut FungsiCtx,
@@ -748,14 +778,26 @@ struct Pemeriksa<'a> {
     takaman: u32,
     /// REPL memperbolehkan ekspresi berdiri sendiri (nilainya dicetak).
     izinkan_ekspresi: bool,
+    probe_pindah: bool,
+    probe_pesan: Option<String>,
 }
 
 impl<'a> Pemeriksa<'a> {
     fn galat(&mut self, span: Span, pesan: String, kode: &str) {
+        if self.probe_pindah {
+            if kode == "E0320" && self.probe_pesan.is_none() {
+                self.probe_pesan = Some(pesan);
+            }
+            return;
+        }
         self.s.galat(self.berkas, span, pesan, kode);
     }
 
     fn galat_saran(&mut self, span: Span, pesan: String, kode: &str, saran: String) {
+        if self.probe_pindah {
+            self.galat(span, pesan, kode);
+            return;
+        }
         self.galat(span, pesan, kode);
         if let Some(d) = self.s.diag.last_mut() {
             d.saran = Some(saran);
@@ -797,6 +839,98 @@ impl<'a> Pemeriksa<'a> {
     fn akhir_pernyataan(&mut self) {
         for p in self.ctx.pinjaman.values_mut() {
             p.retain(|x| x.oleh.is_some());
+        }
+    }
+
+    fn rekam_kepemilikan(&self) -> Kepemilikan {
+        Kepemilikan {
+            lingkup: self.ctx.lingkup.clone(),
+            pinjaman: self.ctx.pinjaman.clone(),
+        }
+    }
+
+    fn pulihkan_kepemilikan(&mut self, k: &Kepemilikan) {
+        self.ctx.lingkup = k.lingkup.clone();
+        self.ctx.pinjaman = k.pinjaman.clone();
+    }
+
+    fn gabung_pindah(akhir: &Kepemilikan, gabungan: &mut Kepemilikan) {
+        for (i, lap) in akhir.lingkup.iter().enumerate() {
+            let Some(gab) = gabungan.lingkup.get_mut(i) else {
+                continue;
+            };
+            for (nama, a) in lap {
+                let Some(g) = gab.get_mut(nama) else {
+                    continue;
+                };
+                if g.id != a.id {
+                    continue;
+                }
+                if a.dipindah {
+                    g.dipindah = true;
+                    g.dipindah_medan.clear();
+                } else if !g.dipindah {
+                    for p in &a.dipindah_medan {
+                        if !g.dipindah_medan.contains(p) {
+                            g.dipindah_medan.push(p.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn periksa_pindah_loop(
+        &mut self,
+        badan: &Block,
+        span: Span,
+        kond: Option<&Expr>,
+        invarian: &[Expr],
+    ) {
+        if self.probe_pindah {
+            return;
+        }
+        let akhir = self.rekam_kepemilikan();
+        let simpan_id = self.ctx.id_berikut;
+        let simpan_jangan = self.ctx.jangan_pindah;
+        let simpan_dasar = self.ctx.sebagai_dasar;
+        let simpan_selama = self.ctx.dalam_selama;
+        let simpan_jamin = self.ctx.dalam_jamin;
+
+        // Periksa badan sekali lagi dari keadaan akhir iterasi pertama. Ini
+        // menangkap pemakaian nilai yang dipindahkan pada iterasi berikutnya,
+        // tanpa menolak badan yang menginisialisasi ulang lebih dulu.
+        self.pulihkan_kepemilikan(&akhir);
+        self.probe_pindah = true;
+        self.probe_pesan = None;
+        if let Some(k) = kond {
+            self.eks(k, Some(&Ty::Log));
+        }
+        for inv in invarian {
+            self.eks(inv, Some(&Ty::Log));
+        }
+        self.blok(badan);
+        let pesan = self.probe_pesan.take();
+        self.probe_pindah = false;
+
+        self.pulihkan_kepemilikan(&akhir);
+        self.ctx.id_berikut = simpan_id;
+        self.ctx.jangan_pindah = simpan_jangan;
+        self.ctx.sebagai_dasar = simpan_dasar;
+        self.ctx.dalam_selama = simpan_selama;
+        self.ctx.dalam_jamin = simpan_jamin;
+
+        if let Some(p) = pesan {
+            if !self.s.diag.iter().any(|d| d.kode == "E0320") {
+                self.galat(
+                    span,
+                    format!(
+                        "iterasi berikutnya akan memakai nilai yang sudah dipindahkan: {}",
+                        p
+                    ),
+                    "E0320",
+                );
+            }
         }
     }
 
@@ -1229,7 +1363,7 @@ impl<'a> Pemeriksa<'a> {
                 kond,
                 invarian,
                 badan,
-                ..
+                span,
             } => {
                 let t = self.eks(kond, Some(&Ty::Log));
                 if t != Ty::Log {
@@ -1252,12 +1386,16 @@ impl<'a> Pemeriksa<'a> {
                 self.ctx.dalam_selama += 1;
                 self.blok(badan);
                 self.ctx.dalam_selama -= 1;
+                if !selalu_kembali(badan) && !selalu_henti_loop(badan) {
+                    self.periksa_pindah_loop(badan, *span, Some(kond), invarian);
+                }
             }
             Stmt::UntukRentang {
                 nama,
                 dari,
                 sampai,
                 badan,
+                span,
                 ..
             } => {
                 let td = self.eks(dari, Some(&Ty::Bil));
@@ -1303,9 +1441,15 @@ impl<'a> Pemeriksa<'a> {
                 }
                 self.ctx.dalam_selama -= 1;
                 self.keluar();
+                if !selalu_kembali(badan) && !selalu_henti_loop(badan) {
+                    self.periksa_pindah_loop(badan, *span, None, &[]);
+                }
             }
             Stmt::UntukIsi {
-                nama, wadah, badan, ..
+                nama,
+                wadah,
+                badan,
+                span,
             } => {
                 self.ctx.jangan_pindah += 1;
                 let tw = self.eks(wadah, None);
@@ -1363,6 +1507,9 @@ impl<'a> Pemeriksa<'a> {
                 }
                 self.ctx.dalam_selama -= 1;
                 self.keluar();
+                if !selalu_kembali(badan) && !selalu_henti_loop(badan) {
+                    self.periksa_pindah_loop(badan, *span, None, &[]);
+                }
             }
             Stmt::Kembali(nilai, span) => match nilai {
                 Some(e) => {
@@ -1447,6 +1594,8 @@ impl<'a> Pemeriksa<'a> {
                 span,
             } => {
                 let t = self.eks(nilai, None);
+                let dasar = self.rekam_kepemilikan();
+                let mut gabungan = dasar.clone();
                 let info = match &t {
                     Ty::Nama(n) => match self.s.enumerasi.get(n).cloned() {
                         Some(i) => i,
@@ -1516,7 +1665,12 @@ impl<'a> Pemeriksa<'a> {
                         }
                         (None, _) => None,
                     };
+                    self.pulihkan_kepemilikan(&dasar);
                     self.blok_ikat(&k.badan, ikat);
+                    if !selalu_kembali(&k.badan) {
+                        let akhir = self.rekam_kepemilikan();
+                        Self::gabung_pindah(&akhir, &mut gabungan);
+                    }
                 }
                 if lainnya.is_none() && terlihat.len() != info.varian.len() {
                     let kurang: Vec<String> = info
@@ -1532,8 +1686,14 @@ impl<'a> Pemeriksa<'a> {
                     );
                 }
                 if let Some(b) = lainnya {
+                    self.pulihkan_kepemilikan(&dasar);
                     self.blok(b);
+                    if !selalu_kembali(b) {
+                        let akhir = self.rekam_kepemilikan();
+                        Self::gabung_pindah(&akhir, &mut gabungan);
+                    }
                 }
+                self.pulihkan_kepemilikan(&gabungan);
             }
             Stmt::Blok(b) => self.blok(b),
             Stmt::Takaman(b) => {
@@ -2443,7 +2603,10 @@ impl<'a> Pemeriksa<'a> {
         match nama.as_str() {
             "cetak" | "tulis" => {
                 for a in args {
+                    let simpan = self.ctx.jangan_pindah;
+                    self.ctx.jangan_pindah += 1;
                     let t = self.eks(a, None);
+                    self.ctx.jangan_pindah = simpan;
                     let enum_sah = matches!(&t, Ty::Nama(n) if self.s.enumerasi.contains_key(n));
                     if !enum_sah
                         && !matches!(

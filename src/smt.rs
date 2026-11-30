@@ -1190,15 +1190,26 @@ impl<'a> Vc<'a> {
                     panjang: None,
                 }
             }
-            ExprKind::Varian { muatan, .. } => {
+            ExprKind::Varian {
+                enumerasi,
+                varian,
+                muatan,
+            } => {
                 if let Some(m) = muatan {
                     self.eks(m, j);
+                    self.lewat.get_or_insert_with(|| {
+                        "konstruksi enumerasi bermuatan belum dimodelkan oleh verifier".into()
+                    });
                 }
-                self.lewat.get_or_insert_with(|| {
-                    "konstruksi enumerasi belum dimodelkan oleh verifier".into()
-                });
+                let term = self
+                    .sema
+                    .enumerasi
+                    .get(enumerasi)
+                    .and_then(|e| e.varian.iter().position(|v| v == varian))
+                    .map(|i| i.to_string())
+                    .unwrap_or_else(|| "0".into());
                 Nl {
-                    term: "0".into(),
+                    term,
                     ty: t,
                     panjang: None,
                 }
