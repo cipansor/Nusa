@@ -813,6 +813,11 @@ impl<'a> Interp<'a> {
             ExprKind::Indeks { dasar, indeks } => {
                 let w = self.eks(dasar)?;
                 let i = self.eks_bulat(indeks)?;
+                let w = if Self::tempat_stabil(dasar) && Self::wadah_ulang(&self.tipe(dasar)) {
+                    self.eks(dasar)?
+                } else {
+                    w
+                };
                 self.unsur(&w, i, e.span.baris)
             }
             ExprKind::Medan { dasar, nama } => {

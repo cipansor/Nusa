@@ -3355,6 +3355,119 @@ fungsi utama() -> bil {
 "#,
     );
     assert_eq!(k, "42\n");
+
+    let k = sama_di_dua_mesin(
+        "ambil-ganti-bidang-tersimpan",
+        r#"
+struk Kotak {
+    isi: Daftar<bil>,
+}
+fungsi isi_baru(s: &ubah Kotak) -> bil {
+    ubah baru: Daftar<bil> = daftar();
+    tambah(&ubah baru, 42);
+    s.isi = baru;
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah s = Kotak { isi: daftar() };
+    tetap r = &ubah s;
+    cetak(ambil(r.isi, isi_baru(r)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "42\n");
+}
+
+#[test]
+fn ambil_larik_di_dalam_daftar_memakai_salinan_awal() {
+    let k = sama_di_dua_mesin(
+        "ambil-larik-dalam-daftar",
+        r#"
+struk Rekaman {
+    a: [bil; 2],
+}
+fungsi hapus_pertama(d: &ubah Daftar<Rekaman>) -> bil {
+    hapus(d, 0);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<Rekaman> = daftar();
+    tambah(&ubah d, Rekaman { a: [10, 11] });
+    tambah(&ubah d, Rekaman { a: [20, 21] });
+    cetak(ambil(d[0].a, hapus_pertama(&ubah d)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n");
+}
+
+#[test]
+fn kurung_larik_memuat_ulang_setelah_penggantian() {
+    let k = sama_di_dua_mesin(
+        "kurung-ganti-larik",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+fungsi ganti(w: &ubah Wadah) -> bil {
+    w.a = [7, 8];
+    kembali 0
+}
+fungsi uji(w: &ubah Wadah) {
+    cetak(w.a[ganti(w)]);
+}
+fungsi utama() -> bil {
+    ubah w = Wadah { a: [1, 2] };
+    uji(&ubah w);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
+
+    let k = sama_di_dua_mesin(
+        "kurung-ganti-larik-tersimpan",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+fungsi ganti(w: &ubah Wadah) -> bil {
+    w.a = [7, 8];
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah w = Wadah { a: [1, 2] };
+    tetap r = &ubah w;
+    cetak(r.a[ganti(r)]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
+}
+
+#[test]
+fn kurung_daftar_memuat_ulang_setelah_mutasi() {
+    let k = sama_di_dua_mesin(
+        "kurung-daftar-mutasi",
+        r#"
+fungsi hapus_pertama(d: &ubah Daftar<bil>) -> bil {
+    hapus(d, 0);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, 10);
+    tambah(&ubah d, 20);
+    tetap p = &ubah d;
+    cetak(p[hapus_pertama(p)]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "20\n");
 }
 
 #[test]

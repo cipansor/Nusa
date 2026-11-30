@@ -1069,7 +1069,23 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Daftar menyimpan data di buffer yang bisa berpindah; tempat stabil
+    /// harus dibaca ulang setelah indeks yang mungkin memutasi daftar.
+    fn perlu_ulang(&self, e: &Expr) -> bool {
+        Self::tempat_stabil(e)
+            && match self.sema.tipe.get(&e.id) {
+                Some(Ty::Daftar(_)) => true,
+                Some(Ty::Ref { dalam, .. }) => matches!(&**dalam, Ty::Daftar(_)),
+                _ => false,
+            }
+    }
+
+    /// Alamat asli hanya untuk tempat yang tidak berpindah saat indeks
+    /// dievaluasi; tempat berakar pada indeks daftar memakai salinan.
     fn alamat_tempat(&mut self, e: &Expr) -> Option<String> {
+        if !Self::tempat_stabil(e) {
+            return None;
+        }
         let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
         match &e.kind {
             ExprKind::Var(_) => {
@@ -1292,9 +1308,15 @@ impl<'a> Codegen<'a> {
                 Val { reg: p, ty: t }
             }
             ExprKind::Indeks { dasar, indeks } => {
-                let (base_ptr, len, elemen) = self.ptr_wadah(dasar);
+                let (base_awal, len_awal, elemen) = self.ptr_wadah(dasar);
                 let ti = self.ekspresi(indeks);
                 let idx = self.ke_i64(&ti);
+                let (base_ptr, len) = if self.perlu_ulang(dasar) {
+                    let (base, len, _) = self.ptr_wadah(dasar);
+                    (base, len)
+                } else {
+                    (base_awal, len_awal)
+                };
                 self.jaga_batas(&idx, &len, e.span.baris);
                 let et = self.llty(&elemen);
                 let p = self.tmp();
@@ -2106,12 +2128,7 @@ impl<'a> Codegen<'a> {
             "ambil" => {
                 let (base_awal, len_awal, elemen) = self.ptr_wadah(&args[0]);
                 let idx = self.ekspresi(&args[1]);
-                let perlu_ulang = Self::tempat_stabil(&args[0])
-                    && match self.sema.tipe.get(&args[0].id) {
-                        Some(Ty::Daftar(_)) => true,
-                        Some(Ty::Ref { dalam, .. }) => matches!(&**dalam, Ty::Daftar(_)),
-                        _ => false,
-                    };
+                let perlu_ulang = self.perlu_ulang(&args[0]);
                 let (base_ptr, len) = if perlu_ulang {
                     let (base, len, _) = self.ptr_wadah(&args[0]);
                     (base, len)
