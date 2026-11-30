@@ -1783,3 +1783,27 @@ fn berkas_menolak_pernyataan_kosong() {
     assert!(!o.status.success(), "{}", teks_keluar(&o));
     assert!(teks_galat(&o).contains("E0112"), "{}", teks_galat(&o));
 }
+
+#[test]
+fn repl_pernyataan_kosong_di_kondisional_ditolak() {
+    let o = repl("ubah x = 1\njika benar {\n    ;\n}\nx\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(teks_galat(&o).contains("E0112"), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "1\n");
+}
+
+#[test]
+fn repl_pernyataan_kosong_di_fungsi_melaporkan_galat_urai() {
+    let o = repl("fungsi f() {\n    ;\n}\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(teks_galat(&o).contains("E0112"), "{}", teks_galat(&o));
+    assert!(!teks_galat(&o).contains("E0109"), "{}", teks_galat(&o));
+}
+
+#[test]
+fn repl_deklarasi_dengan_teks_tak_tertutup_melaporkan_galat_lex() {
+    let o = repl("fungsi f() -> bil {\n    cetak(\"Halo)\n}\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert!(teks_galat(&o).contains("E0007"), "{}", teks_galat(&o));
+    assert!(!teks_galat(&o).contains("E0109"), "{}", teks_galat(&o));
+}

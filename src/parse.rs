@@ -462,8 +462,10 @@ impl<'a> Pengurai<'a> {
             if self.makan(&Tok::RBrace) {
                 break;
             }
-            // Hanya program sintetis REPL memakai titik koma pemisah entri.
-            if self.abaikan_titik_koma && self.makan(&Tok::TitikKoma) {
+            // Hanya program sintetis REPL memakai titik koma pemisah entri,
+            // dan hanya di tingkat teratas `utama`. Pernyataan kosong di dalam
+            // blok bersarang tetap ditolak seperti berkas `.ns`.
+            if self.abaikan_titik_koma && self.kedalaman == 1 && self.makan(&Tok::TitikKoma) {
                 continue;
             }
             if self.intip() == &Tok::Selesai {

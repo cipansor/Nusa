@@ -11,7 +11,7 @@
 use crate::ast::{Prog, Stmt};
 use crate::diag::{self, Diagnostik};
 use crate::interp;
-use crate::lex;
+use crate::lex::{self, Tok};
 use crate::parse;
 use crate::sema;
 use std::io::{BufRead, IsTerminal, Write};
@@ -204,24 +204,39 @@ impl Sesi {
             eprintln!("catatan: `impor` hanya berlaku di berkas .ns, bukan di REPL.");
             return;
         }
-        if let Some(p) = coba_deklarasi(entri) {
-            if p.fungsi.iter().any(|f| f.nama == "utama") {
-                eprintln!("catatan: di REPL tidak perlu `fungsi utama`; langsung tulis isinya.");
+        match coba_deklarasi(entri) {
+            HasilCoba::Galat(diags) => {
+                let n = 1 + entri.matches('\n').count() as u32;
+                let seg = Segmen {
+                    mulai: 1,
+                    n,
+                    teks: entri.to_string(),
+                };
+                cetak_diags(&diags, &[seg], entri);
                 return;
             }
-            self.deklarasi.push(entri.to_string());
-            let (teks, segs) = self.rakit(None);
-            match urai_periksa(&teks) {
-                Ok((_, _, lunak)) => {
-                    cetak_diags(&lunak, &segs, &teks);
-                    println!("ok: {}", ringkas_deklarasi(&p));
+            HasilCoba::Deklarasi(p) => {
+                if p.fungsi.iter().any(|f| f.nama == "utama") {
+                    eprintln!(
+                        "catatan: di REPL tidak perlu `fungsi utama`; langsung tulis isinya."
+                    );
+                    return;
                 }
-                Err(diags) => {
-                    self.deklarasi.pop();
-                    cetak_diags(&diags, &segs, &teks);
+                self.deklarasi.push(entri.to_string());
+                let (teks, segs) = self.rakit(None);
+                match urai_periksa(&teks) {
+                    Ok((_, _, lunak)) => {
+                        cetak_diags(&lunak, &segs, &teks);
+                        println!("ok: {}", ringkas_deklarasi(&p));
+                    }
+                    Err(diags) => {
+                        self.deklarasi.pop();
+                        cetak_diags(&diags, &segs, &teks);
+                    }
                 }
+                return;
             }
-            return;
+            HasilCoba::Bukan => {}
         }
         self.jalankan_pernyataan(entri);
     }
@@ -311,14 +326,34 @@ fn tambah_segmen(teks: &mut String, segs: &mut Vec<Segmen>, baris: &mut u32, s: 
     *baris += n;
 }
 
-fn coba_deklarasi(entri: &str) -> Option<Prog> {
+enum HasilCoba {
+    Bukan,
+    Deklarasi(Prog),
+    /// Masukan tampak seperti deklarasi tetapi gagal diurai. Galatnya
+    /// dilaporkan apa adanya, bukan dibungkus ulang sebagai fungsi bersarang.
+    Galat(Vec<Diagnostik>),
+}
+
+fn coba_deklarasi(entri: &str) -> HasilCoba {
     let h = lex::lentik(entri, NAMA_BERKAS);
+    let tampak = matches!(
+        h.token.first().map(|(t, _)| t),
+        Some(Tok::Fungsi | Tok::Struk | Tok::Enumerasi | Tok::Jenis | Tok::Luar)
+    );
     if diag::ada_galat(&h.diag) {
-        return None;
+        return if tampak {
+            HasilCoba::Galat(h.diag)
+        } else {
+            HasilCoba::Bukan
+        };
     }
     let u = parse::urai_mulai(&h.token, NAMA_BERKAS, 1);
     if diag::ada_galat(&u.diag) {
-        return None;
+        return if tampak {
+            HasilCoba::Galat(u.diag)
+        } else {
+            HasilCoba::Bukan
+        };
     }
     let p = u.prog;
     let ada = !p.fungsi.is_empty()
@@ -326,9 +361,9 @@ fn coba_deklarasi(entri: &str) -> Option<Prog> {
         || !p.enumerasi.is_empty()
         || !p.alias.is_empty();
     if ada {
-        Some(p)
+        HasilCoba::Deklarasi(p)
     } else {
-        None
+        HasilCoba::Bukan
     }
 }
 
