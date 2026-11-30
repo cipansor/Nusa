@@ -1,0 +1,20 @@
+enumerasi Pesan {
+    Angka(bil),
+    Teks(teks),
+    Kosong
+}
+
+fungsi tampilkan(p: Pesan) {
+    cocok p {
+        kasus Angka(n) { cetak("angka: ", n) }
+        kasus Teks(s) { cetak("teks: ", s) }
+        kasus Kosong { cetak("kosong") }
+    }
+}
+
+fungsi utama() -> bil {
+    tampilkan(Pesan::Angka(42))
+    tampilkan(Pesan::Teks("halo"))
+    tampilkan(Pesan::Kosong)
+    kembali 0
+}

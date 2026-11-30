@@ -1,0 +1,3 @@
+angka: 42
+teks: halo
+kosong

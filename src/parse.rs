@@ -162,34 +162,51 @@ impl<'a> Pengurai<'a> {
             }
             lain => {
                 let sp = self.intip_span();
-                self.diag.push(Diagnostik::galat(
-                    self.berkas,
-                    sp,
+                let pesan = if crate::lex::KATA_KUNCI.iter().any(|(_, t)| *t == lain) {
+                    format!(
+                        "{} adalah kata kunci, jadi tidak boleh dipakai sebagai {}; pilih nama lain",
+                        lain.sebutan(),
+                        konteks
+                    )
+                } else {
                     format!(
                         "mengharapkan nama pada {}, tetapi menemukan {}",
                         konteks,
                         lain.sebutan()
-                    ),
-                    "E0102",
-                ));
+                    )
+                };
+                self.diag
+                    .push(Diagnostik::galat(self.berkas, sp, pesan, "E0102"));
                 None
             }
         }
     }
 
+    fn lompat_medan(&mut self) {
+        while !matches!(self.intip(), Tok::Koma | Tok::RBrace | Tok::Selesai) {
+            self.maju();
+        }
+    }
+
     fn lompat_ke_batas(&mut self) {
+        let awal = self.pos;
         loop {
             match self.intip() {
                 Tok::TitikKoma => {
                     self.maju();
-                    return;
+                    break;
                 }
-                Tok::RBrace | Tok::Selesai => return,
-                Tok::Fungsi | Tok::Struk | Tok::Enumerasi => return,
+                Tok::RBrace | Tok::Selesai => break,
+                Tok::Fungsi | Tok::Struk | Tok::Enumerasi => break,
                 _ => {
                     self.maju();
                 }
             }
+        }
+        // Kata kunci yang muncul di posisi nama (mis. medan `bentuk`) membuat
+        // pemulihan berhenti tanpa maju; paksa satu langkah agar tidak berputar.
+        if self.pos == awal && !matches!(self.intip(), Tok::Selesai | Tok::RBrace) {
+            self.maju();
         }
     }
 
@@ -294,8 +311,15 @@ impl<'a> Pengurai<'a> {
                 return None;
             }
             let Some((mn, msp)) = self.harap_ident("nama medan") else {
-                self.lompat_ke_batas();
-                continue;
+                self.lompat_medan();
+                if self.makan(&Tok::Koma) {
+                    continue;
+                }
+                if self.intip() == &Tok::Selesai {
+                    return None;
+                }
+                self.makan(&Tok::RBrace);
+                break;
             };
             self.harap(Tok::TitikDua, "medan struk");
             let ty = self.tipe();
@@ -322,6 +346,7 @@ impl<'a> Pengurai<'a> {
         let (nama, _) = self.harap_ident("`enumerasi`")?;
         self.harap(Tok::LBrace, "badan enumerasi")?;
         let mut varian = Vec::new();
+        let mut muatan = HashMap::new();
         loop {
             if self.makan(&Tok::RBrace) {
                 break;
@@ -329,10 +354,36 @@ impl<'a> Pengurai<'a> {
             if self.intip() == &Tok::Selesai {
                 return None;
             }
-            match self.harap_ident("nama varian") {
-                Some((v, _)) => varian.push(v),
-                None => self.lompat_ke_batas(),
+            let Some((v, vsp)) = self.harap_ident("nama varian") else {
+                self.lompat_medan();
+                if self.makan(&Tok::Koma) {
+                    continue;
+                }
+                if self.intip() == &Tok::Selesai {
+                    return None;
+                }
+                self.makan(&Tok::RBrace);
+                break;
+            };
+            if self.makan(&Tok::LPar) {
+                let t = self.tipe();
+                if self.makan(&Tok::Koma) {
+                    self.diag.push(Diagnostik::galat(
+                        self.berkas,
+                        vsp,
+                        "varian hanya boleh punya satu muatan; bungkus beberapa nilai dalam `struk`"
+                            .into(),
+                        "E0391",
+                    ));
+                    while !self.makan(&Tok::RPar) && self.intip() != &Tok::Selesai {
+                        self.maju();
+                    }
+                } else if self.harap(Tok::RPar, "akhir muatan varian").is_none() {
+                    return None;
+                }
+                muatan.insert(v.clone(), t);
             }
+            varian.push(v);
             if !self.makan(&Tok::Koma) {
                 self.harap(Tok::RBrace, "akhir daftar varian")?;
                 break;
@@ -342,6 +393,7 @@ impl<'a> Pengurai<'a> {
         Some(Enumerasi {
             nama,
             varian,
+            muatan,
             span: mulai,
         })
     }
@@ -675,14 +727,32 @@ impl<'a> Pengurai<'a> {
                 let mut lainnya = None;
                 while !self.makan(&Tok::RBrace) && self.intip() != &Tok::Selesai {
                     if self.makan(&Tok::Kasus) {
+                        let ksp = self.intip_span();
                         let (nama, _) = match self.harap_ident("nama varian") {
                             Some(x) => x,
                             None => break,
                         };
+                        let mut ikat = None;
+                        if self.makan(&Tok::LPar) && !self.makan(&Tok::RPar) {
+                            let Some((n, _)) = self.harap_ident("nama ikatan muatan") else {
+                                break;
+                            };
+                            if n != "_" {
+                                ikat = Some(n);
+                            }
+                            if self.harap(Tok::RPar, "akhir ikatan muatan").is_none() {
+                                break;
+                            }
+                        }
                         self.makan(&Tok::TitikDua);
                         self.makan(&Tok::Panah);
                         let b = self.blok();
-                        kasus.push((nama, b));
+                        kasus.push(Kasus {
+                            varian: nama,
+                            ikat,
+                            badan: b,
+                            span: ksp,
+                        });
                     } else if self.makan(&Tok::Lainnya) {
                         self.makan(&Tok::TitikDua);
                         self.makan(&Tok::Panah);
@@ -1083,12 +1153,14 @@ impl<'a> Pengurai<'a> {
                             .unwrap_or(false)
                         {
                             let span = e.span.gabung(&nsp);
+                            let muatan = self.muatan_varian();
                             e = Expr {
                                 id: self.id_baru(),
                                 span,
                                 kind: ExprKind::Varian {
                                     enumerasi: enumerasi.clone(),
                                     varian: nama,
+                                    muatan,
                                 },
                             };
                             continue;
@@ -1154,6 +1226,16 @@ impl<'a> Pengurai<'a> {
         }
         self.harap(Tok::RPar, "akhir argumen");
         args
+    }
+
+    fn muatan_varian(&mut self) -> Option<Box<Expr>> {
+        if self.intip() != &Tok::LPar {
+            return None;
+        }
+        self.maju();
+        let e = self.ekspresi();
+        self.harap(Tok::RPar, "akhir muatan varian");
+        Some(Box::new(e))
     }
 
     /// Ganti argumen teks berisi `{...}` pada `cetak`/`tulis` menjadi beberapa
@@ -1474,12 +1556,14 @@ impl<'a> Pengurai<'a> {
                         Some(v) => v,
                         None => return self.eks_bil(0, sp),
                     };
+                    let muatan = self.muatan_varian();
                     return Expr {
                         id: self.id_baru(),
                         span: sp.gabung(&vsp),
                         kind: ExprKind::Varian {
                             enumerasi: nama,
                             varian,
+                            muatan,
                         },
                     };
                 }
@@ -1792,8 +1876,8 @@ fn substitusi_alias(prog: &mut Prog) {
                     ..
                 } => {
                     eks(nilai, map);
-                    for (_, b) in kasus {
-                        blok(b, map);
+                    for k in kasus {
+                        blok(&mut k.badan, map);
                     }
                     if let Some(b) = lainnya {
                         blok(b, map);

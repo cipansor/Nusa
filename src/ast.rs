@@ -1,5 +1,7 @@
 //! Pohon sintaks abstrak bahasa NUSA.
 
+use std::collections::HashMap;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Span {
     pub baris: u32,
@@ -190,6 +192,7 @@ pub enum ExprKind {
     Varian {
         enumerasi: String,
         varian: String,
+        muatan: Option<Box<Expr>>,
     },
     ArrayLit(Vec<Expr>),
 }
@@ -253,10 +256,18 @@ pub enum Stmt {
     Takaman(Block),
     Cocok {
         nilai: Expr,
-        kasus: Vec<(String, Block)>,
+        kasus: Vec<Kasus>,
         lainnya: Option<Block>,
         span: Span,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct Kasus {
+    pub varian: String,
+    pub ikat: Option<String>,
+    pub badan: Block,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -289,6 +300,8 @@ pub struct Struk {
 pub struct Enumerasi {
     pub nama: String,
     pub varian: Vec<String>,
+    /// Tipe muatan tiap varian; varian tanpa muatan tidak ada di peta ini.
+    pub muatan: HashMap<String, Ty>,
     pub span: Span,
 }
 

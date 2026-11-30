@@ -21,6 +21,7 @@ pub struct StrukInfo {
 #[derive(Clone, Debug)]
 pub struct EnumInfo {
     pub varian: Vec<String>,
+    pub muatan: HashMap<String, Ty>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +37,11 @@ pub struct Sema {
     pub elemen_untuk: HashMap<u32, Ty>,
     pub struk: HashMap<String, StrukInfo>,
     pub enumerasi: HashMap<String, EnumInfo>,
+    /// Nama enumerasi yang sudah dideklarasikan di berkas ini, dipakai agar
+    /// struk dapat merujuk enumerasi yang ditulis sesudahnya.
+    enum_dikenal: HashSet<String>,
+    /// Nama struk yang sudah dideklarasikan di berkas ini, untuk rujukan maju.
+    struk_dikenal: HashSet<String>,
     pub sig: HashMap<String, Sig>,
     pub baatan: Vec<String>,
     /// Ekspresi yang memindahkan nilai (dipakai penafsir untuk menyamakan
@@ -158,6 +164,8 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
         elemen_untuk: HashMap::new(),
         struk: HashMap::new(),
         enumerasi: HashMap::new(),
+        enum_dikenal: HashSet::new(),
+        struk_dikenal: HashSet::new(),
         sig: HashMap::new(),
         baatan: BAWAAN.iter().map(|x| x.to_string()).collect(),
         pindah: HashSet::new(),
@@ -182,6 +190,8 @@ impl Sema {
     }
 
     fn daftar_deklarasi(&mut self, prog: &Prog, berkas: &str) {
+        self.enum_dikenal = prog.enumerasi.iter().map(|e| e.nama.clone()).collect();
+        self.struk_dikenal = prog.struk.iter().map(|s| s.nama.clone()).collect();
         for st in &prog.struk {
             if self.struk.contains_key(&st.nama) || self.enumerasi.contains_key(&st.nama) {
                 self.galat(
@@ -202,6 +212,27 @@ impl Sema {
                         "E0202",
                     );
                 }
+                if mengandung_pinjaman(&m.ty) {
+                    self.galat(
+                        berkas,
+                        m.span,
+                        format!(
+                            "medan `{}` tidak boleh menyimpan pinjaman pada Nusa v0.1",
+                            m.nama
+                        ),
+                        "E0372",
+                    );
+                }
+                indeks.insert(m.nama.clone(), i);
+                medan.push((m.nama.clone(), m.ty.clone()));
+            }
+            self.struk
+                .insert(st.nama.clone(), StrukInfo { medan, indeks });
+        }
+        // Semua nama struk kini dikenal, jadi rujukan maju dapat diperiksa
+        // dengan informasi medan yang lengkap.
+        for st in &prog.struk {
+            for m in &st.medan {
                 if !self.tipe_sah(&m.ty) {
                     self.galat(
                         berkas,
@@ -214,28 +245,6 @@ impl Sema {
                         "E0203",
                     );
                 }
-                if nama_tipe(&m.ty) == Some(st.nama.as_str()) {
-                    self.galat(
-                        berkas,
-                        m.span,
-                        format!(
-                            "struk `{}` tidak boleh memuat dirinya sendiri (rekursi tak berujung)",
-                            st.nama
-                        ),
-                        "E0204",
-                    );
-                }
-                if mengandung_pinjaman(&m.ty) {
-                    self.galat(
-                        berkas,
-                        m.span,
-                        format!(
-                            "medan `{}` tidak boleh menyimpan pinjaman pada Nusa v0.1",
-                            m.nama
-                        ),
-                        "E0372",
-                    );
-                }
                 if let Ty::Array(d, _) = &m.ty {
                     if !self.boleh_salin(d) {
                         self.galat(
@@ -246,11 +255,28 @@ impl Sema {
                         );
                     }
                 }
-                indeks.insert(m.nama.clone(), i);
-                medan.push((m.nama.clone(), m.ty.clone()));
             }
-            self.struk
-                .insert(st.nama.clone(), StrukInfo { medan, indeks });
+        }
+        let mut dilapor: HashSet<String> = HashSet::new();
+        for nama in siklus_struk(prog) {
+            if !dilapor.insert(nama.clone()) {
+                continue;
+            }
+            let span = prog
+                .struk
+                .iter()
+                .find(|s| s.nama == nama)
+                .map(|s| s.span)
+                .unwrap_or_default();
+            self.galat(
+                berkas,
+                span,
+                format!(
+                    "struk `{}` ikut dalam siklus tipe (rekursi tak berujung)",
+                    nama
+                ),
+                "E0204",
+            );
         }
         for e in &prog.enumerasi {
             if self.enumerasi.contains_key(&e.nama) || self.struk.contains_key(&e.nama) {
@@ -281,10 +307,35 @@ impl Sema {
                 }
                 unik.push(v.clone());
             }
+            for (v, t) in &e.muatan {
+                if !e.varian.iter().any(|x| x == v) {
+                    continue;
+                }
+                if !self.tipe_sah(t) {
+                    self.galat(
+                        berkas,
+                        e.span,
+                        format!("tipe muatan `{}` belum dikenal", t.sebutan()),
+                        "E0203",
+                    );
+                } else if !Self::muatan_sah(t) {
+                    self.galat(
+                        berkas,
+                        e.span,
+                        format!(
+                            "muatan varian `{}` bertipe `{}` belum didukung; gunakan bilangan, `pecah`, `log`, `huruf`, `teks`, atau referensi",
+                            v,
+                            t.sebutan()
+                        ),
+                        "E0386",
+                    );
+                }
+            }
             self.enumerasi.insert(
                 e.nama.clone(),
                 EnumInfo {
                     varian: e.varian.clone(),
+                    muatan: e.muatan.clone(),
                 },
             );
         }
@@ -393,34 +444,83 @@ impl Sema {
             Ty::Irisan(d) => self.tipe_sah(d) && !self.memuat_heap(d),
             Ty::Ref { dalam, .. } => self.tipe_sah(dalam),
             Ty::Daftar(d) => self.tipe_sah(d) && !self.memuat_heap(d),
-            Ty::Nama(n) => self.struk.contains_key(n) || self.enumerasi.contains_key(n),
+            Ty::Nama(n) => {
+                self.struk.contains_key(n)
+                    || self.enumerasi.contains_key(n)
+                    || self.enum_dikenal.contains(n)
+                    || self.struk_dikenal.contains(n)
+            }
             _ => true,
         }
     }
 
+    /// Muatan enumerasi disimpan dalam dua kata mesin; hanya tipe salin
+    /// berukuran tetap yang aman tanpa manajemen kepemilikan tambahan.
+    fn muatan_sah(t: &Ty) -> bool {
+        matches!(
+            t,
+            Ty::Bil
+                | Ty::Bil32
+                | Ty::Bil8
+                | Ty::Nat
+                | Ty::Nat8
+                | Ty::Pecah
+                | Ty::Log
+                | Ty::Huruf
+                | Ty::Teks
+                | Ty::Ref { .. }
+        )
+    }
+
     /// Tipe yang memiliki memori heap di dalamnya (butuh pembebasan).
     fn memuat_heap(&self, t: &Ty) -> bool {
+        self.memuat_heap_dalam(t, &mut HashSet::new())
+    }
+
+    fn memuat_heap_dalam(&self, t: &Ty, dilihat: &mut HashSet<String>) -> bool {
         match t {
             Ty::Daftar(_) => true,
-            Ty::Nama(n) => self
-                .struk
-                .get(n)
-                .map(|s| s.medan.iter().any(|(_, m)| self.memuat_heap(m)))
-                .unwrap_or(false),
+            Ty::Nama(n) => {
+                if !dilihat.insert(n.clone()) {
+                    return false;
+                }
+                let hasil = self
+                    .struk
+                    .get(n)
+                    .map(|s| {
+                        s.medan
+                            .iter()
+                            .any(|(_, m)| self.memuat_heap_dalam(m, dilihat))
+                    })
+                    .unwrap_or(false);
+                dilihat.remove(n);
+                hasil
+            }
             _ => false,
         }
     }
 
     fn boleh_salin(&self, t: &Ty) -> bool {
+        self.boleh_salin_dalam(t, &mut HashSet::new())
+    }
+
+    fn boleh_salin_dalam(&self, t: &Ty, dilihat: &mut HashSet<String>) -> bool {
         match t {
             Ty::Nama(n) => {
-                if let Some(st) = self.struk.get(n) {
-                    st.medan.iter().all(|(_, m)| self.boleh_salin(m))
-                } else {
-                    true
+                if !dilihat.insert(n.clone()) {
+                    return true;
                 }
+                let hasil = match self.struk.get(n) {
+                    Some(st) => st
+                        .medan
+                        .iter()
+                        .all(|(_, m)| self.boleh_salin_dalam(m, dilihat)),
+                    None => true,
+                };
+                dilihat.remove(n);
+                hasil
             }
-            Ty::Array(d, _) => self.boleh_salin(d),
+            Ty::Array(d, _) => self.boleh_salin_dalam(d, dilihat),
             _ => t.boleh_salin(),
         }
     }
@@ -512,6 +612,65 @@ fn nama_tipe(t: &Ty) -> Option<&str> {
     }
 }
 
+/// Nama struk yang tersusun langsung (bukan lewat `Daftar`, `Irisan`, atau
+/// referensi) di dalam sebuah tipe. Hanya tipe langsung yang membuat siklus
+/// tata letak tak berujung.
+fn kumpul_nama_langsung<'a>(t: &'a Ty, keluar: &mut Vec<&'a str>) {
+    match t {
+        Ty::Nama(n) => keluar.push(n),
+        Ty::Array(d, _) => kumpul_nama_langsung(d, keluar),
+        _ => {}
+    }
+}
+
+fn siklus_struk(prog: &Prog) -> Vec<String> {
+    let dikenal: HashSet<&str> = prog.struk.iter().map(|s| s.nama.as_str()).collect();
+    let mut graf: HashMap<&str, Vec<&str>> = HashMap::new();
+    for st in &prog.struk {
+        let mut keluar = Vec::new();
+        for m in &st.medan {
+            kumpul_nama_langsung(&m.ty, &mut keluar);
+        }
+        keluar.retain(|n| dikenal.contains(n));
+        graf.insert(st.nama.as_str(), keluar);
+    }
+    let mut warna: HashMap<&str, u8> = HashMap::new();
+    let mut hasil = Vec::new();
+    for st in &prog.struk {
+        let mut jalur = Vec::new();
+        dfs_siklus(st.nama.as_str(), &graf, &mut warna, &mut jalur, &mut hasil);
+    }
+    hasil
+}
+
+fn dfs_siklus<'a>(
+    n: &'a str,
+    graf: &HashMap<&'a str, Vec<&'a str>>,
+    warna: &mut HashMap<&'a str, u8>,
+    jalur: &mut Vec<&'a str>,
+    hasil: &mut Vec<String>,
+) {
+    match warna.get(n).copied() {
+        Some(1) => {
+            if let Some(pos) = jalur.iter().position(|x| *x == n) {
+                hasil.extend(jalur[pos..].iter().map(|x| (*x).to_string()));
+            }
+            return;
+        }
+        Some(2) => return,
+        _ => {}
+    }
+    warna.insert(n, 1);
+    jalur.push(n);
+    if let Some(berikut) = graf.get(n) {
+        for m in berikut {
+            dfs_siklus(m, graf, warna, jalur, hasil);
+        }
+    }
+    jalur.pop();
+    warna.insert(n, 2);
+}
+
 fn mengandung_pinjaman(t: &Ty) -> bool {
     match t {
         Ty::Ref { .. } => true,
@@ -535,7 +694,7 @@ fn stmt_buntu(s: &Stmt) -> bool {
             ..
         } => selalu_kembali(maka) && selalu_kembali(l),
         Stmt::Cocok { kasus, lainnya, .. } => {
-            kasus.iter().all(|(_, b)| selalu_kembali(b))
+            kasus.iter().all(|k| selalu_kembali(&k.badan))
                 && lainnya.as_ref().map(selalu_kembali).unwrap_or(true)
         }
         Stmt::Ekspresi(e) => match &e.kind {
@@ -844,7 +1003,26 @@ impl<'a> Pemeriksa<'a> {
     }
 
     fn blok(&mut self, b: &Block) {
+        self.blok_ikat(b, None);
+    }
+
+    fn blok_ikat(&mut self, b: &Block, ikat: Option<(&str, Ty)>) {
         self.masuk();
+        if let Some((nama, ty)) = ikat {
+            let k = self.ctx.kedalaman;
+            let id = self.id_var();
+            self.ctx.lingkup.last_mut().unwrap().insert(
+                nama.to_string(),
+                Var {
+                    id,
+                    ty,
+                    ubah: false,
+                    dipindah: false,
+                    dipindah_medan: Vec::new(),
+                    kedalaman: k,
+                },
+            );
+        }
         for st in &b.stmts {
             self.stmt(st);
             self.akhir_pernyataan();
@@ -1244,8 +1422,8 @@ impl<'a> Pemeriksa<'a> {
                                 format!("`cocok` memerlukan enumerasi, bukan `{}`", t.sebutan()),
                                 "E0379",
                             );
-                            for (_, b) in kasus {
-                                self.blok(b);
+                            for k in kasus {
+                                self.blok(&k.badan);
                             }
                             if let Some(b) = lainnya {
                                 self.blok(b);
@@ -1259,8 +1437,8 @@ impl<'a> Pemeriksa<'a> {
                             format!("`cocok` memerlukan enumerasi, bukan `{}`", t.sebutan()),
                             "E0379",
                         );
-                        for (_, b) in kasus {
-                            self.blok(b);
+                        for k in kasus {
+                            self.blok(&k.badan);
                         }
                         if let Some(b) = lainnya {
                             self.blok(b);
@@ -1269,26 +1447,42 @@ impl<'a> Pemeriksa<'a> {
                     }
                 };
                 let mut terlihat = HashSet::new();
-                for (v, b) in kasus {
-                    if !info.varian.iter().any(|x| x == v) {
+                for k in kasus {
+                    let muatan = info.muatan.get(&k.varian).cloned();
+                    if !info.varian.iter().any(|x| x == &k.varian) {
                         self.galat(
-                            *span,
+                            k.span,
                             format!(
                                 "enumerasi `{}` tidak punya varian `{}` (varian: {})",
                                 t.sebutan(),
-                                v,
+                                k.varian,
                                 info.varian.join(", ")
                             ),
                             "E0380",
                         );
-                    } else if !terlihat.insert(v.clone()) {
+                    } else if !terlihat.insert(k.varian.clone()) {
                         self.galat(
-                            *span,
-                            format!("varian `{}` muncul lebih dari sekali pada `cocok`", v),
+                            k.span,
+                            format!(
+                                "varian `{}` muncul lebih dari sekali pada `cocok`",
+                                k.varian
+                            ),
                             "E0381",
                         );
                     }
-                    self.blok(b);
+                    let ikat = match (&k.ikat, &muatan) {
+                        (Some(nama), Some(ty)) => Some((nama.as_str(), ty.clone())),
+                        (Some(_), None) => {
+                            self.galat(
+                                k.span,
+                                format!("varian `{}` tidak punya muatan untuk diikat", k.varian),
+                                "E0390",
+                            );
+                            None
+                        }
+                        (None, _) => None,
+                    };
+                    self.blok_ikat(&k.badan, ikat);
                 }
                 if lainnya.is_none() && terlihat.len() != info.varian.len() {
                     let kurang: Vec<String> = info
@@ -1482,6 +1676,21 @@ impl<'a> Pemeriksa<'a> {
                                 ),
                                 "E0325",
                             );
+                        }
+                        if let Ty::Nama(n) = &ta {
+                            if self
+                                .s
+                                .enumerasi
+                                .get(n)
+                                .map(|i| !i.muatan.is_empty())
+                                .unwrap_or(false)
+                            {
+                                self.galat(
+                                    e.span,
+                                    "perbandingan `==`/`!=` untuk enumerasi bermuatan belum didukung; gunakan `cocok`".into(),
+                                    "E0389",
+                                );
+                            }
                         }
                         Ty::Log
                     }
@@ -1882,33 +2091,77 @@ impl<'a> Pemeriksa<'a> {
                 }
                 Ty::Nama(nama.clone())
             }
-            ExprKind::Varian { enumerasi, varian } => {
-                match self.s.enumerasi.get(enumerasi).cloned() {
-                    Some(info) => {
-                        if !info.varian.contains(varian) {
-                            self.galat(
-                                e.span,
-                                format!(
-                                    "enumerasi `{}` tidak punya varian `{}` (varian: {})",
-                                    enumerasi,
-                                    varian,
-                                    info.varian.join(", ")
-                                ),
-                                "E0347",
-                            );
-                        }
-                        Ty::Nama(enumerasi.clone())
-                    }
-                    None => {
+            ExprKind::Varian {
+                enumerasi,
+                varian,
+                muatan,
+            } => match self.s.enumerasi.get(enumerasi).cloned() {
+                Some(info) => {
+                    if !info.varian.contains(varian) {
                         self.galat(
                             e.span,
-                            format!("enumerasi `{}` belum dideklarasikan", enumerasi),
-                            "E0348",
+                            format!(
+                                "enumerasi `{}` tidak punya varian `{}` (varian: {})",
+                                enumerasi,
+                                varian,
+                                info.varian.join(", ")
+                            ),
+                            "E0347",
                         );
-                        Ty::Kosong
+                        if let Some(m) = muatan {
+                            self.eks(m, None);
+                        }
+                    } else {
+                        match (info.muatan.get(varian), muatan) {
+                            (Some(pt), Some(m)) => {
+                                let t = self.eks(m, Some(pt));
+                                if t != *pt {
+                                    self.galat(
+                                        m.span,
+                                        format!(
+                                            "muatan varian `{}` harus `{}`, bukan `{}`",
+                                            varian,
+                                            pt.sebutan(),
+                                            t.sebutan()
+                                        ),
+                                        "E0303",
+                                    );
+                                }
+                            }
+                            (Some(pt), None) => self.galat(
+                                e.span,
+                                format!(
+                                    "varian `{}` memerlukan muatan bertipe `{}`",
+                                    varian,
+                                    pt.sebutan()
+                                ),
+                                "E0387",
+                            ),
+                            (None, Some(m)) => {
+                                self.eks(m, None);
+                                self.galat(
+                                    m.span,
+                                    format!("varian `{}` tidak punya muatan", varian),
+                                    "E0388",
+                                );
+                            }
+                            (None, None) => {}
+                        }
                     }
+                    Ty::Nama(enumerasi.clone())
                 }
-            }
+                None => {
+                    if let Some(m) = muatan {
+                        self.eks(m, None);
+                    }
+                    self.galat(
+                        e.span,
+                        format!("enumerasi `{}` belum dideklarasikan", enumerasi),
+                        "E0348",
+                    );
+                    Ty::Kosong
+                }
+            },
             ExprKind::ArrayLit(isi) => {
                 let harap_elemen = match harap {
                     Some(Ty::Array(t, _)) => Some((**t).clone()),

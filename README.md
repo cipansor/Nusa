@@ -106,7 +106,8 @@ contoh lewat **kedua** mode dan membandingkan keluarannya dengan berkas
 harapan yang sama (`uji/harapan/*.txt`), termasuk kasus penjaga runtime
 (`contoh/jaga.ns` menangkap indeks di luar batas di kedua mode) serta
 `contoh/padu.ns` yang memakai struk, enumerasi, `huruf`, `nat`, `pecah`,
-`Daftar<T>`, dan `teks` sekaligus.
+`Daftar<T>`, dan `teks` sekaligus, serta `contoh/muatan.ns` untuk enumerasi
+bermuatan dan `cocok` dengan pengikatan nilai.
 
 Penafsir sengaja **tidak** melonggarkan keamanan: ia selalu memeriksa batas
 indeks, luber, dan pembagian nol walau `--bebas-jaga` diberikan — pembuangan
@@ -228,7 +229,11 @@ Tanpa titik koma: akhir baris sudah memisahkan pernyataan (seperti Go).
 | `Daftar<T>` | vektor dinamis di heap | 24 byte |
 | `&T`, `&ubah T` | pinjaman | 8 byte |
 | `struk N { … }` | rekaman bernama | sesuai medan |
-| `enumerasi E { … }` | varian bernomor | 32-bit |
+| `enumerasi E { … }` | varian bernomor, boleh bermuatan | 4 byte (24 byte bila bermuatan) |
+
+Nama `struk` dan `enumerasi` boleh dirujuk sebelum deklarasinya di berkas yang
+sama. Siklus tipe langsung (mis. `A` memuat `B`, `B` memuat `A` tanpa
+`Daftar`/referensi) tetap ditolak dengan `E0204` karena ukurannya tak berujung.
 
 Literal bulat menyesuaikan tipe target bila muat (`tetap x: bil8 = 7`),
 tetapi tidak pernah menyempit diam-diam dari variabel — pakai `sebagai`.
@@ -300,6 +305,39 @@ cocok s {
 
 `cocok` harus menyebut setiap varian dari `pilihan`/`enumerasi` yang dicocokkan;
 varian yang hilang (`E0382`) dan varian asing (`E0380`) ditolak saat periksa.
+
+Varian boleh membawa **satu muatan**:
+
+```
+enumerasi Bentuk {
+    Lingkaran(pecah),
+    Kotak(pecah),
+    Titik
+}
+
+fungsi luas(b: Bentuk) -> pecah {
+    cocok b {
+        kasus Lingkaran(r) { kembali 3.0 * r * r }
+        kasus Kotak(s)    { kembali s * s }
+        kasus Titik       { kembali 0.0 }
+    }
+}
+
+cetak(luas(Bentuk::Lingkaran(2.0)))   // 12
+cetak(luas(Bentuk::Titik))            // 0
+```
+
+Muatan dibaca dengan mengikat nama pada `kasus Varian(nama)`. Tipe muatan yang
+didukung saat ini: `bil`, `bil32`, `bil8`, `nat`, `nat8`, `pecah`, `log`,
+`huruf`, `teks`, dan `&T`. Muatan `struk`, `Daftar<T>`, larik, atau enumerasi
+lain ditolak dengan `E0386`; bungkus dulu ke dalam `struk` bila perlu beberapa
+nilai. Varian tanpa muatan tetap sah di dalam enumerasi bermuatan.
+
+Enumerasi bermuatan berukuran 24 byte dan **tidak** menyalin otomatis seperti
+enumerasi biasa. Karena itu `==`/`!=` untuk enumerasi bermuatan ditolak
+(`E0389`); gunakan `cocok`. Untuk membandingkan isi, cocokkan lalu bandingkan
+muatannya. `cetak` pada enumerasi bermuatan mencetak nama variannya, sama
+seperti enumerasi biasa.
 
 Blok `takaman { … }` mematikan penjaga runtime untuk isinya (luber, batas
 indeks, bagi nol, geser tidak sah). Karena itu blok ini **tidak** termasuk
@@ -415,6 +453,12 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0333` | peminjaman eksklusif ganda |
 | `E0358` | `daftar()` tanpa anotasi tipe |
 | `E0371` | mengembalikan pinjaman (referensi menggantung) |
+| `E0386` | tipe muatan varian belum didukung |
+| `E0387` | varian bermuatan dikonstruksi tanpa muatan |
+| `E0388` | varian tanpa muatan diberi muatan |
+| `E0389` | `==`/`!=` pada enumerasi bermuatan |
+| `E0390` | mengikat muatan pada varian tanpa muatan |
+| `E0391` | lebih dari satu muatan pada satu varian |
 | `E0211` | ada jalur yang tidak mengembalikan nilai |
 
 ### 4.1 Contoh: peminjaman eksklusif
@@ -636,7 +680,9 @@ CLI lengkap.
 
 Yang **belum** (dan tidak diklaim ada):
 
-* pencocokan pola berpayload dan enumerasi berpayload (`E0101` dari parser);
+* muatan varian hanya satu nilai dan hanya tipe salin berukuran tetap (bukan
+  struk, `Daftar<T>`, larik, atau enumerasi lain); pencocokan pola bersarang
+  dan enumerasi rekursif belum ada;
 * alias `cacah32` saat ini dipetakan ke `nat` (u64), bukan lebar u32; tipe
   nominal berlebar tetap untuk alias belum ada;
 * konkatenasi/pemotongan `teks` dan `Daftar<teks>` (butuh model kepemilikan

@@ -101,6 +101,172 @@ impl<'a> Codegen<'a> {
         self.emit(&format!("store {} {}, {}* {}", t, val, t, ptr));
     }
 
+    fn enum_bermuatan(&self, nama: &str) -> bool {
+        self.sema
+            .enumerasi
+            .get(nama)
+            .map(|e| !e.muatan.is_empty())
+            .unwrap_or(false)
+    }
+
+    fn tag_varian(&mut self, v: &Val, nama: &str) -> String {
+        if self.enum_bermuatan(nama) {
+            let st = format!("%enum.{}", nama);
+            let r = self.tmp();
+            self.emit(&format!("{} = extractvalue {} {}, 0", r, st, v.reg));
+            r
+        } else {
+            v.reg.clone()
+        }
+    }
+
+    /// Kemas muatan menjadi dua kata `i64`: `(kata0, kata1)`.
+    fn kemas_muatan(&mut self, v: &Val, ty: &Ty) -> (String, String) {
+        match ty {
+            Ty::Bil | Ty::Nat => (v.reg.clone(), "0".into()),
+            Ty::Bil32 => {
+                let r = self.tmp();
+                self.emit(&format!("{} = sext i32 {} to i64", r, v.reg));
+                (r, "0".into())
+            }
+            Ty::Bil8 => {
+                let r = self.tmp();
+                self.emit(&format!("{} = sext i8 {} to i64", r, v.reg));
+                (r, "0".into())
+            }
+            Ty::Nat8 | Ty::Huruf => {
+                let r = self.tmp();
+                self.emit(&format!("{} = zext i8 {} to i64", r, v.reg));
+                (r, "0".into())
+            }
+            Ty::Log => {
+                let r = self.tmp();
+                self.emit(&format!("{} = zext i1 {} to i64", r, v.reg));
+                (r, "0".into())
+            }
+            Ty::Pecah => {
+                let r = self.tmp();
+                self.emit(&format!("{} = bitcast double {} to i64", r, v.reg));
+                (r, "0".into())
+            }
+            Ty::Teks => {
+                let p = self.tmp();
+                let l = self.tmp();
+                self.emit(&format!("{} = extractvalue %teks {}, 0", p, v.reg));
+                self.emit(&format!("{} = extractvalue %teks {}, 1", l, v.reg));
+                let pi = self.tmp();
+                self.emit(&format!("{} = ptrtoint i8* {} to i64", pi, p));
+                (pi, l)
+            }
+            Ty::Ref { dalam, .. } => {
+                let pt = self.llty(dalam);
+                let r = self.tmp();
+                self.emit(&format!("{} = ptrtoint {}* {} to i64", r, pt, v.reg));
+                (r, "0".into())
+            }
+            _ => ("0".into(), "0".into()),
+        }
+    }
+
+    /// Ambil kembali muatan dari agregat `%enum.<nama>`.
+    fn bongkar_muatan(&mut self, reg: &str, enum_ty: &str, ty: &Ty) -> String {
+        let a = self.tmp();
+        self.emit(&format!("{} = extractvalue {} {}, 1", a, enum_ty, reg));
+        let b = self.tmp();
+        self.emit(&format!("{} = extractvalue {} {}, 2", b, enum_ty, reg));
+        match ty {
+            Ty::Bil | Ty::Nat => a,
+            Ty::Bil32 => {
+                let r = self.tmp();
+                self.emit(&format!("{} = trunc i64 {} to i32", r, a));
+                r
+            }
+            Ty::Bil8 => {
+                let r = self.tmp();
+                self.emit(&format!("{} = trunc i64 {} to i8", r, a));
+                r
+            }
+            Ty::Nat8 | Ty::Huruf => {
+                let r = self.tmp();
+                self.emit(&format!("{} = trunc i64 {} to i8", r, a));
+                r
+            }
+            Ty::Log => {
+                let r = self.tmp();
+                self.emit(&format!("{} = trunc i64 {} to i1", r, a));
+                r
+            }
+            Ty::Pecah => {
+                let r = self.tmp();
+                self.emit(&format!("{} = bitcast i64 {} to double", r, a));
+                r
+            }
+            Ty::Teks => {
+                let p = self.tmp();
+                self.emit(&format!("{} = inttoptr i64 {} to i8*", p, a));
+                let v1 = self.tmp();
+                self.emit(&format!("{} = insertvalue %teks undef, i8* {}, 0", v1, p));
+                let v2 = self.tmp();
+                self.emit(&format!("{} = insertvalue %teks {}, i64 {}, 1", v2, v1, b));
+                v2
+            }
+            Ty::Ref { dalam, .. } => {
+                let pt = self.llty(dalam);
+                let r = self.tmp();
+                self.emit(&format!("{} = inttoptr i64 {} to {}*", r, a, pt));
+                r
+            }
+            _ => "0".into(),
+        }
+    }
+
+    fn buat_varian(&mut self, enumerasi: &str, varian: &str, muatan: Option<Val>) -> Val {
+        let info = self.sema.enumerasi.get(enumerasi).cloned();
+        let idx = info
+            .as_ref()
+            .and_then(|e| e.varian.iter().position(|v| v == varian))
+            .unwrap_or(0);
+        let pt = info.as_ref().and_then(|e| e.muatan.get(varian)).cloned();
+        let bermuatan = info.as_ref().map(|e| !e.muatan.is_empty()).unwrap_or(false);
+        if !bermuatan {
+            return Val {
+                reg: idx.to_string(),
+                ty: Ty::Nama(enumerasi.to_string()),
+            };
+        }
+        let (a, b) = match (pt, muatan) {
+            (Some(pt), Some(v)) => {
+                let v = self.ubah_tipe(v, &pt);
+                self.kemas_muatan(&v, &pt)
+            }
+            _ => ("0".into(), "0".into()),
+        };
+        let st = format!("%enum.{}", enumerasi);
+        let mut reg = "undef".to_string();
+        let r0 = self.tmp();
+        self.emit(&format!(
+            "{} = insertvalue {} {}, i32 {}, 0",
+            r0, st, reg, idx
+        ));
+        reg = r0;
+        let r1 = self.tmp();
+        self.emit(&format!(
+            "{} = insertvalue {} {}, i64 {}, 1",
+            r1, st, reg, a
+        ));
+        reg = r1;
+        let r2 = self.tmp();
+        self.emit(&format!(
+            "{} = insertvalue {} {}, i64 {}, 2",
+            r2, st, reg, b
+        ));
+        reg = r2;
+        Val {
+            reg,
+            ty: Ty::Nama(enumerasi.to_string()),
+        }
+    }
+
     fn masuk(&mut self) {
         self.ctx.scope.push(HashMap::new());
     }
@@ -289,8 +455,12 @@ impl<'a> Codegen<'a> {
                 format!("{}*", d)
             }
             Ty::Nama(n) => {
-                if self.sema.enumerasi.contains_key(n) {
-                    "i32".into()
+                if let Some(e) = self.sema.enumerasi.get(n) {
+                    if e.muatan.is_empty() {
+                        "i32".into()
+                    } else {
+                        format!("%enum.{}", n)
+                    }
                 } else {
                     format!("%struk.{}", n)
                 }
@@ -307,8 +477,12 @@ impl<'a> Codegen<'a> {
             Ty::Array(d, n) => self.ukuran(d) * (*n as u64),
             Ty::Daftar(_) => 24,
             Ty::Nama(n) => {
-                if self.sema.enumerasi.contains_key(n) {
-                    4
+                if let Some(e) = self.sema.enumerasi.get(n) {
+                    if e.muatan.is_empty() {
+                        4
+                    } else {
+                        24
+                    }
                 } else {
                     self.sema
                         .struk
@@ -332,7 +506,18 @@ impl<'a> Codegen<'a> {
     }
 
     fn blok(&mut self, b: &Block) {
+        self.blok_ikat(b, None);
+    }
+
+    fn blok_ikat(&mut self, b: &Block, ikat: Option<(&str, Ty, String)>) {
         self.masuk();
+        if let Some((nama, ty, reg)) = ikat {
+            let llt = self.llty(&ty);
+            let p = self.alloca(&llt);
+            self.simpan(&p, &ty, &reg);
+            let daftar = self.perlu_bebas(&ty);
+            self.ikat(nama, Lokal { ptr: p, ty, daftar });
+        }
         for s in &b.stmts {
             self.stmt(s);
         }
@@ -615,6 +800,9 @@ impl<'a> Codegen<'a> {
                     Some(Ty::Nama(n)) => n,
                     _ => String::new(),
                 };
+                let info = self.sema.enumerasi.get(&enum_nama).cloned();
+                let tag = self.tag_varian(&v, &enum_nama);
+                let enum_ty = format!("%enum.{}", enum_nama);
                 let akhir = self.lbl("cocok.tamat");
                 let bawaan = self.lbl("cocok.lain");
                 let mut dispatch = vec![self.lbl("cocok.cek")];
@@ -624,16 +812,14 @@ impl<'a> Codegen<'a> {
                     label_kasus.push(self.lbl("cocok.kasus"));
                 }
                 self.emit(&format!("br label %{}", dispatch[0]));
-                for (i, (nama, _)) in kasus.iter().enumerate() {
+                for (i, k) in kasus.iter().enumerate() {
                     self.ctx.badan.push_str(&format!("{}:\n", dispatch[i]));
-                    let idx = self
-                        .sema
-                        .enumerasi
-                        .get(&enum_nama)
-                        .and_then(|e| e.varian.iter().position(|x| x == nama))
+                    let idx = info
+                        .as_ref()
+                        .and_then(|e| e.varian.iter().position(|x| x == &k.varian))
                         .unwrap_or(0);
                     let c = self.tmp();
-                    self.emit(&format!("{} = icmp eq i32 {}, {}", c, v.reg, idx));
+                    self.emit(&format!("{} = icmp eq i32 {}, {}", c, tag, idx));
                     self.emit(&format!(
                         "br i1 {}, label %{}, label %{}",
                         c,
@@ -649,10 +835,18 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.emit(&format!("br label %{}", akhir));
                 }
-                for (i, (_, b)) in kasus.iter().enumerate() {
+                for (i, k) in kasus.iter().enumerate() {
                     self.ctx.badan.push_str(&format!("{}:\n", label_kasus[i]));
                     self.ctx.buntu = false;
-                    self.blok(b);
+                    let muatan = info.as_ref().and_then(|e| e.muatan.get(&k.varian)).cloned();
+                    let ikat = match (&k.ikat, muatan) {
+                        (Some(nama), Some(ty)) => {
+                            let reg = self.bongkar_muatan(&v.reg, &enum_ty, &ty);
+                            Some((nama.as_str(), ty, reg))
+                        }
+                        _ => None,
+                    };
+                    self.blok_ikat(&k.badan, ikat);
                     if !self.ctx.buntu {
                         self.emit(&format!("br label %{}", akhir));
                     }
@@ -1146,17 +1340,13 @@ impl<'a> Codegen<'a> {
                     ty: Ty::Nama(nama.clone()),
                 }
             }
-            ExprKind::Varian { enumerasi, varian } => {
-                let idx = self
-                    .sema
-                    .enumerasi
-                    .get(enumerasi)
-                    .and_then(|e| e.varian.iter().position(|v| v == varian))
-                    .unwrap_or(0);
-                Val {
-                    reg: idx.to_string(),
-                    ty: Ty::Nama(enumerasi.clone()),
-                }
+            ExprKind::Varian {
+                enumerasi,
+                varian,
+                muatan,
+            } => {
+                let muatan = muatan.as_ref().map(|m| self.ekspresi(m));
+                self.buat_varian(enumerasi, varian, muatan)
             }
             ExprKind::ArrayLit(isi) => {
                 let at = self.llty(&t);
@@ -1354,6 +1544,21 @@ impl<'a> Codegen<'a> {
                 reg: r,
                 ty: Ty::Log,
             };
+        }
+        if let Ty::Nama(n) = &ty {
+            if self.enum_bermuatan(n) {
+                // Sema menolak `==`/`!=` untuk enumerasi bermuatan; ini hanya
+                // jaring pengaman agar IR tetap sah bila jalur itu terlewat.
+                let tx = self.tag_varian(&x, n);
+                let tyy = self.tag_varian(&y, n);
+                let r = self.tmp();
+                let ins = if op == BinOp::Sama { "eq" } else { "ne" };
+                self.emit(&format!("{} = icmp {} i32 {}, {}", r, ins, tx, tyy));
+                return Val {
+                    reg: r,
+                    ty: Ty::Log,
+                };
+            }
         }
         let nama_enum = matches!(&ty, Ty::Nama(n) if self.sema.enumerasi.contains_key(n));
         if matches!(ty, Ty::Nama(_)) && !nama_enum {
@@ -1666,9 +1871,10 @@ impl<'a> Codegen<'a> {
                     Some(t) => t.clone(),
                     None => String::new(),
                 };
+                let tag = self.tag_varian(v, n);
                 if tabel.is_empty() {
                     let r = self.tmp();
-                    self.emit(&format!("{} = sext i32 {} to i64", r, v.reg));
+                    self.emit(&format!("{} = sext i32 {} to i64", r, tag));
                     self.emit(&format!("call void @nusa_{}_bil(i64 {})", etiket, r));
                 } else {
                     let jml = self
@@ -1684,7 +1890,7 @@ impl<'a> Codegen<'a> {
                     ));
                     self.emit(&format!(
                         "call void @nusa_{}_varian(i32 {}, %teks* {}, i32 {})",
-                        etiket, v.reg, p, jml
+                        etiket, tag, p, jml
                     ));
                 }
             }
@@ -1945,6 +2151,17 @@ impl<'a> Codegen<'a> {
         m.push_str(&format!("; Modul Nusa (opt={})\n", self.opsi.opt));
         m.push_str("target triple = \"x86_64-pc-linux-gnu\"\n\n");
         m.push_str("%teks = type { i8*, i64 }\n");
+        let mut enum_muatan: Vec<String> = self
+            .sema
+            .enumerasi
+            .iter()
+            .filter(|(_, e)| !e.muatan.is_empty())
+            .map(|(n, _)| n.clone())
+            .collect();
+        enum_muatan.sort();
+        for n in enum_muatan {
+            m.push_str(&format!("%enum.{} = type {{ i32, i64, i64 }}\n", n));
+        }
         for (nama, info) in self.sema.struk.clone() {
             let mut medan = Vec::new();
             for (_, t) in &info.medan {

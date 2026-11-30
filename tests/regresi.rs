@@ -340,6 +340,157 @@ fungsi utama() -> bil { kembali 0 }
 }
 
 #[test]
+fn muatan_varian_dibawa_dan_dicocokkan_di_dua_mesin() {
+    let k = sama_di_dua_mesin(
+        "muatan-varian",
+        r#"
+enumerasi Bentuk { Lingkaran(pecah), Kotak(pecah), Titik }
+struk Gambar { wujud: Bentuk, nama: teks }
+enumerasi Pesan { Angka(bil), Teks(teks), Tanda(log), Huruf(huruf), Kecil(bil8), Kosong }
+
+fungsi luas(b: Bentuk) -> pecah {
+    cocok b {
+        kasus Lingkaran(r) { kembali 3.0 * r * r }
+        kasus Kotak(s) { kembali s * s }
+        kasus Titik { kembali 0.0 }
+    }
+}
+
+fungsi tampil(p: Pesan) {
+    cocok p {
+        kasus Angka(n) { cetak("angka=", n) }
+        kasus Teks(s) { cetak("teks=", s) }
+        kasus Tanda(b) { cetak("tanda=", b) }
+        kasus Huruf(c) { cetak("huruf=", c) }
+        kasus Kecil(n) { cetak("kecil=", n) }
+        kasus Kosong { cetak("kosong") }
+    }
+}
+
+fungsi utama() -> bil {
+    cetak(luas(Bentuk::Lingkaran(2.0)), " ", luas(Bentuk::Kotak(3.0)), " ", luas(Bentuk::Titik))
+    tampil(Pesan::Angka(7))
+    tampil(Pesan::Teks("halo"))
+    tampil(Pesan::Tanda(benar))
+    tampil(Pesan::Huruf('a'))
+    tampil(Pesan::Kecil(9))
+    tampil(Pesan::Kosong)
+    ubah g: Gambar = Gambar { wujud: Bentuk::Kotak(4.0), nama: "k" };
+    cetak(g.nama, " ", luas(g.wujud))
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(
+        k,
+        "12 9 0\nangka=7\nteks=halo\ntanda=benar\nhuruf=a\nkecil=9\nkosong\nk 16\n"
+    );
+}
+
+#[test]
+fn muatan_varian_yang_salah_ditolak() {
+    periksa(
+        "muatan-hilang",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil { ubah e: E = E::A; kembali 0 }
+"#,
+        "E0387",
+    );
+    periksa(
+        "muatan-berlebih",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil { ubah e: E = E::B(1); kembali 0 }
+"#,
+        "E0388",
+    );
+    periksa(
+        "muatan-sama",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil { cetak(E::A(1) == E::A(1)); kembali 0 }
+"#,
+        "E0389",
+    );
+    periksa(
+        "muatan-takdidukung",
+        r#"
+struk S { x: bil }
+enumerasi E { A(S), B }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0386",
+    );
+    periksa(
+        "muatan-ikat-salah",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil {
+    ubah e: E = E::B;
+    cocok e { kasus A { cetak(1) } kasus B(n) { cetak(n) } }
+    kembali 0
+}
+"#,
+        "E0390",
+    );
+    periksa(
+        "muatan-ganda",
+        r#"
+enumerasi E { A(bil, bil), B }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0391",
+    );
+}
+
+#[test]
+fn kata_kunci_di_posisi_nama_ditolak_tanpa_berputar() {
+    periksa(
+        "kata-kunci-medan",
+        r#"
+struk S { bentuk: bil }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0102",
+    );
+    periksa(
+        "kata-kunci-varian",
+        r#"
+enumerasi E { pilihan }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0102",
+    );
+}
+
+#[test]
+fn rujukan_maju_struk_bekerja_dan_siklus_ditolak() {
+    let k = sama_di_dua_mesin(
+        "rujukan-maju",
+        r#"
+struk A { b: B }
+struk B { x: bil }
+fungsi utama() -> bil {
+    ubah a: A = A { b: B { x: 3 } };
+    cetak(a.b.x)
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "3\n");
+    periksa(
+        "siklus-struk",
+        r#"
+struk A { b: B }
+struk B { a: A }
+fungsi utama() -> bil { kembali 0 }
+"#,
+        "E0204",
+    );
+}
+
+#[test]
 fn metode_pada_nilai_tetap_ditolak() {
     periksa(
         "statik",
