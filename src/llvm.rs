@@ -1078,15 +1078,37 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    /// Daftar menyimpan data di buffer yang bisa berpindah; tempat stabil
-    /// harus dibaca ulang setelah indeks yang mungkin memutasi daftar.
-    fn perlu_ulang(&self, e: &Expr) -> bool {
-        self.tempat_stabil(e)
-            && match self.sema.tipe.get(&e.id) {
-                Some(Ty::Daftar(_)) => true,
-                Some(Ty::Ref { dalam, .. }) => matches!(&**dalam, Ty::Daftar(_)),
-                _ => false,
+    fn daftar_dari_alamat(&mut self, alamat: &str, elemen: &Ty) -> (String, String) {
+        let t = Ty::Daftar(Box::new(elemen.clone()));
+        let at = self.llty(&t);
+        let v = self.muat(alamat, &t);
+        let p = self.tmp();
+        let l = self.tmp();
+        self.emit(&format!("{} = extractvalue {} {}, 0", p, at, v));
+        self.emit(&format!("{} = extractvalue {} {}, 1", l, at, v));
+        (p, l)
+    }
+
+    /// Baca daftar sekali sekaligus simpan alamat penyimpanan nilainya, agar
+    /// indeks akhir tidak perlu mengevaluasi ulang ekspresi penerima.
+    fn daftar_awal_dan_alamat(&mut self, e: &Expr) -> Option<(String, String, Ty, String)> {
+        let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
+        let (elemen, alamat) = match &t {
+            Ty::Daftar(d) => {
+                let alamat = self.alamat_tempat(e)?;
+                ((**d).clone(), alamat)
             }
+            Ty::Ref { dalam, .. } => match &**dalam {
+                Ty::Daftar(d) => {
+                    let alamat = self.nilai_tanpa_pindah(e).reg;
+                    ((**d).clone(), alamat)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let (p, l) = self.daftar_dari_alamat(&alamat, &elemen);
+        Some((p, l, elemen, alamat))
     }
 
     /// Alamat asli hanya untuk tempat yang tidak berpindah saat indeks
@@ -1097,15 +1119,15 @@ impl<'a> Codegen<'a> {
             return None;
         }
         let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
+        // Untuk tempat bertipe rujukan, alamat yang dimaksud pemanggil adalah
+        // alamat nilai yang dirujuk, bukan slot yang menyimpan rujukannya.
+        if matches!(t, Ty::Ref { .. }) {
+            return Some(self.nilai_tanpa_pindah(e).reg);
+        }
         match &e.kind {
-            ExprKind::Var(_) => {
-                if matches!(t, Ty::Ref { .. }) {
-                    Some(self.nilai_tanpa_pindah(e).reg)
-                } else {
-                    Some(self.tempat_ptr(e))
-                }
+            ExprKind::Var(_) | ExprKind::Medan { .. } | ExprKind::Indeks { .. } => {
+                Some(self.tempat_ptr(e))
             }
-            ExprKind::Medan { .. } | ExprKind::Indeks { .. } => Some(self.tempat_ptr(e)),
             ExprKind::Alamat { .. } => Some(self.nilai_tanpa_pindah(e).reg),
             _ => None,
         }
@@ -1318,14 +1340,19 @@ impl<'a> Codegen<'a> {
                 Val { reg: p, ty: t }
             }
             ExprKind::Indeks { dasar, indeks } => {
-                let (base_awal, len_awal, elemen) = self.ptr_wadah(dasar);
+                let (base_awal, len_awal, elemen, alamat_ulang) =
+                    match self.daftar_awal_dan_alamat(dasar) {
+                        Some((base, len, elemen, alamat)) => (base, len, elemen, Some(alamat)),
+                        None => {
+                            let (base, len, elemen) = self.ptr_wadah(dasar);
+                            (base, len, elemen, None)
+                        }
+                    };
                 let ti = self.ekspresi(indeks);
                 let idx = self.ke_i64(&ti);
-                let (base_ptr, len) = if self.perlu_ulang(dasar) {
-                    let (base, len, _) = self.ptr_wadah(dasar);
-                    (base, len)
-                } else {
-                    (base_awal, len_awal)
+                let (base_ptr, len) = match alamat_ulang {
+                    Some(alamat) => self.daftar_dari_alamat(&alamat, &elemen),
+                    None => (base_awal, len_awal),
                 };
                 self.jaga_batas(&idx, &len, e.span.baris);
                 let et = self.llty(&elemen);
@@ -2136,14 +2163,18 @@ impl<'a> Codegen<'a> {
                 }
             }
             "ambil" => {
-                let (base_awal, len_awal, elemen) = self.ptr_wadah(&args[0]);
+                let (base_awal, len_awal, elemen, alamat_ulang) =
+                    match self.daftar_awal_dan_alamat(&args[0]) {
+                        Some((base, len, elemen, alamat)) => (base, len, elemen, Some(alamat)),
+                        None => {
+                            let (base, len, elemen) = self.ptr_wadah(&args[0]);
+                            (base, len, elemen, None)
+                        }
+                    };
                 let idx = self.ekspresi(&args[1]);
-                let perlu_ulang = self.perlu_ulang(&args[0]);
-                let (base_ptr, len) = if perlu_ulang {
-                    let (base, len, _) = self.ptr_wadah(&args[0]);
-                    (base, len)
-                } else {
-                    (base_awal, len_awal)
+                let (base_ptr, len) = match alamat_ulang {
+                    Some(alamat) => self.daftar_dari_alamat(&alamat, &elemen),
+                    None => (base_awal, len_awal),
                 };
                 let i64i = self.ke_i64(&idx);
                 self.jaga_batas(&i64i, &len, e.span.baris);

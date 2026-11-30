@@ -3520,6 +3520,60 @@ fungsi utama() -> bil {
 }
 
 #[test]
+fn ambil_baris_larik_langsung_dan_lewat_rujukan() {
+    let k = sama_di_dua_mesin(
+        "baris-larik-rujukan",
+        r#"
+struk B {
+    a: [[bil; 2]; 2],
+}
+fungsi utama() -> bil {
+    ubah b = B { a: [[1, 2], [3, 4]] };
+    cetak(ambil(b.a[0], 1));
+    tetap row = [31, 32];
+    tetap rows = [&row];
+    cetak(ambil(rows[0], 0));
+    cetak(rows[0][1]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "2\n31\n32\n");
+}
+
+#[test]
+fn indeks_daftar_lewat_rujukan_hanya_dievaluasi_sekali() {
+    let k = sama_di_dua_mesin(
+        "indeks-daftar-rujukan-sekali",
+        r#"
+fungsi pilih(c: &ubah Daftar<bil>) -> bil {
+    ubah x = c[0];
+    c.hapus(0);
+    c.tambah(x + 1);
+    kembali x
+}
+fungsi utama() -> bil {
+    ubah a: Daftar<bil> = daftar();
+    tambah(&ubah a, 10);
+    ubah b: Daftar<bil> = daftar();
+    tambah(&ubah b, 20);
+    tetap refs = [&a, &b];
+    ubah c: Daftar<bil> = daftar();
+    tambah(&ubah c, 0);
+    cetak(ambil(refs[pilih(&ubah c)], 0));
+    cetak(c[0]);
+    c.hapus(0);
+    c.tambah(0);
+    cetak(refs[pilih(&ubah c)][0]);
+    cetak(c[0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n1\n10\n1\n");
+}
+
+#[test]
 fn indeks_larik_tetap_hanya_dievaluasi_sekali() {
     let k = sama_di_dua_mesin(
         "indeks-larik-sekali",
