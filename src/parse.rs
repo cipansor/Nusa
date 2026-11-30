@@ -75,7 +75,7 @@ fn nama_cetak(nama: &str) -> bool {
     matches!(nama, "cetak" | "cetakln" | "ctk" | "tulis" | "tls")
 }
 
-impl<'a> Pengurai<'a> {
+impl Pengurai<'_> {
     fn id_baru(&mut self) -> u32 {
         let i = self.id;
         self.id += 1;

@@ -2329,3 +2329,157 @@ fn interpolasi_belum_lengkap_ditolak() {
         "E0119",
     );
 }
+
+#[test]
+fn enum_di_loop_koleksi_didispatch_benar() {
+    let keluaran = sama_di_dua_mesin(
+        "enum-loop-koleksi",
+        r#"
+enumerasi E { A, B }
+fungsi utama() -> bil {
+    ub xs: [E; 2] = [E::A, E::B];
+    untuk e dalam xs {
+        cocok e {
+            kasus A { cetak(1) }
+            kasus B { cetak(2) }
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "1\n2\n");
+}
+
+#[test]
+fn perbandingan_di_cetak_tidak_memindahkan_daftar() {
+    let keluaran = sama_di_dua_mesin(
+        "cetak-banding-daftar",
+        r#"
+struk S { a: Daftar<bil> }
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, 1);
+    ub s: S = S { a: d };
+    cetak(s == s);
+    cetak(s.a.panjang());
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "benar\n1\n");
+}
+
+#[test]
+fn verifikator_tidak_menganggap_cabang_enum_di_loop_tak_terjangkau() {
+    let d = dir("loop-havoc");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+enumerasi Status { Aktif, Nonaktif }
+fungsi utama() -> bil {
+    ubah status: Status = Status::Aktif;
+    ub data: [bil; 2] = [10, 20];
+    untuk x dalam [1, 2] {
+        jika status == Status::Nonaktif {
+            cetak(data[2]);
+        }
+        status = Status::Nonaktif;
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+    assert!(gabung.contains("indeks dalam batas"), "{gabung}");
+}
+
+#[test]
+fn pindah_di_cabang_henti_terbawa_keluar_loop() {
+    periksa(
+        "pindah-cabang-henti",
+        r#"
+enumerasi E { A(bil), B }
+enumerasi Rute { Kiri, Kanan }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    ub r: Rute = Rute::Kiri;
+    untuk i dalam 0..2 {
+        cocok r {
+            kasus Kiri {
+                cocok s.p {
+                    kasus A(n) { cetak(n) }
+                    kasus B { cetak(0) }
+                }
+                jika i == 0 { henti }
+                kembali 1
+            }
+            kasus Kanan { kembali 2 }
+        }
+    }
+    cocok s.p {
+        kasus A(n) { cetak(n) }
+        kasus B { cetak(0) }
+    }
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+}
+
+#[test]
+fn pindah_hanya_di_cabang_henti_tidak_menolak_iterasi_berikutnya() {
+    let keluaran = sama_di_dua_mesin(
+        "pindah-hanya-henti",
+        r#"
+enumerasi E { A(bil), B }
+struk S { p: E }
+fungsi utama() -> bil {
+    ubah s: S = S { p: E::A(7) };
+    ub i: bil = 0;
+    selama i < 2 {
+        i = i + 1;
+        jika i == 1 {
+            cocok s.p {
+                kasus A(n) { cetak(n) }
+                kasus B { cetak(0) }
+            }
+            henti
+        }
+        cetak(9)
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "7\n");
+}
+
+#[test]
+fn inisialisasi_ulang_di_setiap_cabang_cocok_diterima() {
+    let keluaran = sama_di_dua_mesin(
+        "inisialisasi-ulang-cabang",
+        r#"
+enumerasi E { A(bil), B }
+fungsi utama() -> bil {
+    ubah e: E = E::A(1);
+    cocok e {
+        kasus A(n) { e = E::A(n) }
+        kasus B { e = E::B }
+    }
+    cocok e {
+        kasus A(n) { cetak(n) }
+        kasus B { cetak(0) }
+    }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(keluaran, "1\n");
+}

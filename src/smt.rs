@@ -215,7 +215,7 @@ fn bool_ty(t: &Ty) -> bool {
     matches!(t, Ty::Log)
 }
 
-impl<'a> Vc<'a> {
+impl Vc<'_> {
     fn spek_mulai(&mut self) -> bool {
         let lama = self.spek;
         self.spek = true;
@@ -649,6 +649,8 @@ impl<'a> Vc<'a> {
                 for i in &inv {
                     h.pc.push(i.clone());
                 }
+                let diubah = ditugaskan(badan);
+                self.havok_diubah(&mut h, &diubah, Some(nama));
                 let mut bj = h.clone();
                 let kond = if *inklusif {
                     format!("(<= {} {})", i_sym, akhir)
@@ -700,6 +702,8 @@ impl<'a> Vc<'a> {
                 };
                 self.binder_mulai(nama, j);
                 h.env.insert(nama.clone(), el);
+                let diubah = ditugaskan(badan);
+                self.havok_diubah(&mut h, &diubah, Some(nama));
                 let mut bj = h.clone();
                 bj.pc.push(format!("(< {} {})", i_sym, len));
                 self.binder_blok(nama, badan, &mut bj);

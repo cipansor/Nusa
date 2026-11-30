@@ -726,7 +726,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn panjang(&self, wadah: &Nilai) -> i64 {
+    fn panjang(wadah: &Nilai) -> i64 {
         match wadah {
             Nilai::Larik(d) => d.borrow().len() as i64,
             Nilai::Irisan { panjang, .. } => *panjang as i64,
@@ -734,7 +734,7 @@ impl<'a> Interp<'a> {
             Nilai::Teks(t) => t.len() as i64,
             Nilai::Ref(s) => {
                 let dalam = s.borrow().clone();
-                self.panjang(&dalam)
+                Self::panjang(&dalam)
             }
             _ => 0,
         }
@@ -1241,7 +1241,7 @@ impl<'a> Interp<'a> {
             }
             "panjang" => {
                 let w = self.eks(&args[0])?;
-                Ok(Nilai::Bulat(self.panjang(&w)))
+                Ok(Nilai::Bulat(Self::panjang(&w)))
             }
             "ambil" => {
                 let w = self.eks(&args[0])?;

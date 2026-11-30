@@ -343,11 +343,18 @@ bermuatan mencetak nama variannya, sama seperti enumerasi biasa.
 
 `cocok` pada enumerasi bermuatan memindahkan nilai yang dicocokkan. Pakai
 sekali, atau isi ulang sebelum dipakai lagi. `cetak`/`tulis` hanya membaca
-argumennya, jadi aman dipakai sebelum `cocok`. Pemindahan di dalam loop ditolak
-dengan `E0320` karena iterasi berikutnya akan memakai nilai yang sama tanpa
-inisialisasi ulang. Setiap cabang `cocok` diperiksa dari keadaan kepemilikan
-yang sama, sehingga beberapa cabang boleh memindahkan nilai yang sama; namun
-pemakaian setelah `cocok` tetap ditolak bila ada cabang yang memindahkannya.
+argumennya, jadi aman dipakai sebelum `cocok` — termasuk saat argumennya
+perbandingan yang memuat `Daftar`/`struk`. Pemindahan di dalam loop ditolak
+dengan `E0320` bila iterasi berikutnya dapat memakai nilai tanpa inisialisasi
+ulang. Cabang yang berakhir `henti`/`kembali` tidak membawa pemindahannya ke
+iterasi berikutnya; pemindahan pada cabang `henti` tetap tercatat pada keadaan
+keluar loop, sehingga pemakaian setelah loop tetap ditolak.
+
+Setiap cabang `cocok` diperiksa dari keadaan kepemilikan yang sama. Hasil
+gabungan memakai keadaan cabang yang melanjutkan, sehingga beberapa cabang
+boleh memindahkan nilai yang sama dan inisialisasi ulang di setiap cabang
+diterima; pemakaian setelah `cocok` tetap ditolak bila ada cabang yang
+melanjutkan tanpa mengisi ulang nilai yang dipindahkan.
 
 Blok `takaman { … }` mematikan penjaga runtime untuk isinya (luber, batas
 indeks, bagi nol, geser tidak sah). Karena itu blok ini **tidak** termasuk

@@ -405,7 +405,7 @@ impl<'a> Codegen<'a> {
         format!("{}{}", dasar, self.label)
     }
 
-    fn mangle(&self, t: &Ty) -> String {
+    fn mangle(t: &Ty) -> String {
         match t {
             Ty::Bil => "bil".into(),
             Ty::Bil32 => "bil32".into(),
@@ -417,12 +417,12 @@ impl<'a> Codegen<'a> {
             Ty::Huruf => "hr".into(),
             Ty::Teks => "tk".into(),
             Ty::Kosong => "ks".into(),
-            Ty::Array(d, n) => format!("a{}_{}", n, self.mangle(d)),
-            Ty::Irisan(d) => format!("i_{}", self.mangle(d)),
+            Ty::Array(d, n) => format!("a{}_{}", n, Self::mangle(d)),
+            Ty::Irisan(d) => format!("i_{}", Self::mangle(d)),
             Ty::Ref { ubah, dalam } => {
-                format!("r{}_{}", if *ubah { "u" } else { "s" }, self.mangle(dalam))
+                format!("r{}_{}", if *ubah { "u" } else { "s" }, Self::mangle(dalam))
             }
-            Ty::Daftar(d) => format!("d_{}", self.mangle(d)),
+            Ty::Daftar(d) => format!("d_{}", Self::mangle(d)),
             Ty::Nama(n) => format!("n_{}", n),
         }
     }
@@ -441,12 +441,12 @@ impl<'a> Codegen<'a> {
                 format!("[{} x {}]", n, d)
             }
             Ty::Irisan(d) => {
-                let m = self.mangle(&Ty::Irisan(d.clone()));
+                let m = Self::mangle(&Ty::Irisan(d.clone()));
                 self.irisan.insert(m.clone(), (**d).clone());
                 format!("%irisan.{}", m)
             }
             Ty::Daftar(d) => {
-                let m = self.mangle(&Ty::Daftar(d.clone()));
+                let m = Self::mangle(&Ty::Daftar(d.clone()));
                 self.daftar.insert(m.clone(), (**d).clone());
                 format!("%daftar.{}", m)
             }
@@ -1743,35 +1743,39 @@ impl<'a> Codegen<'a> {
         let ta = self.llty(&asal);
         let tt = self.llty(ty);
         let r = self.tmp();
-        if wt > wa {
-            let op = if self.bertanda(&asal) { "sext" } else { "zext" };
-            self.emit(&format!("{} = {} {} {} to {}", r, op, ta, v.reg, tt));
-        } else if wt < wa {
-            if self.jaga_aktif() {
-                let extended = if wa >= 64 {
-                    v.reg.clone()
-                } else {
-                    let t = self.tmp();
-                    let op = if self.bertanda(&asal) { "sext" } else { "zext" };
-                    self.emit(&format!("{} = {} {} {} to i64", t, op, ta, v.reg));
-                    t
-                };
-                let (lo, hi) = batas(ty);
-                let c3 = self.tmp();
-                if wa >= 64 && !self.bertanda(&asal) {
-                    self.emit(&format!("{} = icmp ule i64 {}, {}", c3, extended, hi));
-                } else {
-                    let c1 = self.tmp();
-                    let c2 = self.tmp();
-                    self.emit(&format!("{} = icmp sge i64 {}, {}", c1, extended, lo));
-                    self.emit(&format!("{} = icmp sle i64 {}, {}", c2, extended, hi));
-                    self.emit(&format!("{} = and i1 {}, {}", c3, c1, c2));
-                }
-                self.jaga(&c3, 1, baris);
+        match wt.cmp(&wa) {
+            std::cmp::Ordering::Greater => {
+                let op = if self.bertanda(&asal) { "sext" } else { "zext" };
+                self.emit(&format!("{} = {} {} {} to {}", r, op, ta, v.reg, tt));
             }
-            self.emit(&format!("{} = trunc {} {} to {}", r, ta, v.reg, tt));
-        } else {
-            self.emit(&format!("{} = bitcast {} {} to {}", r, ta, v.reg, tt));
+            std::cmp::Ordering::Less => {
+                if self.jaga_aktif() {
+                    let extended = if wa >= 64 {
+                        v.reg.clone()
+                    } else {
+                        let t = self.tmp();
+                        let op = if self.bertanda(&asal) { "sext" } else { "zext" };
+                        self.emit(&format!("{} = {} {} {} to i64", t, op, ta, v.reg));
+                        t
+                    };
+                    let (lo, hi) = batas(ty);
+                    let c3 = self.tmp();
+                    if wa >= 64 && !self.bertanda(&asal) {
+                        self.emit(&format!("{} = icmp ule i64 {}, {}", c3, extended, hi));
+                    } else {
+                        let c1 = self.tmp();
+                        let c2 = self.tmp();
+                        self.emit(&format!("{} = icmp sge i64 {}, {}", c1, extended, lo));
+                        self.emit(&format!("{} = icmp sle i64 {}, {}", c2, extended, hi));
+                        self.emit(&format!("{} = and i1 {}, {}", c3, c1, c2));
+                    }
+                    self.jaga(&c3, 1, baris);
+                }
+                self.emit(&format!("{} = trunc {} {} to {}", r, ta, v.reg, tt));
+            }
+            std::cmp::Ordering::Equal => {
+                self.emit(&format!("{} = bitcast {} {} to {}", r, ta, v.reg, tt));
+            }
         }
         Val {
             reg: r,
@@ -1901,10 +1905,13 @@ impl<'a> Codegen<'a> {
     fn bawaan(&mut self, e: &Expr, nama: &str, args: &[Expr]) -> Val {
         match nama {
             "cetak" | "tulis" => {
+                let simpan = self.ctx.jangan_pindah;
+                self.ctx.jangan_pindah += 1;
                 for a in args {
                     let v = self.ekspresi(a);
                     self.cetak_satu("tulis", &v);
                 }
+                self.ctx.jangan_pindah = simpan;
                 if nama == "cetak" {
                     self.emit("call void @nusa_baris()");
                 }
