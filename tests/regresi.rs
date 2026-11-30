@@ -2846,3 +2846,31 @@ fungsi utama() -> bil {
     let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
     assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
 }
+
+#[test]
+fn loop_rentang_dan_koleksi_bersarang_berbagi_anggaran() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("loop-campur-anggaran");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ub xs: [bil; 4] = [1, 2, 3, 4];
+    untuk i dalam 0..4 {
+        untuk x dalam xs {
+            tegas i >= 0
+            tegas x >= 1
+        }
+    }
+    kembali 0
+}
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+    assert!(!gabung.contains("TAK TERBUKTI"), "{gabung}");
+}
