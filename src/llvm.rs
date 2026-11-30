@@ -1059,11 +1059,20 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    fn tempat_stabil(e: &Expr) -> bool {
+    fn tipe_tetap(t: &Ty) -> bool {
+        matches!(t, Ty::Array(_, _))
+            || matches!(t, Ty::Ref { dalam, .. } if matches!(&**dalam, Ty::Array(_, _)))
+    }
+
+    fn tempat_stabil(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Var(_) => true,
             ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => {
-                Self::tempat_stabil(dasar)
+                self.tempat_stabil(dasar)
+            }
+            ExprKind::Indeks { dasar, .. } => {
+                let t = self.sema.tipe.get(&dasar.id).cloned().unwrap_or(Ty::Bil);
+                Self::tipe_tetap(&t) && self.tempat_stabil(dasar)
             }
             _ => false,
         }
@@ -1072,7 +1081,7 @@ impl<'a> Codegen<'a> {
     /// Daftar menyimpan data di buffer yang bisa berpindah; tempat stabil
     /// harus dibaca ulang setelah indeks yang mungkin memutasi daftar.
     fn perlu_ulang(&self, e: &Expr) -> bool {
-        Self::tempat_stabil(e)
+        self.tempat_stabil(e)
             && match self.sema.tipe.get(&e.id) {
                 Some(Ty::Daftar(_)) => true,
                 Some(Ty::Ref { dalam, .. }) => matches!(&**dalam, Ty::Daftar(_)),
@@ -1083,7 +1092,7 @@ impl<'a> Codegen<'a> {
     /// Alamat asli hanya untuk tempat yang tidak berpindah saat indeks
     /// dievaluasi; tempat berakar pada indeks daftar memakai salinan.
     fn alamat_tempat(&mut self, e: &Expr) -> Option<String> {
-        if !Self::tempat_stabil(e) {
+        if !self.tempat_stabil(e) {
             return None;
         }
         let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);

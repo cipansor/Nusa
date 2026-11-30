@@ -1161,6 +1161,41 @@ impl Pemeriksa<'_> {
         None
     }
 
+    /// Pinjaman baca sementara selama indeks dievaluasi agar wadah daftar
+    /// tidak dipindahkan; mutasi lewat rujukan yang sudah ada tetap boleh.
+    fn pinjam_baca_indeks(&mut self, t: &Ty, e: &Expr) -> (Option<Tempat>, Option<usize>) {
+        let penerima = if matches!(t, Ty::Daftar(_)) {
+            match &e.kind {
+                ExprKind::Alamat { dasar, .. } => self.tempat(dasar),
+                _ => self.tempat(e),
+            }
+        } else {
+            None
+        };
+        let posisi = penerima
+            .as_ref()
+            .map(|p| self.ctx.pinjaman.entry(p.id).or_default().len());
+        if let Some(p) = &penerima {
+            let kedalaman = self.ctx.kedalaman;
+            self.ctx.pinjaman.entry(p.id).or_default().push(Pinjaman {
+                ubah: false,
+                oleh: None,
+                kedalaman,
+            });
+        }
+        (penerima, posisi)
+    }
+
+    fn lepas_pinjam_baca(&mut self, penerima: &Option<Tempat>, posisi: Option<usize>) {
+        if let (Some(p), Some(pos)) = (penerima, posisi) {
+            if let Some(d) = self.ctx.pinjaman.get_mut(&p.id) {
+                if pos < d.len() {
+                    d.remove(pos);
+                }
+            }
+        }
+    }
+
     fn tempat(&mut self, e: &Expr) -> Option<Tempat> {
         match &e.kind {
             ExprKind::Var(n) => {
@@ -2329,7 +2364,13 @@ impl Pemeriksa<'_> {
                 let td = self.eks(dasar, None);
                 self.ctx.sebagai_dasar -= 1;
                 self.ctx.jangan_pindah -= 1;
+                let t_dalam = match &td {
+                    Ty::Ref { dalam, .. } => &**dalam,
+                    lain => lain,
+                };
+                let (penerima, posisi_pinjaman) = self.pinjam_baca_indeks(t_dalam, dasar);
                 let ti = self.eks(indeks, Some(&Ty::Bil));
+                self.lepas_pinjam_baca(&penerima, posisi_pinjaman);
                 if !self.bulat(&ti) {
                     self.galat(
                         indeks.span,
@@ -3166,33 +3207,9 @@ impl Pemeriksa<'_> {
                     Ty::Ref { dalam, .. } => *dalam,
                     lain => lain,
                 };
-                let penerima = if matches!(&t, Ty::Daftar(_)) {
-                    match &args[0].kind {
-                        ExprKind::Alamat { dasar, .. } => self.tempat(dasar),
-                        _ => self.tempat(&args[0]),
-                    }
-                } else {
-                    None
-                };
-                let posisi_pinjaman = penerima
-                    .as_ref()
-                    .map(|p| self.ctx.pinjaman.entry(p.id).or_default().len());
-                if let Some(p) = &penerima {
-                    let kedalaman = self.ctx.kedalaman;
-                    self.ctx.pinjaman.entry(p.id).or_default().push(Pinjaman {
-                        ubah: false,
-                        oleh: None,
-                        kedalaman,
-                    });
-                }
+                let (penerima, posisi_pinjaman) = self.pinjam_baca_indeks(&t, &args[0]);
                 let ti = self.eks(&args[1], Some(&Ty::Bil));
-                if let (Some(p), Some(pos)) = (&penerima, posisi_pinjaman) {
-                    if let Some(d) = self.ctx.pinjaman.get_mut(&p.id) {
-                        if pos < d.len() {
-                            d.remove(pos);
-                        }
-                    }
-                }
+                self.lepas_pinjam_baca(&penerima, posisi_pinjaman);
                 if !self.bulat(&ti) {
                     self.galat(
                         args[1].span,

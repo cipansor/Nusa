@@ -746,11 +746,19 @@ impl<'a> Interp<'a> {
         self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil)
     }
 
-    fn tempat_stabil(e: &Expr) -> bool {
+    fn tipe_tetap(t: &Ty) -> bool {
+        matches!(t, Ty::Array(_, _))
+            || matches!(t, Ty::Ref { dalam, .. } if matches!(&**dalam, Ty::Array(_, _)))
+    }
+
+    fn tempat_stabil(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Var(_) => true,
             ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => {
-                Self::tempat_stabil(dasar)
+                self.tempat_stabil(dasar)
+            }
+            ExprKind::Indeks { dasar, .. } => {
+                Self::tipe_tetap(&self.tipe(dasar)) && self.tempat_stabil(dasar)
             }
             _ => false,
         }
@@ -813,7 +821,7 @@ impl<'a> Interp<'a> {
             ExprKind::Indeks { dasar, indeks } => {
                 let w = self.eks(dasar)?;
                 let i = self.eks_bulat(indeks)?;
-                let w = if Self::tempat_stabil(dasar) && Self::wadah_ulang(&self.tipe(dasar)) {
+                let w = if self.tempat_stabil(dasar) && Self::wadah_ulang(&self.tipe(dasar)) {
                     self.eks(dasar)?
                 } else {
                     w
@@ -1266,8 +1274,7 @@ impl<'a> Interp<'a> {
             "ambil" => {
                 let w = self.eks(&args[0])?;
                 let i = self.eks_bulat(&args[1])?;
-                let w = if Self::tempat_stabil(&args[0]) && Self::wadah_ulang(&self.tipe(&args[0]))
-                {
+                let w = if self.tempat_stabil(&args[0]) && Self::wadah_ulang(&self.tipe(&args[0])) {
                     self.eks(&args[0])?
                 } else {
                     w

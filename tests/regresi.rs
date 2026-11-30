@@ -3471,6 +3471,55 @@ fungsi utama() -> bil {
 }
 
 #[test]
+fn kurung_daftar_menolak_pemindahan_basis() {
+    periksa(
+        "kurung-pindah-basis",
+        r#"
+struk Kotak {
+    isi: Daftar<bil>,
+}
+fungsi simpan(d: Daftar<bil>, k: &ubah Kotak) -> bil {
+    k.isi = d;
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, 42);
+    ubah kotak = Kotak { isi: daftar() };
+    cetak(d[simpan(d, &ubah kotak)]);
+    kembali 0
+}
+"#,
+        "E0331",
+    );
+}
+
+#[test]
+fn ambil_larik_tetap_memakai_alamat_asli() {
+    let k = sama_di_dua_mesin(
+        "ambil-larik-tetap",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+struk Bungkus {
+    isi: [Wadah; 1],
+}
+fungsi ubah_larik(b: &ubah Bungkus) -> bil {
+    b.isi[0].a[0] = 9;
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah b = Bungkus { isi: [Wadah { a: [1, 2] }] };
+    cetak(ambil(b.isi[0].a, ubah_larik(&ubah b)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "9\n");
+}
+
+#[test]
 fn ambil_larik_dan_teks_tidak_mengunci_indeks_ubah() {
     let k = sama_di_dua_mesin(
         "ambil-larik-indeks-ubah",
