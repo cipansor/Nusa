@@ -7,6 +7,7 @@ mod interp;
 mod lex;
 mod llvm;
 mod parse;
+mod repl;
 mod sema;
 mod smt;
 mod tmp;
@@ -36,13 +37,20 @@ fn main() {
 
 fn utama() -> i32 {
     let arg: Vec<String> = std::env::args().skip(1).collect();
-    if arg.is_empty() || arg[0] == "-h" || arg[0] == "--bantuan" || arg[0] == "bantuan" {
+    if arg.is_empty() {
+        if std::io::stdin().is_terminal() {
+            return repl::Sesi::baru().jalankan();
+        }
         bantuan();
-        return if arg.is_empty() { 2 } else { 0 };
+        return 2;
+    }
+    if arg[0] == "-h" || arg[0] == "--bantuan" || arg[0] == "bantuan" {
+        bantuan();
+        return 0;
     }
     let perintah = if matches!(
         arg[0].as_str(),
-        "bangun" | "periksa" | "ir" | "jalan" | "jalankan" | "bukti" | "--smt"
+        "bangun" | "periksa" | "ir" | "jalan" | "jalankan" | "bukti" | "--smt" | "repl"
     ) {
         arg[0].clone()
     } else {
@@ -53,6 +61,9 @@ fn utama() -> i32 {
     } else {
         arg.clone()
     };
+    if perintah == "repl" {
+        return repl::Sesi::baru().jalankan();
+    }
     let Some(berkas) = sisa
         .iter()
         .find(|a| !a.starts_with('-') && a.ends_with(".ns"))
@@ -107,6 +118,7 @@ fn bantuan() {
 
 PEMAKAIAN:
     nusa <perintah> berkas.ns [opsi]
+    nusa repl                 (atau cukup `nusa`) — coba-coba interaktif
 
 DUA CARA EKSEKUSI:
     jalan      jalankan langsung sebagai PENAFSIR (tanpa biner)
@@ -114,6 +126,7 @@ DUA CARA EKSEKUSI:
     jalankan   kompilasi lalu jalankan binernya
 
 PERINTAH LAIN:
+    repl       REPL interaktif untuk pemula (tanpa berkas, tanpa utama)
     periksa    periksa tipe, kepemilikan, dan peminjaman (cepat)
     ir         tampilkan LLVM IR ke stdout
     bukti      buktikan kontrak perlu/jamin/invarian/tegas dengan Z3
@@ -127,6 +140,7 @@ OPSI:
     --boleh-takaman izinkan blok `takaman` (mematikan penjaga runtime di blok itu)
 
 Contoh:
+    nusa repl
     nusa jalan  contoh/pencarian.ns
     nusa bangun contoh/pencarian.ns -o cari && ./cari"
     );
@@ -151,7 +165,7 @@ fn muat(o: &Opsi) -> Result<Dimuat, i32> {
     let mut id_berikut = 1;
     muat_berkas(berkas, &mut prog, &mut dikunjungi, &mut id_berikut)?;
     let sumber = std::fs::read_to_string(berkas).unwrap_or_default();
-    let s = sema::periksa(&prog, berkas, o.boleh_takaman);
+    let s = sema::periksa(&prog, berkas, o.boleh_takaman, false);
     if diag::ada_galat(&s.diag) {
         cetak_diag(&s.diag, &sumber);
         return Err(1);

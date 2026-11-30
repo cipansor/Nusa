@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 fn nusa() -> &'static str {
     env!("CARGO_BIN_EXE_nusa")
@@ -1575,4 +1576,76 @@ fungsi utama() -> bil {
 "#,
     );
     assert_eq!(k, "5\n");
+}
+
+// ---- REPL -----------------------------------------------------------------
+
+fn repl(masukan: &str) -> Output {
+    let mut anak = Command::new(nusa())
+        .arg("repl")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("gagal menjalankan repl");
+    anak.stdin
+        .as_mut()
+        .unwrap()
+        .write_all(masukan.as_bytes())
+        .unwrap();
+    anak.wait_with_output().unwrap()
+}
+
+#[test]
+fn repl_mengevaluasi_ekspresi_dan_menyimpan_variabel() {
+    let o = repl(
+        "1 + 2\n\
+         ubah x = 10\n\
+         x * 3\n\
+         fungsi kuadrat(n: bil) -> bil {\n\
+             kembali n * n\n\
+         }\n\
+         kuadrat(x)\n",
+    );
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "3\n30\nok: fungsi `kuadrat`\n100\n");
+}
+
+#[test]
+fn repl_memutar_riwayat_tanpa_mengulang_keluaran() {
+    let o = repl("cetak(\"satu\")\ncetak(\"dua\")\n1 + 1\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    assert_eq!(teks_keluar(&o), "satu\ndua\n2\n");
+}
+
+#[test]
+fn repl_galat_tidak_menghentikan_sesi() {
+    let o = repl("cetak(y)\nubah z = 7\nz + 1\n");
+    assert!(o.status.success(), "{}", teks_galat(&o));
+    let galat = teks_galat(&o);
+    assert!(galat.contains("E0323"), "{}", galat);
+    assert_eq!(teks_keluar(&o), "8\n");
+}
+
+#[test]
+fn repl_menyarankan_nama_terdekat() {
+    let o = repl("ubah hitungan = 5\ncetak(hitungn)\n");
+    let galat = teks_galat(&o);
+    assert!(
+        galat.contains("mungkin maksud Anda `hitungan`"),
+        "{}",
+        galat
+    );
+}
+
+#[test]
+fn repl_galat_runtime_tidak_masuk_riwayat() {
+    let o = repl("tetap a: [bil; 2] = [1, 2]\na[9]\na[1]\n");
+    let galat = teks_galat(&o);
+    assert!(
+        galat.contains("indeks di luar batas pada baris 1"),
+        "{}",
+        galat
+    );
+    assert_eq!(teks_keluar(&o), "2\n");
 }

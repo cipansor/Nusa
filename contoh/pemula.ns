@@ -1,0 +1,33 @@
+// Program ramah pemula: variabel, keputusan, perulangan, fungsi, dan daftar.
+fungsi kuadrat(n: bil) -> bil {
+    kembali n * n
+}
+
+fungsi utama() -> bil {
+    // 1. Variabel: `ubah` boleh diganti, `tetap` tidak.
+    ubah nama: teks = "Nusantara"
+    cetak("Halo, ", nama, "!")
+
+    // 2. Keputusan.
+    ubah umur: bil = 17
+    jika umur >= 17 {
+        cetak("Sudah boleh membuat KTP.")
+    } selain {
+        cetak("Belum boleh membuat KTP.")
+    }
+
+    // 3. Perulangan dan pemanggilan fungsi.
+    cetak("Kuadrat 1 sampai 5:")
+    untuk i dalam 1..6 {
+        cetak("  ", i, " x ", i, " = ", kuadrat(i))
+    }
+
+    // 4. Daftar yang tumbuh.
+    ubah nilai: Daftar<bil> = daftar()
+    tambah(&ubah nilai, 80)
+    tambah(&ubah nilai, 95)
+    tambah(&ubah nilai, 100)
+    cetak("Banyak nilai: ", panjang(nilai))
+    cetak("Nilai pertama: ", ambil(nilai, 0))
+    kembali 0
+}

@@ -104,7 +104,49 @@ pub fn bawaan_kanonik(nama: &str) -> &str {
     }
 }
 
-pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool) -> Sema {
+/// Jarak edit Levenshtein untuk saran "mungkin maksud Anda".
+fn jarak_edit(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let biaya = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + biaya);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// Nama kandidat yang paling dekat dengan `target`, bila cukup dekat.
+fn saran_terdekat<'a>(target: &str, kandidat: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut terbaik: Option<(usize, &'a str)> = None;
+    for k in kandidat {
+        if k == target || k.is_empty() {
+            continue;
+        }
+        let d = jarak_edit(target, k);
+        if terbaik.map(|(bd, _)| d < bd).unwrap_or(true) {
+            terbaik = Some((d, k));
+        }
+    }
+    let (d, k) = terbaik?;
+    let panjang = target.chars().count().max(k.chars().count());
+    if panjang <= 2 {
+        return None;
+    }
+    let ambang = (panjang / 3).max(1);
+    if d <= ambang {
+        Some(k.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi: bool) -> Sema {
     let mut s = Sema {
         diag: Vec::new(),
         tipe: HashMap::new(),
@@ -122,7 +164,10 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool) -> Sema {
         if f.luar {
             continue;
         }
-        s.periksa_fungsi(f, berkas, boleh_takaman);
+        // Hanya `utama` buatan REPL yang boleh memuat ekspresi berdiri sendiri;
+        // fungsi yang ditulis pengguna tetap mengikuti aturan ketat.
+        let longgar = izinkan_ekspresi && f.nama == "utama";
+        s.periksa_fungsi(f, berkas, boleh_takaman, longgar);
     }
     s
 }
@@ -376,7 +421,13 @@ impl Sema {
         }
     }
 
-    fn periksa_fungsi(&mut self, f: &Fungsi, berkas: &str, boleh_takaman: bool) {
+    fn periksa_fungsi(
+        &mut self,
+        f: &Fungsi,
+        berkas: &str,
+        boleh_takaman: bool,
+        izinkan_ekspresi: bool,
+    ) {
         let mut ctx = FungsiCtx {
             hasil: f.hasil.clone(),
             lingkup: vec![HashMap::new()],
@@ -408,6 +459,7 @@ impl Sema {
             fungsi: &f.nama,
             boleh_takaman,
             takaman: 0,
+            izinkan_ekspresi,
         };
         for e in f.perlu.iter() {
             let t = cek.eks(e, None);
@@ -496,11 +548,20 @@ struct Pemeriksa<'a> {
     fungsi: &'a str,
     boleh_takaman: bool,
     takaman: u32,
+    /// REPL memperbolehkan ekspresi berdiri sendiri (nilainya dicetak).
+    izinkan_ekspresi: bool,
 }
 
 impl<'a> Pemeriksa<'a> {
     fn galat(&mut self, span: Span, pesan: String, kode: &str) {
         self.s.galat(self.berkas, span, pesan, kode);
+    }
+
+    fn galat_saran(&mut self, span: Span, pesan: String, kode: &str, saran: String) {
+        self.galat(span, pesan, kode);
+        if let Some(d) = self.s.diag.last_mut() {
+            d.saran = Some(saran);
+        }
     }
 
     fn masuk(&mut self) {
@@ -1134,16 +1195,23 @@ impl<'a> Pemeriksa<'a> {
                 }
             }
             Stmt::Ekspresi(e) => {
-                let t = self.eks(e, None);
-                if t != Ty::Kosong {
-                    self.galat(
-                        e.span,
-                        format!(
-                            "ekspresi bertipe `{}` tidak dipakai; buang atau simpan ke variabel",
-                            t.sebutan()
-                        ),
-                        "E0317",
-                    );
+                if self.izinkan_ekspresi {
+                    // REPL hanya menampilkan nilai; jangan memindahkan kepemilikan.
+                    self.ctx.jangan_pindah += 1;
+                    self.eks(e, None);
+                    self.ctx.jangan_pindah -= 1;
+                } else {
+                    let t = self.eks(e, None);
+                    if t != Ty::Kosong {
+                        self.galat(
+                            e.span,
+                            format!(
+                                "ekspresi bertipe `{}` tidak dipakai; buang atau simpan ke variabel",
+                                t.sebutan()
+                            ),
+                            "E0317",
+                        );
+                    }
                 }
             }
             Stmt::Henti(span) | Stmt::Lanjut(span) => {
@@ -1356,11 +1424,25 @@ impl<'a> Pemeriksa<'a> {
                                 "E0322",
                             );
                         } else {
-                            self.galat(
-                                e.span,
-                                format!("nama `{}` belum dideklarasikan", n),
-                                "E0323",
-                            );
+                            let kandidat: Vec<String> = self
+                                .ctx
+                                .lingkup
+                                .iter()
+                                .flat_map(|l| l.keys().cloned())
+                                .collect();
+                            match saran_terdekat(n, kandidat.iter().map(|s| s.as_str())) {
+                                Some(s) => self.galat_saran(
+                                    e.span,
+                                    format!("nama `{}` belum dideklarasikan", n),
+                                    "E0323",
+                                    format!("mungkin maksud Anda `{}`?", s),
+                                ),
+                                None => self.galat(
+                                    e.span,
+                                    format!("nama `{}` belum dideklarasikan", n),
+                                    "E0323",
+                                ),
+                            }
                         }
                         Ty::Bil
                     }
@@ -1998,11 +2080,26 @@ impl<'a> Pemeriksa<'a> {
             let sig = match self.s.sig.get(&nama).cloned() {
                 Some(s) => s,
                 None => {
-                    self.galat(
-                        e.span,
-                        format!("fungsi `{}` belum dideklarasikan", nama),
-                        "E0353",
-                    );
+                    let kandidat: Vec<String> = self
+                        .s
+                        .sig
+                        .keys()
+                        .cloned()
+                        .chain(self.s.baatan.iter().cloned())
+                        .collect();
+                    match saran_terdekat(&nama, kandidat.iter().map(|s| s.as_str())) {
+                        Some(s) => self.galat_saran(
+                            e.span,
+                            format!("fungsi `{}` belum dideklarasikan", nama),
+                            "E0353",
+                            format!("mungkin maksud Anda `{}`?", s),
+                        ),
+                        None => self.galat(
+                            e.span,
+                            format!("fungsi `{}` belum dideklarasikan", nama),
+                            "E0353",
+                        ),
+                    }
                     for a in args {
                         self.eks(a, None);
                     }

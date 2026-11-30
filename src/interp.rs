@@ -61,6 +61,11 @@ pub struct Interp<'a> {
     takaman: usize,
     lingkup: Vec<HashMap<String, Sel>>,
     kedalaman: usize,
+    /// Bila benar, `cetak`/`tulis` tidak menulis apa pun. Dipakai REPL untuk
+    /// memutar ulang riwayat sesi tanpa mengulang keluarannya.
+    senyap: bool,
+    /// Selisih nomor baris agar pesan runtime REPL menunjuk masukan pengguna.
+    baris_offset: u32,
 }
 
 pub fn jalan(prog: &Prog, sema: &Sema, jaga: bool) -> i32 {
@@ -71,6 +76,8 @@ pub fn jalan(prog: &Prog, sema: &Sema, jaga: bool) -> i32 {
         takaman: 0,
         lingkup: vec![HashMap::new()],
         kedalaman: 0,
+        senyap: false,
+        baris_offset: 0,
     };
     let hasil = it.mulai();
     let _ = std::io::stdout().flush();
@@ -83,7 +90,90 @@ pub fn jalan(prog: &Prog, sema: &Sema, jaga: bool) -> i32 {
     }
 }
 
+/// Menjalankan satu sesi REPL. `jumlah_riwayat` pernyataan pertama adalah
+/// riwayat sesi (diputar ulang tanpa mengulang keluarannya), sedangkan
+/// pernyataan sesudahnya adalah masukan baru. Bila pernyataan terakhir
+/// berupa ekspresi dan `cetak_terakhir` benar, nilainya dicetak.
+pub fn jalan_sesi(
+    prog: &Prog,
+    sema: &Sema,
+    jumlah_riwayat: usize,
+    cetak_terakhir: bool,
+    baris_offset: u32,
+) -> i32 {
+    let mut it = Interp {
+        prog,
+        sema,
+        jaga: true,
+        takaman: 0,
+        lingkup: vec![HashMap::new()],
+        kedalaman: 0,
+        senyap: false,
+        baris_offset,
+    };
+    let hasil = it.mulai_sesi(jumlah_riwayat, cetak_terakhir);
+    let _ = std::io::stdout().flush();
+    match hasil {
+        Ok(()) => 0,
+        Err(m) => {
+            let _ = writeln!(std::io::stderr(), "Nusa: {}", m.pesan);
+            1
+        }
+    }
+}
+
 impl<'a> Interp<'a> {
+    fn mulai_sesi(&mut self, jumlah_riwayat: usize, cetak_terakhir: bool) -> Hasil<()> {
+        let utama = match self
+            .prog
+            .fungsi
+            .iter()
+            .find(|f| f.nama == "utama" && !f.luar)
+        {
+            Some(f) => f,
+            None => {
+                return Err(Mati {
+                    pesan: "tidak ada fungsi `utama()` untuk dijalankan".into(),
+                });
+            }
+        };
+        let stmts = &utama.badan.stmts;
+        let n = stmts.len();
+        self.lingkup.push(HashMap::new());
+        let mut hasil = Ok(());
+        for (i, st) in stmts.iter().enumerate() {
+            self.senyap = i < jumlah_riwayat;
+            let tampil = !self.senyap && cetak_terakhir && i + 1 == n;
+            if tampil {
+                if let Stmt::Ekspresi(e) = st {
+                    match self.eks(e) {
+                        Ok(v) => {
+                            let t = self.tipe(e);
+                            if t != Ty::Kosong {
+                                println!("{}", self.render_repl(&v, &t));
+                            }
+                        }
+                        Err(m) => {
+                            hasil = Err(m);
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
+            match self.stmt(st) {
+                Ok(Aliran::Normal) => {}
+                Ok(_) => break,
+                Err(m) => {
+                    hasil = Err(m);
+                    break;
+                }
+            }
+        }
+        self.lingkup.pop();
+        hasil
+    }
+
     fn mulai(&mut self) -> Hasil<i32> {
         let utama = match self
             .prog
@@ -123,7 +213,11 @@ impl<'a> Interp<'a> {
             _ => "pelanggaran runtime",
         };
         Mati {
-            pesan: format!("{} pada baris {}", pesan, baris),
+            pesan: format!(
+                "{} pada baris {}",
+                pesan,
+                baris.saturating_sub(self.baris_offset)
+            ),
         }
     }
 
@@ -441,7 +535,8 @@ impl<'a> Interp<'a> {
                     };
                     return Err(self.mati(format!(
                         "`tegas` gagal pada baris {}{}",
-                        span.baris, tambahan
+                        span.baris.saturating_sub(self.baris_offset),
+                        tambahan
                     )));
                 }
                 Ok(Aliran::Normal)
@@ -1086,7 +1181,9 @@ impl<'a> Interp<'a> {
                 if nama == "cetak" {
                     teks.push('\n');
                 }
-                print!("{}", teks);
+                if !self.senyap {
+                    print!("{}", teks);
+                }
                 Ok(Nilai::Kosong)
             }
             "panjang" => {
@@ -1161,6 +1258,70 @@ impl<'a> Interp<'a> {
             (Nilai::Bulat(n), _) => format!("{}", n),
             (Nilai::Kosong, _) => String::new(),
             _ => String::new(),
+        }
+    }
+
+    /// Penyajian REPL: seperti `render`, tetapi juga menampilkan larik,
+    /// irisan, `Daftar<T>`, dan struk agar pemula dapat melihat isi nilai.
+    fn render_repl(&self, v: &Nilai, ty: &Ty) -> String {
+        let v = self.baca(v);
+        match (&v, ty) {
+            // REPL menampilkan teks dan huruf dengan tanda kutip agar jelas
+            // bedanya dari pengenal atau bilangan.
+            (Nilai::Teks(s), _) => format!("{:?}", &**s),
+            (Nilai::Bulat(n), Ty::Huruf) => format!("{:?}", (*n as u64 as u8) as char),
+            (Nilai::Pecah(f), _) => {
+                let s = fmt_pecah(*f);
+                if s.contains(['.', 'e']) || matches!(s.as_str(), "nan" | "inf" | "-inf") {
+                    s
+                } else {
+                    format!("{}.0", s)
+                }
+            }
+            (Nilai::Daftar(d), Ty::Daftar(elem)) => {
+                let isi = d.borrow();
+                let bagian: Vec<String> = isi.iter().map(|x| self.render_repl(x, elem)).collect();
+                format!("[{}]", bagian.join(", "))
+            }
+            (Nilai::Larik(d), Ty::Array(elem, _)) => {
+                let isi = d.borrow();
+                let bagian: Vec<String> = isi.iter().map(|x| self.render_repl(x, elem)).collect();
+                format!("[{}]", bagian.join(", "))
+            }
+            (
+                Nilai::Irisan {
+                    data,
+                    mulai,
+                    panjang,
+                },
+                Ty::Irisan(elem),
+            ) => {
+                let isi = data.borrow();
+                let bagian: Vec<String> = (0..*panjang)
+                    .map(|i| {
+                        isi.get(mulai + i)
+                            .map(|x| self.render_repl(x, elem))
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                format!("[{}]", bagian.join(", "))
+            }
+            (Nilai::Struk { nama, medan }, _) => match self.sema.struk.get(nama) {
+                Some(info) => {
+                    let bagian: Vec<String> = info
+                        .medan
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (n, t))| {
+                            let x = medan.get(i).cloned().unwrap_or(Nilai::Kosong);
+                            format!("{}: {}", n, self.render_repl(&x, t))
+                        })
+                        .collect();
+                    format!("{} {{ {} }}", nama, bagian.join(", "))
+                }
+                None => format!("{} {{ ... }}", nama),
+            },
+            _ => self.render(&v, ty),
         }
     }
 }
