@@ -281,6 +281,7 @@ impl<'a> Interp<'a> {
     }
 
     fn ikat(&mut self, nama: &str, v: Nilai) {
+        let v = self.salin_nilai(&v);
         if let Some(s) = self.lingkup.last_mut() {
             s.insert(nama.to_string(), Rc::new(RefCell::new(v)));
         }
@@ -305,6 +306,30 @@ impl<'a> Interp<'a> {
 
     fn baca(&self, v: &Nilai) -> Nilai {
         self.ikut_satu(v.clone())
+    }
+
+    /// Larik tetap menyalin penyimpanan saat menjadi nilai. Rujukan, irisan,
+    /// dan daftar tetap berbagi karena bukan salinan larik tetap.
+    fn salin_nilai(&self, v: &Nilai) -> Nilai {
+        match v {
+            Nilai::Larik(d) => Nilai::Larik(Rc::new(RefCell::new(
+                d.borrow().iter().map(|x| self.salin_nilai(x)).collect(),
+            ))),
+            Nilai::Struk { nama, medan } => Nilai::Struk {
+                nama: nama.clone(),
+                medan: medan.iter().map(|x| self.salin_nilai(x)).collect(),
+            },
+            Nilai::Varian {
+                nama,
+                indeks,
+                muatan,
+            } => Nilai::Varian {
+                nama: nama.clone(),
+                indeks: *indeks,
+                muatan: muatan.as_ref().map(|m| Box::new(self.salin_nilai(m))),
+            },
+            lain => lain.clone(),
+        }
     }
 
     // ---- bilangan --------------------------------------------------------
@@ -436,7 +461,8 @@ impl<'a> Interp<'a> {
                 nilai,
                 span,
             } => {
-                let v = self.eks(nilai)?;
+                let nilai = self.eks(nilai)?;
+                let v = self.salin_nilai(&nilai);
                 match &target.kind {
                     ExprKind::Var(nama) => {
                         let s = self.sel(nama)?;
@@ -959,6 +985,9 @@ impl<'a> Interp<'a> {
                     return Ok(None);
                 };
                 let i = self.eks_bulat(indeks)?;
+                let wadah = self.baca_tempat_terurai(&t, indeks.span.baris)?;
+                let n = self.panjang(&wadah).max(0) as usize;
+                self.batas(i, n, indeks.span.baris)?;
                 t.proyeksi.push(Proyeksi::Indeks(i));
                 Ok(Some(t))
             }
@@ -1096,7 +1125,8 @@ impl<'a> Interp<'a> {
                     let mut nilai = Nilai::Kosong;
                     for (nm, me) in medan {
                         if nm == mn {
-                            nilai = self.eks(me)?;
+                            let nilai_medan = self.eks(me)?;
+                            nilai = self.salin_nilai(&nilai_medan);
                             break;
                         }
                     }
@@ -1131,7 +1161,8 @@ impl<'a> Interp<'a> {
             ExprKind::ArrayLit(isi) => {
                 let mut v = Vec::with_capacity(isi.len());
                 for x in isi {
-                    v.push(self.eks(x)?);
+                    let nilai = self.eks(x)?;
+                    v.push(self.salin_nilai(&nilai));
                 }
                 Ok(Nilai::Larik(Rc::new(RefCell::new(v))))
             }
@@ -1426,6 +1457,11 @@ impl<'a> Interp<'a> {
                 self.sel_argumen(arg)?
             } else {
                 let v = self.eks(arg)?;
+                let v = if matches!(p.ty, Ty::Irisan(_)) {
+                    v
+                } else {
+                    self.salin_nilai(&v)
+                };
                 Rc::new(RefCell::new(self.sesuaikan(v, &p.ty)))
             };
             lingkup.insert(p.nama.clone(), sel);
@@ -1459,7 +1495,20 @@ impl<'a> Interp<'a> {
     /// variabel aslinya sehingga penulisan di dalam fungsi terlihat pemanggil.
     fn sel_argumen(&mut self, e: &Expr) -> Hasil<Sel> {
         match &e.kind {
-            ExprKind::Alamat { dasar, .. } => self.sel_ekspresi(dasar),
+            ExprKind::Alamat { dasar, .. } => {
+                if self.tempat_stabil(dasar) {
+                    if let Some(t) = self.urai_tempat(dasar)? {
+                        if !t.proyeksi.is_empty() {
+                            return Ok(Rc::new(RefCell::new(Nilai::RefTempat(TempatRef {
+                                akar: t.akar,
+                                proyeksi: t.proyeksi,
+                            }))));
+                        }
+                        return Ok(t.akar);
+                    }
+                }
+                self.sel_ekspresi(dasar)
+            }
             ExprKind::Var(n) => {
                 let s = self.sel(n)?;
                 let v = s.borrow().clone();
@@ -1535,7 +1584,8 @@ impl<'a> Interp<'a> {
             "daftar" => Ok(Nilai::Daftar(Rc::new(RefCell::new(Vec::new())))),
             "tambah" => {
                 let sel = self.sel_argumen(&args[0])?;
-                let v = self.eks(&args[1])?;
+                let nilai = self.eks(&args[1])?;
+                let v = self.salin_nilai(&nilai);
                 let d = match self.baca_sel(&sel) {
                     Nilai::Daftar(d) => d.clone(),
                     _ => return Err(self.mati("`tambah` memerlukan `Daftar<T>`".into())),
@@ -1546,7 +1596,8 @@ impl<'a> Interp<'a> {
             "sisip" => {
                 let sel = self.sel_argumen(&args[0])?;
                 let i = self.eks_bulat(&args[1])? as usize;
-                let v = self.eks(&args[2])?;
+                let nilai = self.eks(&args[2])?;
+                let v = self.salin_nilai(&nilai);
                 let d = match self.baca_sel(&sel) {
                     Nilai::Daftar(d) => d.clone(),
                     _ => return Err(self.mati("`sisip` memerlukan `Daftar<T>`".into())),

@@ -3418,6 +3418,95 @@ fungsi utama() -> bil {{
 }
 
 #[test]
+fn salinan_larik_tetap_tidak_mengubah_baris_asli() {
+    let k = sama_di_dua_mesin(
+        "salin-larik-tetap",
+        r#"
+fungsi rusak(a: [[bil; 1]; 1]) -> bil {
+    ubah b = a;
+    b[0] = [77];
+    kembali b[0][0]
+}
+fungsi utama() -> bil {
+    tetap a = [[10]];
+    ubah b = a;
+    tetap p = &a[0];
+    b[0] = [99];
+    cetak(p[0]);
+    cetak(a[0][0]);
+    cetak(b[0][0]);
+    cetak(rusak(a));
+    cetak(a[0][0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n10\n99\n77\n10\n");
+}
+
+#[test]
+fn pinjam_larik_luar_batas_diperiksa_kedua_mesin() {
+    let d = dir("pinjam-larik-oob");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    tetap a = [10];
+    tetap p = &a[1];
+    cetak("done");
+    kembali 0
+}
+"#,
+    );
+    let i = jalankan(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(i.status.code(), Some(1));
+    assert!(teks_galat(&i).contains("indeks di luar batas"));
+    if ada_llc() {
+        let b = d.join("program");
+        assert!(
+            jalankan(&["bangun", f.to_str().unwrap(), "-o", b.to_str().unwrap()])
+                .status
+                .success()
+        );
+        let r = Command::new(&b).output().unwrap();
+        assert_eq!(r.status.code(), Some(1));
+        assert!(teks_galat(&r).contains("indeks di luar batas"));
+    }
+}
+
+#[test]
+fn pinjam_medan_langsung_menunjuk_bidang_asli() {
+    let k = sama_di_dua_mesin(
+        "pinjam-medan-langsung",
+        r#"
+struk Kotak {
+    isi: Daftar<bil>,
+}
+fungsi isi_baru(s: &ubah Kotak) -> bil {
+    ubah baru: Daftar<bil> = daftar();
+    tambah(&ubah baru, 42);
+    s.isi = baru;
+    kembali 0
+}
+fungsi uji(r: &ubah Kotak, d: &Daftar<bil>) {
+    cetak(isi_baru(r));
+    cetak(d[0]);
+}
+fungsi utama() -> bil {
+    ubah awal: Daftar<bil> = daftar();
+    tambah(&ubah awal, 1);
+    ubah s = Kotak { isi: awal };
+    tetap r = &ubah s;
+    uji(r, &r.isi);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "0\n42\n");
+}
+
+#[test]
 fn ambil_larik_di_dalam_daftar_memakai_salinan_awal() {
     let k = sama_di_dua_mesin(
         "ambil-larik-dalam-daftar",
