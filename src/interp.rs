@@ -452,7 +452,7 @@ impl<'a> Interp<'a> {
     fn stmt(&mut self, st: &Stmt) -> Hasil<Aliran> {
         match st {
             Stmt::Ikat { nama, nilai, .. } => {
-                let v = self.eks(nilai)?;
+                let v = self.eks_simpan(nilai)?;
                 self.ikat(nama, v);
                 Ok(Aliran::Normal)
             }
@@ -461,7 +461,7 @@ impl<'a> Interp<'a> {
                 nilai,
                 span,
             } => {
-                let nilai = self.eks(nilai)?;
+                let nilai = self.eks_simpan(nilai)?;
                 let v = self.salin_nilai(&nilai);
                 match &target.kind {
                     ExprKind::Var(nama) => {
@@ -589,7 +589,7 @@ impl<'a> Interp<'a> {
             }
             Stmt::Kembali(nilai, _) => {
                 let v = match nilai {
-                    Some(e) => self.eks(e)?,
+                    Some(e) => self.eks_simpan(e)?,
                     None => Nilai::Kosong,
                 };
                 Ok(Aliran::Kembali(v))
@@ -829,7 +829,16 @@ impl<'a> Interp<'a> {
         v
     }
 
-    fn baca_proyeksi(&self, mut v: Nilai, proyeksi: &[Proyeksi], baris: u32) -> Hasil<Nilai> {
+    fn baca_proyeksi(&self, v: Nilai, proyeksi: &[Proyeksi], baris: u32) -> Hasil<Nilai> {
+        let v = self.baca_proyeksi_dalam(v, proyeksi, baris)?;
+        Ok(self.ikut_ref(v))
+    }
+
+    fn baca_proyeksi_mentah(&self, v: Nilai, proyeksi: &[Proyeksi], baris: u32) -> Hasil<Nilai> {
+        self.baca_proyeksi_dalam(v, proyeksi, baris)
+    }
+
+    fn baca_proyeksi_dalam(&self, mut v: Nilai, proyeksi: &[Proyeksi], baris: u32) -> Hasil<Nilai> {
         for p in proyeksi {
             v = match p {
                 Proyeksi::Medan(i) => match self.ikut_ref(v) {
@@ -839,7 +848,7 @@ impl<'a> Interp<'a> {
                 Proyeksi::Indeks(i) => self.unsur(&v, *i, baris)?,
             };
         }
-        Ok(self.ikut_ref(v))
+        Ok(v)
     }
 
     fn baca_ref(&self, t: &TempatRef, baris: u32) -> Hasil<Nilai> {
@@ -1029,6 +1038,37 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// Nilai untuk disimpan, bukan untuk dibaca. Rujukan tetap rujukan agar
+    /// salinan nama lain menunjuk target yang sama.
+    fn eks_simpan(&mut self, e: &Expr) -> Hasil<Nilai> {
+        if matches!(self.tipe(e), Ty::Ref { .. }) {
+            if let ExprKind::Var(n) = &e.kind {
+                let s = self.sel(n)?;
+                let v = s.borrow().clone();
+                return Ok(match v {
+                    Nilai::Ref(_) | Nilai::RefTempat(_) => v,
+                    // Parameter rujukan diikat langsung ke sel target.
+                    _ => Nilai::Ref(s),
+                });
+            }
+            if matches!(e.kind, ExprKind::Medan { .. } | ExprKind::Indeks { .. })
+                && self.tempat_stabil(e)
+            {
+                if let Some(t) = self.urai_tempat(e)? {
+                    let v = self.baca_proyeksi_mentah(self.baca_sel(&t.akar), &t.proyeksi, 0)?;
+                    return Ok(match v {
+                        Nilai::Ref(_) | Nilai::RefTempat(_) => v,
+                        _ => Nilai::RefTempat(TempatRef {
+                            akar: t.akar,
+                            proyeksi: t.proyeksi,
+                        }),
+                    });
+                }
+            }
+        }
+        self.eks(e)
+    }
+
     fn eks(&mut self, e: &Expr) -> Hasil<Nilai> {
         let ty = self.tipe(e);
         match &e.kind {
@@ -1125,7 +1165,7 @@ impl<'a> Interp<'a> {
                     let mut nilai = Nilai::Kosong;
                     for (nm, me) in medan {
                         if nm == mn {
-                            let nilai_medan = self.eks(me)?;
+                            let nilai_medan = self.eks_simpan(me)?;
                             nilai = self.salin_nilai(&nilai_medan);
                             break;
                         }
@@ -1161,7 +1201,7 @@ impl<'a> Interp<'a> {
             ExprKind::ArrayLit(isi) => {
                 let mut v = Vec::with_capacity(isi.len());
                 for x in isi {
-                    let nilai = self.eks(x)?;
+                    let nilai = self.eks_simpan(x)?;
                     v.push(self.salin_nilai(&nilai));
                 }
                 Ok(Nilai::Larik(Rc::new(RefCell::new(v))))
@@ -1584,7 +1624,7 @@ impl<'a> Interp<'a> {
             "daftar" => Ok(Nilai::Daftar(Rc::new(RefCell::new(Vec::new())))),
             "tambah" => {
                 let sel = self.sel_argumen(&args[0])?;
-                let nilai = self.eks(&args[1])?;
+                let nilai = self.eks_simpan(&args[1])?;
                 let v = self.salin_nilai(&nilai);
                 let d = match self.baca_sel(&sel) {
                     Nilai::Daftar(d) => d.clone(),
@@ -1596,7 +1636,7 @@ impl<'a> Interp<'a> {
             "sisip" => {
                 let sel = self.sel_argumen(&args[0])?;
                 let i = self.eks_bulat(&args[1])? as usize;
-                let nilai = self.eks(&args[2])?;
+                let nilai = self.eks_simpan(&args[2])?;
                 let v = self.salin_nilai(&nilai);
                 let d = match self.baca_sel(&sel) {
                     Nilai::Daftar(d) => d.clone(),

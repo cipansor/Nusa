@@ -3445,6 +3445,56 @@ fungsi utama() -> bil {
 }
 
 #[test]
+fn menyalin_rujukan_menunjuk_target_yang_sama() {
+    let k = sama_di_dua_mesin(
+        "salin-rujukan",
+        r#"
+struk Kotak {
+    isi: [bil; 1],
+}
+fungsi uji(p: &ubah Kotak) {
+    tetap q = p;
+    p.isi[0] = 42;
+    cetak(q.isi[0]);
+}
+fungsi utama() -> bil {
+    ubah s = Kotak { isi: [10] };
+    uji(&ubah s);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "42\n");
+}
+
+#[test]
+fn argumen_larik_dinilai_sebelum_argumen_berikut_mengubah_sumber() {
+    let k = sama_di_dua_mesin(
+        "argumen-larik-salinan",
+        r#"
+struk Kotak {
+    isi: [[bil; 1]; 1],
+}
+fungsi ganti(k: &ubah Kotak) -> bil {
+    k.isi[0][0] = 99;
+    kembali 0
+}
+fungsi uji(x: [[bil; 1]; 1], y: bil) -> bil {
+    cetak(x[0][0]);
+    cetak(y);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah k = Kotak { isi: [[10]] };
+    cetak(uji(k.isi, ganti(&ubah k)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n0\n0\n");
+}
+
+#[test]
 fn pinjam_larik_luar_batas_diperiksa_kedua_mesin() {
     let d = dir("pinjam-larik-oob");
     let f = tulis(
