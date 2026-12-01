@@ -3468,6 +3468,31 @@ fungsi utama() -> bil {
 }
 
 #[test]
+fn medan_langsung_pada_rujukan_hasil_salinan() {
+    let k = sama_di_dua_mesin(
+        "medan-rujukan-salinan",
+        r#"
+struk Kotak {
+    angka: bil,
+}
+fungsi uji(p: &Kotak) {
+    tetap refs = [p];
+    cetak(refs[0].angka);
+    ubah d: Daftar<&Kotak> = daftar();
+    tambah(&ubah d, p);
+    cetak(d[0].angka);
+}
+fungsi utama() -> bil {
+    ubah s = Kotak { angka: 10 };
+    uji(&s);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n10\n");
+}
+
+#[test]
 fn argumen_larik_dinilai_sebelum_argumen_berikut_mengubah_sumber() {
     let k = sama_di_dua_mesin(
         "argumen-larik-salinan",

@@ -1120,6 +1120,7 @@ impl<'a> Interp<'a> {
             }
             ExprKind::Medan { dasar, nama } => {
                 let w = self.eks(dasar)?;
+                let w = self.ikut_ref(w);
                 match &w {
                     Nilai::Struk { nama: sn, medan } => match self
                         .sema
