@@ -59,6 +59,14 @@ void nusa_daftar_sisip(void **data, int64_t *len, int64_t *cap, int64_t idx, voi
     (*len)++;
 }
 
+void nusa_daftar_hapus(void **data, int64_t *len, int64_t idx, int64_t ukuran) {
+    if (idx < 0 || idx >= *len) nusa_gagal(2, 0);
+    memmove((char *)(*data) + idx * ukuran,
+            (char *)(*data) + (idx + 1) * ukuran,
+            (size_t)((*len - idx - 1) * ukuran));
+    (*len)--;
+}
+
 void nusa_daftar_bebas(void *p) { free(p); }
 
 int32_t nusa_banding_memori(const void *a, const void *b, int64_t n) {

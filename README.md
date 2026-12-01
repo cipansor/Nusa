@@ -378,6 +378,7 @@ ubah d: Daftar<bil> = daftar();
 tambah(&ubah d, 42);            // meminjam secara eksklusif
 ubah e: Daftar<bil> = daftar();
 e.tambah(7); e.tambah(8);       // bentuk metode (penerima harus `ubah`)
+e.hapus(0);                     // menghapus elemen; setara hapus(&ubah e, 0)
 cetak(ambil(d, 0), panjang(d), e.panjang())
 ```
 
@@ -397,8 +398,9 @@ diubah, tidak dialokasikan, tidak perlu dibebaskan.
 ### 3.10 Metode, alias, dan modul
 
 Bentuk metode hanya mengubah gula sintaks: `d.tambah(x)` setara
-`tambah(&ubah d, x)`, dan `d.panjang()` setara `panjang(d)`. Penerima yang
-tidak dideklarasikan `ubah` ditolak dengan `E0383`.
+`tambah(&ubah d, x)`, `d.hapus(i)` setara `hapus(&ubah d, i)`, dan
+`d.panjang()` setara `panjang(d)`. Penerima yang tidak dideklarasikan `ubah`
+ditolak dengan `E0383`.
 
 Alias tipe dideklarasikan dengan `jenis Nama = Tipe;`; alias hanya nama lain
 untuk tipe yang sudah dikenal dan tidak membuat tipe nominal baru. Modul lain
@@ -652,7 +654,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # 87 uji (83 regresi + 4 unit; penafsir + biner bila LLVM ada)
+cargo test                 # 160 uji (156 regresi + 4 unit; penafsir + biner bila LLVM ada)
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -661,8 +663,11 @@ macOS, verifikasi Z3, cakupan, audit dependensi, ShellCheck, dokumentasi, dan
 artifact release.
 
 ```
-test result: ok. 87 passed; 0 failed
-ringkasan uji: 56 lulus, 0 gagal
+running 4 tests
+test result: ok. 4 passed; 0 failed
+running 156 tests
+test result: ok. 156 passed; 0 failed
+ringkasan uji: 60 lulus, 0 gagal
 ```
 
 Cakupan: 10 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir

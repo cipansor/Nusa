@@ -3128,3 +3128,838 @@ fungsi utama() -> bil { kembali uji(0) }
     let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
     assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
 }
+
+#[test]
+fn hapus_daftar_setara_di_dua_mesin() {
+    let k = sama_di_dua_mesin(
+        "daftar-hapus",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(1);
+    d.tambah(2);
+    d.tambah(3);
+    d.hapus(1);
+    cetak(d.panjang(), ":", d[0], ",", d[1]);
+    hapus(&ubah d, 0);
+    cetak(d[0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "2:1,3\n3\n");
+}
+
+#[test]
+fn hapus_daftar_di_luar_batas_ditangkap_kedua_mesin() {
+    let d = dir("daftar-hapus-oob");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(1);
+    d.hapus(1);
+    kembali 0
+}
+"#,
+    );
+    let i = jalankan(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(i.status.code(), Some(1));
+    assert!(teks_galat(&i).contains("indeks di luar batas"));
+    if ada_llc() {
+        let b = d.join("program");
+        assert!(
+            jalankan(&["bangun", f.to_str().unwrap(), "-o", b.to_str().unwrap()])
+                .status
+                .success()
+        );
+        let r = Command::new(&b).output().unwrap();
+        assert_eq!(r.status.code(), Some(1));
+        assert!(teks_galat(&r).contains("indeks di luar batas"));
+    }
+}
+
+#[test]
+fn hapus_lewat_parameter_rujukan_setara() {
+    let k = sama_di_dua_mesin(
+        "hapus-param-rujukan",
+        r#"
+fungsi buang(d: &ubah Daftar<bil>) {
+    d.hapus(0)
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    buang(&ubah d);
+    cetak(d.panjang());
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "0\n");
+}
+
+#[test]
+fn hapus_lewat_pinjaman_tersimpan_setara() {
+    let k = sama_di_dua_mesin(
+        "hapus-pinjaman-tersimpan",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    tetap p = &ubah d;
+    hapus(p, 0);
+    cetak(p.panjang());
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "0\n");
+}
+
+#[test]
+fn hapus_lewat_pemilik_lama_ditolak() {
+    periksa(
+        "hapus-pemilik-lama",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    tetap e = d;
+    d.hapus(0);
+    cetak(e.panjang());
+    kembali 0
+}
+"#,
+        "E0320",
+    );
+}
+
+#[test]
+fn hapus_pada_pinjaman_bil_ditolak() {
+    periksa(
+        "hapus-pinjaman-bil",
+        r#"
+fungsi rusak(n: &ubah bil) {
+    n.hapus(0)
+}
+fungsi utama() -> bil {
+    ubah x: bil = 1;
+    rusak(&ubah x);
+    kembali 0
+}
+"#,
+        "E0384",
+    );
+}
+
+#[test]
+fn ambil_tidak_boleh_memutasi_wadah_di_indeks() {
+    periksa(
+        "ambil-mutasi-indeks",
+        r#"
+fungsi buang(d: &ubah Daftar<bil>) -> bil {
+    hapus(d, 0);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    cetak(ambil(d, buang(&ubah d)));
+    kembali 0
+}
+"#,
+        "E0333",
+    );
+}
+
+#[test]
+fn ambil_memuat_ulang_panjang_setelah_indeks_memutasi_alias() {
+    let d = dir("ambil-alias-mutasi");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi buang(d: &ubah Daftar<bil>) -> bil {
+    hapus(d, 0);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(42);
+    tetap p = &ubah d;
+    cetak(ambil(p, buang(p)));
+    kembali 0
+}
+"#,
+    );
+    let i = jalankan(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(i.status.code(), Some(1));
+    assert!(teks_galat(&i).contains("indeks di luar batas"));
+    if ada_llc() {
+        let b = d.join("program");
+        assert!(
+            jalankan(&["bangun", f.to_str().unwrap(), "-o", b.to_str().unwrap()])
+                .status
+                .success()
+        );
+        let r = Command::new(&b).output().unwrap();
+        assert_eq!(r.status.code(), Some(1));
+        assert!(teks_galat(&r).contains("indeks di luar batas"));
+    }
+}
+
+#[test]
+fn pinjaman_tersimpan_bisa_tambah_sisip_hapus() {
+    let k = sama_di_dua_mesin(
+        "pinjaman-tersimpan-mutasi",
+        r#"
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tetap p = &ubah d;
+    tambah(p, 7);
+    sisip(p, 0, 3);
+    hapus(p, 0);
+    cetak(p.panjang(), ":", p[0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "1:7\n");
+}
+
+#[test]
+fn ambil_memuat_ulang_bidang_daftar_yang_diganti() {
+    let k = sama_di_dua_mesin(
+        "ambil-ganti-bidang",
+        r#"
+struk Kotak {
+    isi: Daftar<bil>,
+}
+fungsi isi_baru(s: &ubah Kotak) -> bil {
+    ubah baru: Daftar<bil> = daftar();
+    tambah(&ubah baru, 42);
+    s.isi = baru;
+    kembali 0
+}
+fungsi uji(s: &ubah Kotak) {
+    cetak(ambil(s.isi, isi_baru(s)));
+}
+fungsi utama() -> bil {
+    ubah s = Kotak { isi: daftar() };
+    uji(&ubah s);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "42\n");
+
+    let k = sama_di_dua_mesin(
+        "ambil-ganti-bidang-tersimpan",
+        r#"
+struk Kotak {
+    isi: Daftar<bil>,
+}
+fungsi isi_baru(s: &ubah Kotak) -> bil {
+    ubah baru: Daftar<bil> = daftar();
+    tambah(&ubah baru, 42);
+    s.isi = baru;
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah s = Kotak { isi: daftar() };
+    tetap r = &ubah s;
+    cetak(ambil(r.isi, isi_baru(r)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "42\n");
+}
+
+#[test]
+fn ambil_dan_kurung_bersarang_memuat_ulang_bidang() {
+    let program = |panggil: &str| {
+        format!(
+            r#"
+struk Kotak {{
+    isi: Daftar<bil>,
+}}
+fungsi isi_baru(s: &ubah Kotak) -> bil {{
+    ubah baru: Daftar<bil> = daftar();
+    tambah(&ubah baru, 42);
+    s.isi = baru;
+    kembali 0
+}}
+fungsi utama() -> bil {{
+    ubah s = Kotak {{ isi: daftar() }};
+    tetap r = &ubah s;
+    tetap refs = [&r.isi];
+    cetak({panggil});
+    cetak(r.isi[0]);
+    kembali 0
+}}
+"#
+        )
+    };
+    let k = sama_di_dua_mesin(
+        "ambil-bersarang-ganti-bidang",
+        &program("ambil(ambil(refs, 0), isi_baru(r))"),
+    );
+    assert_eq!(k, "42\n42\n");
+
+    let k = sama_di_dua_mesin(
+        "kurung-bersarang-ganti-bidang",
+        &program("ambil(refs, 0)[isi_baru(r)]"),
+    );
+    assert_eq!(k, "42\n42\n");
+}
+
+#[test]
+fn salinan_larik_tetap_tidak_mengubah_baris_asli() {
+    let k = sama_di_dua_mesin(
+        "salin-larik-tetap",
+        r#"
+fungsi rusak(a: [[bil; 1]; 1]) -> bil {
+    ubah b = a;
+    b[0] = [77];
+    kembali b[0][0]
+}
+fungsi utama() -> bil {
+    tetap a = [[10]];
+    ubah b = a;
+    tetap p = &a[0];
+    b[0] = [99];
+    cetak(p[0]);
+    cetak(a[0][0]);
+    cetak(b[0][0]);
+    cetak(rusak(a));
+    cetak(a[0][0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n10\n99\n77\n10\n");
+}
+
+#[test]
+fn menyalin_rujukan_menunjuk_target_yang_sama() {
+    let k = sama_di_dua_mesin(
+        "salin-rujukan",
+        r#"
+struk Kotak {
+    isi: [bil; 1],
+}
+fungsi uji(p: &ubah Kotak) {
+    tetap q = p;
+    p.isi[0] = 42;
+    cetak(q.isi[0]);
+}
+fungsi utama() -> bil {
+    ubah s = Kotak { isi: [10] };
+    uji(&ubah s);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "42\n");
+}
+
+#[test]
+fn medan_langsung_pada_rujukan_hasil_salinan() {
+    let k = sama_di_dua_mesin(
+        "medan-rujukan-salinan",
+        r#"
+struk Kotak {
+    angka: bil,
+}
+fungsi uji(p: &Kotak) {
+    tetap refs = [p];
+    cetak(refs[0].angka);
+    ubah d: Daftar<&Kotak> = daftar();
+    tambah(&ubah d, p);
+    cetak(d[0].angka);
+}
+fungsi utama() -> bil {
+    ubah s = Kotak { angka: 10 };
+    uji(&s);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n10\n");
+}
+
+#[test]
+fn medan_langsung_pada_rujukan_tempat_terproyeksi() {
+    let k = sama_di_dua_mesin(
+        "medan-rujukan-tempat",
+        r#"
+struk Kotak {
+    angka: bil,
+}
+struk Luar {
+    kotak: Kotak,
+}
+fungsi uji(p: &Kotak) {
+    tetap refs = [p];
+    cetak(refs[0].angka);
+    ubah d: Daftar<&Kotak> = daftar();
+    tambah(&ubah d, p);
+    cetak(d[0].angka);
+}
+fungsi utama() -> bil {
+    ubah bingkai = Luar { kotak: Kotak { angka: 10 } };
+    uji(&bingkai.kotak);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n10\n");
+}
+
+#[test]
+fn argumen_larik_dinilai_sebelum_argumen_berikut_mengubah_sumber() {
+    let k = sama_di_dua_mesin(
+        "argumen-larik-salinan",
+        r#"
+struk Kotak {
+    isi: [[bil; 1]; 1],
+}
+fungsi ganti(k: &ubah Kotak) -> bil {
+    k.isi[0][0] = 99;
+    kembali 0
+}
+fungsi uji(x: [[bil; 1]; 1], y: bil) -> bil {
+    cetak(x[0][0]);
+    cetak(y);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah k = Kotak { isi: [[10]] };
+    cetak(uji(k.isi, ganti(&ubah k)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n0\n0\n");
+}
+
+#[test]
+fn pinjam_larik_luar_batas_diperiksa_kedua_mesin() {
+    let d = dir("pinjam-larik-oob");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi utama() -> bil {
+    tetap a = [10];
+    tetap p = &a[1];
+    cetak("done");
+    kembali 0
+}
+"#,
+    );
+    let i = jalankan(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(i.status.code(), Some(1));
+    assert!(teks_galat(&i).contains("indeks di luar batas"));
+    if ada_llc() {
+        let b = d.join("program");
+        assert!(
+            jalankan(&["bangun", f.to_str().unwrap(), "-o", b.to_str().unwrap()])
+                .status
+                .success()
+        );
+        let r = Command::new(&b).output().unwrap();
+        assert_eq!(r.status.code(), Some(1));
+        assert!(teks_galat(&r).contains("indeks di luar batas"));
+    }
+}
+
+#[test]
+fn pinjam_medan_langsung_menunjuk_bidang_asli() {
+    let k = sama_di_dua_mesin(
+        "pinjam-medan-langsung",
+        r#"
+struk Kotak {
+    isi: Daftar<bil>,
+}
+fungsi isi_baru(s: &ubah Kotak) -> bil {
+    ubah baru: Daftar<bil> = daftar();
+    tambah(&ubah baru, 42);
+    s.isi = baru;
+    kembali 0
+}
+fungsi uji(r: &ubah Kotak, d: &Daftar<bil>) {
+    cetak(isi_baru(r));
+    cetak(d[0]);
+}
+fungsi utama() -> bil {
+    ubah awal: Daftar<bil> = daftar();
+    tambah(&ubah awal, 1);
+    ubah s = Kotak { isi: awal };
+    tetap r = &ubah s;
+    uji(r, &r.isi);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "0\n42\n");
+}
+
+#[test]
+fn ambil_larik_di_dalam_daftar_memakai_salinan_awal() {
+    let k = sama_di_dua_mesin(
+        "ambil-larik-dalam-daftar",
+        r#"
+struk Rekaman {
+    a: [bil; 2],
+}
+fungsi hapus_pertama(d: &ubah Daftar<Rekaman>) -> bil {
+    hapus(d, 0);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<Rekaman> = daftar();
+    tambah(&ubah d, Rekaman { a: [10, 11] });
+    tambah(&ubah d, Rekaman { a: [20, 21] });
+    cetak(ambil(d[0].a, hapus_pertama(&ubah d)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n");
+}
+
+#[test]
+fn kurung_larik_memuat_ulang_setelah_penggantian() {
+    let k = sama_di_dua_mesin(
+        "kurung-ganti-larik",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+fungsi ganti(w: &ubah Wadah) -> bil {
+    w.a = [7, 8];
+    kembali 0
+}
+fungsi uji(w: &ubah Wadah) {
+    cetak(w.a[ganti(w)]);
+}
+fungsi utama() -> bil {
+    ubah w = Wadah { a: [1, 2] };
+    uji(&ubah w);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
+
+    let k = sama_di_dua_mesin(
+        "kurung-ganti-larik-tersimpan",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+fungsi ganti(w: &ubah Wadah) -> bil {
+    w.a = [7, 8];
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah w = Wadah { a: [1, 2] };
+    tetap r = &ubah w;
+    cetak(r.a[ganti(r)]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
+}
+
+#[test]
+fn kurung_daftar_memuat_ulang_setelah_mutasi() {
+    let k = sama_di_dua_mesin(
+        "kurung-daftar-mutasi",
+        r#"
+fungsi hapus_pertama(d: &ubah Daftar<bil>) -> bil {
+    hapus(d, 0);
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, 10);
+    tambah(&ubah d, 20);
+    tetap p = &ubah d;
+    cetak(p[hapus_pertama(p)]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "20\n");
+}
+
+#[test]
+fn kurung_daftar_menolak_pemindahan_basis() {
+    periksa(
+        "kurung-pindah-basis",
+        r#"
+struk Kotak {
+    isi: Daftar<bil>,
+}
+fungsi simpan(d: Daftar<bil>, k: &ubah Kotak) -> bil {
+    k.isi = d;
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, 42);
+    ubah kotak = Kotak { isi: daftar() };
+    cetak(d[simpan(d, &ubah kotak)]);
+    kembali 0
+}
+"#,
+        "E0331",
+    );
+}
+
+#[test]
+fn ambil_larik_tetap_memakai_alamat_asli() {
+    let k = sama_di_dua_mesin(
+        "ambil-larik-tetap",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+struk Bungkus {
+    isi: [Wadah; 1],
+}
+fungsi ubah_larik(b: &ubah Bungkus) -> bil {
+    b.isi[0].a[0] = 9;
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah b = Bungkus { isi: [Wadah { a: [1, 2] }] };
+    cetak(ambil(b.isi[0].a, ubah_larik(&ubah b)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "9\n");
+}
+
+#[test]
+fn ambil_baris_larik_langsung_dan_lewat_rujukan() {
+    let k = sama_di_dua_mesin(
+        "baris-larik-rujukan",
+        r#"
+struk B {
+    a: [[bil; 2]; 2],
+}
+fungsi utama() -> bil {
+    ubah b = B { a: [[1, 2], [3, 4]] };
+    cetak(ambil(b.a[0], 1));
+    tetap row = [31, 32];
+    tetap rows = [&row];
+    cetak(ambil(rows[0], 0));
+    cetak(rows[0][1]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "2\n31\n32\n");
+}
+
+#[test]
+fn indeks_daftar_lewat_rujukan_hanya_dievaluasi_sekali() {
+    let k = sama_di_dua_mesin(
+        "indeks-daftar-rujukan-sekali",
+        r#"
+fungsi pilih(c: &ubah Daftar<bil>) -> bil {
+    ubah x = c[0];
+    c.hapus(0);
+    c.tambah(x + 1);
+    kembali x
+}
+fungsi utama() -> bil {
+    ubah a: Daftar<bil> = daftar();
+    tambah(&ubah a, 10);
+    ubah b: Daftar<bil> = daftar();
+    tambah(&ubah b, 20);
+    tetap refs = [&a, &b];
+    ubah c: Daftar<bil> = daftar();
+    tambah(&ubah c, 0);
+    cetak(ambil(refs[pilih(&ubah c)], 0));
+    cetak(c[0]);
+    c.hapus(0);
+    c.tambah(0);
+    cetak(refs[pilih(&ubah c)][0]);
+    cetak(c[0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n1\n10\n1\n");
+}
+
+#[test]
+fn indeks_larik_tetap_hanya_dievaluasi_sekali() {
+    let k = sama_di_dua_mesin(
+        "indeks-larik-sekali",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+struk Bungkus {
+    isi: [Wadah; 2],
+}
+fungsi pilih(c: &ubah Daftar<bil>) -> bil {
+    ubah x = c[0];
+    c.hapus(0);
+    c.tambah(x + 1);
+    kembali x
+}
+fungsi utama() -> bil {
+    ubah b = Bungkus { isi: [Wadah { a: [10, 0] }, Wadah { a: [20, 0] }] };
+    ubah c: Daftar<bil> = daftar();
+    tambah(&ubah c, 0);
+    cetak(ambil(b.isi[pilih(&ubah c)].a, 0));
+    cetak(c[0]);
+    c.hapus(0);
+    c.tambah(0);
+    cetak(b.isi[pilih(&ubah c)].a[0]);
+    cetak(c[0]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "10\n1\n10\n1\n");
+}
+
+#[test]
+fn ambil_larik_baris_memakai_alamat_asli() {
+    let k = sama_di_dua_mesin(
+        "ambil-larik-baris",
+        r#"
+struk B {
+    a: [[bil; 2]; 2],
+}
+fungsi ganti(b: &ubah B) -> bil {
+    b.a = [[7, 8], [9, 10]];
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah b = B { a: [[1, 2], [3, 4]] };
+    cetak(ambil(b.a[0], ganti(&ubah b)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
+}
+
+#[test]
+fn indeks_daftar_mengizinkan_pindah_medan_lain() {
+    let k = sama_di_dua_mesin(
+        "indeks-pindah-saudara",
+        r#"
+struk P {
+    aktif: Daftar<bil>,
+    cadangan: Daftar<bil>,
+}
+fungsi pakai(d: Daftar<bil>) -> bil {
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah a: Daftar<bil> = daftar();
+    tambah(&ubah a, 42);
+    ubah c: Daftar<bil> = daftar();
+    tambah(&ubah c, 7);
+    ubah p = P { aktif: a, cadangan: c };
+    cetak(p.aktif[pakai(p.cadangan)]);
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "42\n");
+}
+
+#[test]
+fn indeks_daftar_menolak_pindah_medan_penerima() {
+    periksa(
+        "indeks-pindah-penerima",
+        r#"
+struk P {
+    aktif: Daftar<bil>,
+}
+fungsi pakai(d: Daftar<bil>) -> bil {
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah a: Daftar<bil> = daftar();
+    tambah(&ubah a, 42);
+    ubah p = P { aktif: a };
+    cetak(p.aktif[pakai(p.aktif)]);
+    kembali 0
+}
+"#,
+        "E0331",
+    );
+}
+
+#[test]
+fn ambil_larik_dan_teks_tidak_mengunci_indeks_ubah() {
+    let k = sama_di_dua_mesin(
+        "ambil-larik-indeks-ubah",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+fungsi f(w: &ubah Wadah) -> bil {
+    w.a[0] = 9;
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah w = Wadah { a: [1, 2] };
+    cetak(ambil(w.a, f(&ubah w)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "9\n");
+
+    let k = sama_di_dua_mesin(
+        "ambil-larik-ganti-bidang",
+        r#"
+struk Wadah {
+    a: [bil; 2],
+}
+fungsi ganti(w: &ubah Wadah) -> bil {
+    w.a = [7, 8];
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah w = Wadah { a: [1, 2] };
+    cetak(ambil(w.a, ganti(&ubah w)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "7\n");
+
+    let k = sama_di_dua_mesin(
+        "ambil-teks-indeks-ubah",
+        r#"
+fungsi f(t: &ubah teks) -> bil {
+    kembali 0
+}
+fungsi utama() -> bil {
+    ubah t: teks = "a";
+    cetak(ambil(t, f(&ubah t)));
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "a\n");
+}
