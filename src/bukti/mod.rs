@@ -1942,8 +1942,10 @@ fn jalankan_z3(skrip: &str) -> (Hasil, Option<String>) {
             Some("z3 tidak ditemukan di PATH".into()),
         );
     };
+    // `:timeout` di skrip hanya batas lunak pemecah; `-T:` adalah batas
+    // keras proses agar VC patologis tidak menggantung `nusa bukti`.
     let mut anak = match Command::new(z3)
-        .args(["-smt2", "-in"])
+        .args(["-smt2", "-in", "-T:30"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1955,12 +1957,18 @@ fn jalankan_z3(skrip: &str) -> (Hasil, Option<String>) {
             return (Hasil::TidakDiketahui, None);
         }
     };
-    if let Some(mut masuk) = anak.stdin.take() {
-        if let Err(e) = masuk.write_all(skrip.as_bytes()) {
+    // Tulis di utas terpisah: skrip besar melebihi penyangga pipa, dan Z3
+    // bisa mulai menulis keluaran sebelum selesai membaca (deadlock).
+    let penulis = anak.stdin.take().map(|mut masuk| {
+        let skrip = skrip.to_string();
+        std::thread::spawn(move || masuk.write_all(skrip.as_bytes()))
+    });
+    let anak = anak.wait_with_output();
+    if let Some(Ok(Err(e))) = penulis.map(|p| p.join()) {
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
             let _ = writeln!(std::io::stderr(), "nusa: gagal menulis query Z3: {}", e);
         }
     }
-    let anak = anak.wait_with_output();
     match anak {
         Ok(keluaran) => {
             let teks = String::from_utf8_lossy(&keluaran.stdout).to_string();

@@ -14,14 +14,14 @@ tanpa mengorbankan kemudahan menulis kode.
 | Aman memori | Tanpa pointer mentah & tanpa aritmetika pointer. Kepemilikan (ownership) + peminjaman (borrowing) diperiksa saat kompilasi; tidak ada *use-after-free*, *double-free*, atau data race. Tanpa *garbage collector*. |
 | Aman tipe | Tipe statis dengan inferensi lokal, bilangan bertanda/tak bertanda berukuran tetap, `teks` (&str) terpisah dari `Daftar<huruf>`, dan konversi wajib eksplisit (`sebagai`). |
 | Aman runtime | Setiap operasi berisiko (indeks larik, luber bilangan, bagi nol) punya **penjaga** (`jaga`) yang menyala saat jalan — kecuali terbukti aman oleh pembuktian otomatis. |
-| Cepat | Kode mesin native lewat LLVM (`llc -O2`). Setara C pada tolok ukur (lihat §6). |
-| Kecil | Runtime hanya ±90 baris C, biner "halo dunia" ±17 KB, kompiler sendiri ±0,9 MB, tanpa dependensi Rust pihak ketiga. |
+| Cepat | Kode mesin native lewat LLVM (`llc -O2`), setara C pada tolok ukur. Penafsirnya pun lebih cepat daripada Python (lihat §7). |
+| Kecil | Runtime hanya ±140 baris C, biner "halo dunia" ±17 KB, kompiler+penafsir ±1,3 MB, tanpa dependensi Rust pihak ketiga. |
 | Dapat diverifikasi | Kontrak `perlu`/`jamin`, invarian loop, dan `tegas` diterjemahkan menjadi **kondisi verifikasi SMT-LIB2** dan dibuktikan **Z3**. Dengan `--bebas-jaga`, biner hanya dibangun bila *semua* tugas terbukti. |
-| Dua cara eksekusi | `nusa jalan` **menafsirkan** sumber langsung (tanpa biner, untuk iterasi cepat); `nusa bangun` **mengompilasi** ke mesin lewat LLVM (untuk rilis). Keduanya berbagi semantik, penjaga runtime, dan pesan galat yang sama — diuji setara (§2). |
+| Dua cara eksekusi | `nusa berkas.ns` **menafsirkan** sumber langsung (tanpa biner, untuk iterasi cepat); `nusa bangun` **mengompilasi** ke mesin lewat LLVM (untuk rilis). Keduanya berbagi semantik, penjaga runtime, dan pesan galat yang sama — diuji setara pada ribuan program acak (§9). |
 | Ergonomis | Kata kunci bahasa Indonesia, tanda kurung opsional, `ubah`/`tetap`, `selama`/`untuk`/`jika`/`selain`, kontrak di atas fungsi, dan pesan galat berbahasa Indonesia dengan kode stabil. |
 
 > Status: **v0.1** — cukup lengkap untuk program nyata berskala kecil
-> (lihat `contoh/`), dengan batasan yang didaftar jujur di §9.
+> (lihat `contoh/`), dengan batasan yang didaftar jujur di §10.
 
 ---
 
@@ -31,7 +31,7 @@ tanpa mengorbankan kemudahan menulis kode.
 # Butuh: rustc/cargo, llc (LLVM 19) atau clang, cc, dan z3 (untuk `bukti`)
 cargo build --release
 
-./target/release/nusa jalan contoh/halo.ns     # langsung ditafsirkan
+./target/release/nusa contoh/halo.ns           # langsung ditafsirkan
 ./target/release/nusa bangun contoh/halo.ns -o halo && ./halo   # dikompilasi
 ```
 
@@ -42,33 +42,47 @@ Halo, Nusantara!
 Perintah:
 
 ```bash
+nusa berkas.ns                      # jalankan (penafsir, tanpa alat luar)
+nusa -e 'cetak("Halo, {2 + 3}")'    # potongan kode langsung
 nusa repl                           # coba-coba interaktif (atau cukup `nusa`)
-nusa jalan    berkas.ns             # EKSEKUSI 1: penafsir (tanpa biner)
+nusa baru proyek                    # buat proyek baru dari templat
+nusa jalan    berkas.ns             # EKSEKUSI 1: penafsir (sama dengan `nusa berkas.ns`)
 nusa bangun   berkas.ns [-o keluar] # EKSEKUSI 2: kompilasi ke biner native
 nusa jalankan berkas.ns             # kompilasi lalu jalankan binernya
 nusa periksa  berkas.ns             # tipe + kepemilikan + peminjaman (cepat)
 nusa ir       berkas.ns             # cetak LLVM IR
-nusa bukti    berkas.ns             # buktikan kontrak dengan Z3
-nusa --smt    berkas.ns             # nama lain untuk `bukti`
+nusa bukti    berkas.ns             # buktikan kontrak dengan Z3 (nama lain: --smt)
+nusa bantuan [perintah]             # bantuan umum atau per perintah
 ```
 
-Opsi: `--opt 0..3` (bawaan 2), `--simpan-ir`, `--bebas-jaga`
+Opsi: `--opt 0..3`/`-O0..-O3` (bawaan 2), `-o`, `--simpan-ir`, `--bebas-jaga`
 (buang penjaga runtime saat kompilasi; **ditolak** bila ada tugas yang belum
-terbukti), dan `--boleh-takaman` (izin eksplisit untuk blok `takaman`).
+terbukti), `--boleh-takaman` (izin eksplisit untuk blok `takaman`), dan
+`-q`/`--senyap`. Opsi yang salah ketik ditolak dengan saran terdekat.
 Ekstensi berkas sumber Nusa adalah **`.ns`**.
+
+Variabel lingkungan:
+
+| Variabel | Fungsi |
+|---|---|
+| `NUSA_LLC`, `NUSA_CC`, `NUSA_Z3` | jalur `llc`/`clang`, kompiler C penaut, dan `z3` (bawaan: dicari di `PATH`) |
+| `NUSA_CACHE` | direktori cache objek runtime (bawaan `$XDG_CACHE_HOME/nusa` atau `~/.cache/nusa`) |
+| `NUSA_TANPA_CACHE=1` | matikan cache objek runtime |
+| `NUSA_SMT=1` | cetak skrip SMT-LIB2 yang dikirim ke Z3 |
+| `NO_COLOR` | diagnostik tanpa warna |
 
 Pipeline internal:
 
 ```
 berkas.ns
-   │  lex.rs      → token
-   │  parse.rs    → AST (Pratt parser)
-   │  sema.rs     → tipe, kepemilikan, peminjaman
-   │  smt.rs      → VC (SMT-LIB2) → z3            [opsional / --bebas-jaga]
-   ├── interp.rs  → eksekusi langsung AST          [nusa jalan]
-   └── llvm.rs    → LLVM IR tekstual
+   │  sintaks/lex.rs   → token
+   │  sintaks/urai.rs  → AST (pengurai Pratt)
+   │  analisis/        → tipe, kepemilikan, peminjaman, kontrak
+   │  bukti/           → VC (SMT-LIB2) → z3          [nusa bukti / --bebas-jaga]
+   ├── tafsir/         → turunkan AST ke kode berslot → mesin penafsir [nusa jalan]
+   └── llvm/           → LLVM IR tekstual
           │  llc -O2      → berkas objek
-          │  cc + runtime → biner ELF             [nusa bangun]
+          │  cc + runtime → biner native               [nusa bangun]
           ▼
         biner
 ```
@@ -81,8 +95,8 @@ berkas.ns
 |---|---|---|
 | Keluaran | tidak ada biner | biner ELF native |
 | Mulai jalan | langsung (parse → tipe → eksekusi) | parse → tipe → IR → llc → tautan |
-| Kecepatan program | ±300× lebih lambat (penafsir pohon) | setara C (LLVM `-O2`) |
-| Waktu mulai | ±5 ms, tidak perlu LLVM | ±60 ms termasuk `llc` + `cc` |
+| Kecepatan program | ±10× lebih lambat dari native, lebih cepat dari Python | setara C (LLVM `-O2`) |
+| Waktu mulai | ±3 ms, tidak perlu LLVM | ±50 ms termasuk `llc` + `cc` |
 | Cocok untuk | belajar, uji cepat, *scripting*, demo | rilis, tolok ukur, sistem terbenam |
 | Semantik | **sama**: penjaga batas/luber/bagi-nol, pesan `Nusa: …`, kode keluar | **sama** |
 | Kontrak `perlu`/`jamin` | diperiksa & dibuktikan seperti biasa; `tegas` tetap dicek saat jalan | idem, dan penjaga bisa dibuang dengan `--bebas-jaga` |
@@ -101,7 +115,11 @@ cari 7  -> -1
 terurut  -> benar
 ```
 
-Jaminan kesetaraan ini diuji otomatis: `uji/jalankan.sh` menjalankan setiap
+Jaminan kesetaraan ini diuji otomatis dua lapis. Pertama, uji diferensial
+(`tests/diferensial.rs`) membangkitkan program acak bertipe — termasuk luber,
+bagi nol, geser ekstrem, indeks di luar batas, dan blok `takaman` — lalu
+menuntut kode keluar, keluaran, dan pesan galat yang identik dari penafsir dan
+biner. Kedua, `uji/jalankan.sh` menjalankan setiap
 contoh lewat **kedua** mode dan membandingkan keluarannya dengan berkas
 harapan yang sama (`uji/harapan/*.txt`), termasuk kasus penjaga runtime
 (`contoh/jaga.ns` menangkap indeks di luar batas di kedua mode) serta
@@ -235,8 +253,23 @@ Nama `struk` dan `enumerasi` boleh dirujuk sebelum deklarasinya di berkas yang
 sama. Siklus tipe langsung (mis. `A` memuat `B`, `B` memuat `A` tanpa
 `Daftar`/referensi) tetap ditolak dengan `E0204` karena ukurannya tak berujung.
 
-Literal bulat menyesuaikan tipe target bila muat (`tetap x: bil8 = 7`),
-tetapi tidak pernah menyempit diam-diam dari variabel — pakai `sebagai`.
+Literal bulat menyesuaikan tipe target bila muat (`tetap x: bil8 = 7`,
+`ubah m: nat8 = 1 << 3`) dan menyesuaikan operand lain dalam operasi biner
+(`0 - x`, `1 < n`, `2 * v` untuk `v: bil8`), tetapi nilai tidak pernah
+menyempit diam-diam dari variabel — pakai `sebagai`.
+
+Presedensi operator, dari yang paling kuat (sama dengan Rust):
+
+| Tingkat | Operator |
+|---|---|
+| pasca | `f(..)`, `a[i]`, `a.medan` |
+| uner | `-x`, `bukan x` / `!x`, `&x`, `&ubah x` |
+| konversi | `x sebagai T` (jadi `-1 sebagai pecah` = `(-1) sebagai pecah`) |
+| perkalian | `*`, `/`, `%` |
+| penjumlahan | `+`, `-` |
+| geser | `<<`, `>>` |
+| perbandingan | `==`, `!=`, `<`, `<=`, `>`, `>=` |
+| logika | `dan`, lalu `atau` |
 
 ### 3.4 Variabel, mutabilitas, dan cakupan
 
@@ -262,6 +295,7 @@ jika x > 0 {
 untuk i dalam 0..10 { … }        // 0..9
 untuk i dalam 0..=10 { … }       // 0..=10
 untuk x dalam larik { … }        // setiap elemen
+untuk x dalam p { … }            // juga lewat rujukan, mis. `p: &[bil; 3]`
 
 selama i < n {
     i = i + 1
@@ -356,11 +390,25 @@ boleh memindahkan nilai yang sama dan inisialisasi ulang di setiap cabang
 diterima; pemakaian setelah `cocok` tetap ditolak bila ada cabang yang
 melanjutkan tanpa mengisi ulang nilai yang dipindahkan.
 
-Blok `takaman { … }` mematikan penjaga runtime untuk isinya (luber, batas
-indeks, bagi nol, geser tidak sah). Karena itu blok ini **tidak** termasuk
-jaminan aman-memori bawaan: program ditolak dengan `E0385` kecuali kompilasi
-dijalankan dengan `--boleh-takaman`, dan setiap pemakaian sebaiknya diberi
-alasan serta dikurung seluas mungkin.
+Blok `takaman { … }` mematikan penjaga runtime untuk isinya. Karena itu blok
+ini **tidak** termasuk jaminan aman-memori bawaan: program ditolak dengan
+`E0385` kecuali dijalankan dengan `--boleh-takaman`, dan setiap pemakaian
+sebaiknya diberi alasan serta dikurung seluas mungkin.
+
+Di dalam `takaman`, aritmetika tetap **terdefinisi** dan sama di kedua mesin
+(tidak ada *undefined behaviour* LLVM yang bocor ke optimasi):
+
+| Operasi | Di dalam `takaman` |
+|---|---|
+| luber `+ - *` | membungkus (*wrapping*) pada lebar tipenya |
+| geser `<<`/`>>` | dihitung pada 64 bit lalu dipotong; jumlah geser di luar `0..64` memberi 0 |
+| `pecah sebagai` bulat | jenuh lalu dipotong; NaN menjadi 0 |
+| `sebagai` antar-tanda | membungkus |
+| bagi/sisa nol, `MIN / -1` | **tetap** dihentikan dengan galat |
+| indeks di luar batas | tidak dicek: inilah bagian yang benar-benar tidak aman |
+
+Cakupannya **leksikal**: fungsi yang dipanggil dari dalam blok `takaman` tetap
+berjalan dengan penjaga penuh.
 
 ### 3.8 Larik, irisan, dan `Daftar<T>`
 
@@ -447,6 +495,16 @@ bahasa. Yang ada hanya nilai, pinjaman, dan aturan pemilikannya:
 2. **Peminjaman.** `&ubah x` memberi akses eksklusif; `&x` memberi akses baca.
    Tidak boleh ada dua peminjaman eksklusif, atau eksklusif bersamaan dengan
    bersama. Pinjaman tidak boleh keluar dari fungsi (anti referensi menggantung).
+   Karena fungsi tidak pernah mengembalikan pinjaman, pinjaman yang dibuat untuk
+   argumen berakhir bersama panggilannya, dan `&ubah` argumen baru aktif setelah
+   semua argumen dievaluasi (*dua fase*, seperti Rust):
+
+   ```
+   tambah(&ubah d, panjang(d))          // sah: `d` hanya dibaca sebelum diubah
+   cetak(isi(&ubah d), " ", panjang(d)) // sah: pinjaman berakhir setelah `isi`
+   f(&ubah d, &d)                       // ditolak: E0333, dua jalan ke `d`
+   d.tambah(g(d))                       // ditolak: E0331, penerima dipindahkan
+   ```
 3. **Pemeriksaan batas.** Setiap `a[i]` punya kewajiban `0 <= i < panjang(a)`.
    Bila terbukti oleh Z3, penjaga dibuang. Bila tidak, penjaga tetap ada dan
    menghentikan program dengan pesan jelas (bukan *undefined behaviour*).
@@ -584,11 +642,17 @@ biayanya nol.
 | `a[i]` di luar batas | `Nusa: indeks di luar batas pada baris 3`, keluar kode 1 | penjaga dihapus |
 | `a + b` luber | `Nusa: luber bilangan (overflow)` | penjaga dihapus |
 | `a / 0` | `Nusa: pembagian dengan nol` | penjaga dihapus |
+| `x << n`, `n` di luar lebar | `Nusa: geser tidak sah` | penjaga dihapus |
+| `x sebagai T` tidak muat (termasuk negatif ke `nat`, NaN ke bulat) | `Nusa: luber bilangan (overflow)` | penjaga dihapus |
 | `tegas salah` | `Nusa: tegas gagal pada baris N: <pesan>` | — |
 | `gagal("…")` | `Nusa: <pesan>` | — |
+| rekursi tak berujung | `Nusa: rekursi terlalu dalam` (penafsir) | — |
 
 Penjaga memakai `llvm.sadd.with.overflow` / `icmp`, bukan trap perangkat
-keras, sehingga pesan galat konsisten dan portabel.
+keras, sehingga pesan galat konsisten dan portabel. Keluaran yang sudah
+dicetak selalu disiram ke stdout sebelum pesan galat. `pecah` dicetak seperti
+`%g` di C, dan NaN selalu tampil sebagai `nan` (tanda bit NaN bergantung pada
+perangkat keras, jadi tidak dibiarkan bocor).
 
 ---
 
@@ -599,28 +663,44 @@ bagi) di mesin yang sama:
 
 | Mode | Waktu | Keterangan |
 |---|---|---|
-| **Nusa dikompilasi** (`nusa bangun`, `llc -O2`) | **16,4 ms** | penjaga batas & luber tetap aktif di `prima(k)` |
-| C (`cc -O2`) | 16,1 ms | tanpa pemeriksaan apa pun |
-| **Nusa ditafsirkan** (`nusa jalan`) | 5,5 s | penafsir pohon, tanpa optimasi |
-| Python 3 | 415,7 ms | — |
+| **Nusa dikompilasi** (`nusa bangun`, `llc -O2`) | **22,5 ms** | penjaga batas & luber tetap aktif di `prima(k)` |
+| C (`cc -O2`) | 23,8 ms | tanpa pemeriksaan apa pun |
+| **Nusa ditafsirkan** (`nusa jalan`) | **238 ms** | dulu 5,5 s (penafsir pohon), kini ±23× lebih cepat |
+| Python 3 | 336 ms | — |
+
+(Waktu terbaik dari 5 kali jalan, mesin yang sama, termasuk waktu mulai proses.)
 
 Kode Nusa yang dikompilasi berjalan **setara C** — keduanya turun ke mesin
-lewat LLVM — dan sekitar 25× lebih cepat daripada Python untuk beban ini.
-Mode penafsir ±300× lebih lambat daripada kode native: wajar untuk penafsir
-pohon, dan itulah harga yang dibayar untuk *tanpa* langkah kompilasi.
+lewat LLVM — dan ±15× lebih cepat daripada Python untuk beban ini. Penafsir
+kini **lebih cepat daripada Python** walau semua penjaga tetap menyala, berkat:
+
+* AST diturunkan **sekali** ke kode berslot (`tafsir/turun.rs`): nama
+  variabel menjadi indeks slot, panggilan menjadi indeks fungsi, tipe bulat
+  menjadi deskriptor lebar/tanda yang sudah dihitung;
+* nilai disimpan langsung di tumpukan bingkai; sel bersama hanya dibuat bila
+  identitas variabel memang dibutuhkan (`&x`, argumen rujukan);
+* jalur cepat bilangan bulat yang membaca operand daun di tempat, galat
+  sebesar satu penunjuk (`Hasil<i64>` muat di dua register), dan keluaran
+  bertampung.
+
+Penafsir berjalan di utas bertumpukan besar (1 GiB, turun ke 256/32 MiB bila
+ditolak sistem) dengan penjaga anggaran tumpukan, sehingga rekursi dalam
+(ratusan ribu tingkat) berjalan, sedangkan rekursi tak berujung berhenti
+rapi dengan `rekursi terlalu dalam` alih-alih *stack overflow*.
 
 Ukuran:
 
 | Artefak | Ukuran |
 |---|---|
-| kompiler+penafsir `nusa` (release, tanpa dependensi luar) | 1,0 MB |
-| biner "halo dunia" | 17,0 KB |
-| biner tolok ukur prima | 17,2 KB |
-| runtime C (sumber) | ±90 baris |
-| total sumber kompiler + penafsir | ±6.600 baris Rust |
+| kompiler+penafsir `nusa` (release, tanpa dependensi luar) | 1,3 MB |
+| biner "halo dunia" | 17,6 KB |
+| biner tolok ukur prima | 17,7 KB |
+| runtime C (sumber) | ±140 baris |
+| total sumber kompiler + penafsir | ±16.900 baris Rust |
 
 Waktu kompilasi `contoh/pencarian.ns` (parse → tipe → IR → llc → tautan):
-±64 ms. Pembuktian 34 kewajiban SMT: ±0,5 detik.
+±50 ms; objek runtime C dirakit sekali lalu di-cache. Pembuktian 34
+kewajiban SMT: ±0,7 detik.
 
 Memori: biner Nusa tidak membawa *runtime* bahasa (tanpa GC, tanpa mesin
 virtual); penggunaan memori hanya milik program itu sendiri + libc. Mode
@@ -632,18 +712,21 @@ menghasilkan berkas apa pun.
 
 ## 8. Arsitektur
 
-| Berkas | Isi | Baris |
+Nusa adalah crate pustaka (`nusa`) dengan biner tipis di atasnya, sehingga
+setiap tahap bisa dipakai dan diuji langsung dari Rust.
+
+| Modul | Isi | Baris |
 |---|---|---|
-| `src/lex.rs` | lexer, kata kunci Indonesia, `//` dan `/* */` | ±640 |
-| `src/parse.rs` | parser Pratt + pernyataan, tanpa titik koma | ±1.570 |
-| `src/sema.rs` | tipe, mutabilitas, kepemilikan, peminjaman, kontrak | ±2.400 |
-| `src/llvm.rs` | pembangkit LLVM IR tekstual (SSA via alloca), penjaga | ±2.080 |
-| `src/interp.rs` | penafsir pohon: nilai, wadah, penjaga, bawaan, cetak | ±1.360 |
-| `src/smt.rs` | pembangkit VC + SMT-LIB2 + panggilan Z3 | ±1.570 |
-| `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±110 |
-| `src/main.rs` | CLI: `repl`/`jalan`/`bangun`/`jalankan`/`periksa`/`ir`/`bukti` | ±490 |
-| `src/repl.rs` | REPL interaktif: sesi, riwayat senyap, pemetaan galat lokal | ±380 |
-| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor | ±110 |
+| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `urai.rs` (pengurai Pratt dengan batas kedalaman), `ast.rs` | ±2.950 |
+| `src/analisis/` | tipe, mutabilitas, kepemilikan, peminjaman dua fase, kontrak | ±3.460 |
+| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `mesin.rs` (mesin penafsir), `nilai.rs`, `sajian.rs` (keluaran bertampung) | ±3.360 |
+| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca), penjaga | ±2.680 |
+| `src/bukti/` | pembangkit VC + SMT-LIB2 + panggilan Z3 (dengan batas waktu) | ±2.000 |
+| `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±790 |
+| `src/cli/` | pengurai argumen ketat dengan saran, perintah | ±840 |
+| `src/repl.rs` | REPL interaktif: sesi, riwayat senyap, pemetaan galat lokal | ±630 |
+| `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±130 |
+| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran | ±140 |
 
 IR yang dihasilkan memakai satu `alloca` per variabel (gaya `-O0`) dan
 menyerahkan seluruh optimasi (termasuk *mem2reg*) ke LLVM — sederhana untuk
@@ -654,19 +737,40 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # 160 uji (156 regresi + 4 unit; penafsir + biner bila LLVM ada)
+cargo test                 # unit, 166 regresi, diferensial, dan fuzz
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
+```
+
+Dua uji berbasis program acak, tanpa dependensi luar, berbagi generator
+program bertipe di `tests/umum/`:
+
+* **`tests/diferensial.rs`** — program acak yang sah dan pasti berhenti
+  (fungsi, struk, larik, `Daftar`, loop, rujukan, `takaman`) dijalankan
+  penafsir dan biner; kode keluar, stdout, dan galat runtime harus identik.
+  Uji ini menemukan dan mengunci belasan bug backend dan penafsir.
+* **`tests/fuzz.rs`** — mutasi korpus (contoh, uji tolak, program regresi) dan
+  program hasil generator melewati urai, analisis, IR, VC SMT, dan penafsir
+  berbatas langkah; tidak boleh ada yang panik atau macet. Ditambah masukan
+  patologis (sarang sangat dalam, rantai `selain jika` panjang, Unicode).
+
+Sesi panjang (benih dicetak agar temuan bisa diulang; program yang berbeda
+disimpan di `target/tmp/diferensial/beda*.ns`):
+
+```bash
+NUSA_DIF_ITER=2000 NUSA_DIF_BENIH=7 cargo test --release --test diferensial -- --nocapture
+NUSA_FUZZ_ITER=200000 NUSA_FUZZ_BENIH=7 cargo test --release --test fuzz -- --nocapture
 ```
 
 CI di `.github/workflows/ci.yml` menjalankan format, Clippy, uji di Linux dan
 macOS, verifikasi Z3, cakupan, audit dependensi, ShellCheck, dokumentasi, dan
-artifact release.
+artifact release; setiap minggu juga sesi fuzz dan diferensial panjang dengan
+benih baru.
 
 ```
-running 4 tests
-test result: ok. 4 passed; 0 failed
-running 156 tests
-test result: ok. 156 passed; 0 failed
+test result: ok. 15 passed; 0 failed          (unit)
+test result: ok. 1 passed; 0 failed           (diferensial)
+test result: ok. 2 passed; 0 failed           (fuzz)
+test result: ok. 166 passed; 0 failed         (regresi)
 ringkasan uji: 60 lulus, 0 gagal
 ```
 
@@ -727,8 +831,11 @@ Yang **belum** (dan tidak diklaim ada):
   sebagian kontrak perkalian rekursif tetap "tak terbukti" — penjaga runtime
   yang menutupnya;
 * pada penafsir: `--bebas-jaga` diabaikan (penjaga tetap menyala demi
-  keamanan), dan pencetakan `pecah` memakai pendekatan `%g` yang bisa
-  berbeda pada bentuk bilangan sangat besar/kecil;
+  keamanan);
+* literal bulat dibatasi jangkauan `bil` (i64); nilai `nat` di atas
+  `9223372036854775807` harus dihitung, belum bisa ditulis langsung;
+* rantai `selain jika` dibatasi 1000 cabang per pernyataan (`E0115`);
+  pakai `cocok` atau tabel untuk percabangan sebesar itu;
 * penafsir dan kompiler sama-sama belum mendukung closure/generik, jadi
   seluruh bahasa yang dijelaskan di README ini berperilaku sama di kedua mode.
 
