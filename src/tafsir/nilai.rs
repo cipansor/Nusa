@@ -1,0 +1,174 @@
+//! Model nilai penafsir.
+//!
+//! Semua bilangan bulat (termasuk `huruf`, `nat`, dan `log` hasil konversi)
+//! disimpan sebagai pola bit `i64`; tipe statis dari pemeriksa yang
+//! menentukan cara menafsirkannya. Wadah (`[T; N]`, `[T]`, `Daftar<T>`)
+//! berbagi penyimpanan lewat `Rc<RefCell<..>>`; semantik salin larik tetap
+//! diwujudkan oleh [`salin`] pada saat pengikatan, penugasan, dan
+//! pemanggilan, persis seperti pada hasil kompilasi LLVM.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Sel variabel. Pinjaman `&x` menunjuk sel yang sama.
+pub(crate) type Sel = Rc<RefCell<Nilai>>;
+
+/// Penyimpanan elemen wadah.
+pub(crate) type Wadah = Rc<RefCell<Vec<Nilai>>>;
+
+#[derive(Clone)]
+pub(crate) enum Nilai {
+    Bulat(i64),
+    Pecah(f64),
+    Log(bool),
+    Teks(Rc<str>),
+    Larik(Wadah),
+    Irisan {
+        data: Wadah,
+        mulai: usize,
+        panjang: usize,
+    },
+    Daftar(Wadah),
+    Struk {
+        nama: Rc<str>,
+        medan: Vec<Nilai>,
+    },
+    Varian {
+        nama: Rc<str>,
+        indeks: usize,
+        muatan: Option<Box<Nilai>>,
+    },
+    /// Pinjaman seluruh variabel.
+    Ref(Sel),
+    /// Pinjaman medan/elemen: akar beserta jalur proyeksinya.
+    RefTempat(TempatRef),
+    /// Hanya di slot bingkai: variabel yang sudah dipinjam hidup di sel
+    /// bersama ini. Tidak pernah keluar sebagai nilai program.
+    Kotak(Sel),
+    Kosong,
+}
+
+#[derive(Clone)]
+pub(crate) enum Proyeksi {
+    Medan(usize),
+    Indeks(i64),
+}
+
+#[derive(Clone)]
+pub(crate) struct TempatRef {
+    pub akar: Sel,
+    pub proyeksi: Vec<Proyeksi>,
+}
+
+pub(crate) fn sel(v: Nilai) -> Sel {
+    Rc::new(RefCell::new(v))
+}
+
+pub(crate) fn wadah(v: Vec<Nilai>) -> Wadah {
+    Rc::new(RefCell::new(v))
+}
+
+/// Larik tetap, struk, dan varian disalin dalam saat menjadi nilai baru.
+/// Rujukan, irisan, dan daftar tetap berbagi (daftar berpindah pemilik,
+/// irisan dan rujukan memang pandangan ke penyimpanan lain).
+pub(crate) fn salin(v: &Nilai) -> Nilai {
+    match v {
+        Nilai::Larik(d) => Nilai::Larik(wadah(match d.try_borrow() {
+            Ok(isi) => isi.iter().map(salin).collect(),
+            Err(_) => Vec::new(),
+        })),
+        Nilai::Struk { nama, medan } => Nilai::Struk {
+            nama: nama.clone(),
+            medan: medan.iter().map(salin).collect(),
+        },
+        Nilai::Varian {
+            nama,
+            indeks,
+            muatan,
+        } => Nilai::Varian {
+            nama: nama.clone(),
+            indeks: *indeks,
+            muatan: muatan.as_ref().map(|m| Box::new(salin(m))),
+        },
+        lain => lain.clone(),
+    }
+}
+
+/// Format `pecah` setara `printf("%g")` pada runtime C.
+pub(crate) fn fmt_pecah(v: f64) -> String {
+    if v == 0.0 {
+        return if v.is_sign_negative() {
+            "-0".into()
+        } else {
+            "0".into()
+        };
+    }
+    if v.is_nan() {
+        return if v.is_sign_negative() {
+            "-nan".into()
+        } else {
+            "nan".into()
+        };
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    // %g: presisi 6 digit bermakna; eksponen ditentukan setelah pembulatan.
+    let ilmiah = format!("{:.5e}", v);
+    let (mantissa, eksp) = ilmiah.split_once('e').unwrap_or((&ilmiah, "0"));
+    let pangkat: i32 = eksp.parse().unwrap_or(0);
+    if !(-4..6).contains(&pangkat) {
+        let m = mantissa.trim_end_matches('0').trim_end_matches('.');
+        format!(
+            "{}e{}{:02}",
+            m,
+            if pangkat < 0 { "-" } else { "+" },
+            pangkat.abs()
+        )
+    } else {
+        let desimal = (5 - pangkat).max(0) as usize;
+        let s = format!("{:.*}", desimal, v);
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_pecah;
+
+    #[test]
+    fn pecah_seperti_printf_g() {
+        let kasus: &[(f64, &str)] = &[
+            (12.0, "12"),
+            (0.5, "0.5"),
+            (1.23456789, "1.23457"),
+            (1e6, "1e+06"),
+            (123456.0, "123456"),
+            (1234567.0, "1.23457e+06"),
+            (999999.5, "1e+06"),
+            (0.0001, "0.0001"),
+            (0.00001234, "1.234e-05"),
+            (-2.5, "-2.5"),
+            (100.0, "100"),
+            (9.9999999, "10"),
+            (f64::INFINITY, "inf"),
+            (-0.0, "-0"),
+            (0.000099999999, "0.0001"),
+            (1e-300, "1e-300"),
+            (5e-324, "4.94066e-324"),
+            (1.7976931348623157e308, "1.79769e+308"),
+            (0.1 + 0.2, "0.3"),
+            (2.0 / 3.0, "0.666667"),
+            (1e5, "100000"),
+            (99999.95, "99999.9"),
+            (9.99995e-5, "9.99995e-05"),
+        ];
+        for (v, harap) in kasus {
+            assert_eq!(fmt_pecah(*v), *harap, "untuk {}", v);
+        }
+    }
+}

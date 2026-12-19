@@ -1,0 +1,430 @@
+//! Kode terselesaikan: bentuk program yang dijalankan mesin penafsir.
+//!
+//! Penurunan ([`super::turun`]) menyelesaikan semua keputusan statis sekali
+//! saja: nama variabel menjadi nomor slot bingkai, tipe numerik menjadi
+//! deskriptor [`Num`], pemanggilan menjadi indeks fungsi atau jenis bawaan,
+//! dan bentuk tempat (`a.b[i]`) beserta sifat stabilnya dihitung di muka.
+//! Mesin tidak pernah lagi mencari nama, menyalin `Ty`, atau membaca tabel
+//! hash per ekspresi.
+
+use crate::sintaks::ast::Ty;
+use std::rc::Rc;
+
+/// Cara melipat hasil aritmetika ke lebar tipenya (dipakai saat penjaga
+/// dimatikan oleh `takaman`, sehingga luber membungkus seperti LLVM).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lipat {
+    I8,
+    U8,
+    I32,
+    U64,
+    Log,
+    Tidak,
+}
+
+/// Deskriptor tipe bilangan bulat.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Num {
+    pub bertanda: bool,
+    pub lo: i128,
+    pub hi: i128,
+    pub lipat: Lipat,
+    /// Lebar untuk pemeriksaan geser (`<<`, `>>`).
+    pub lebar_geser: i64,
+    /// `bil` (i64 penuh): jalur cepat tanpa i128.
+    pub i64_penuh: bool,
+}
+
+impl Num {
+    pub fn dari(t: &Ty) -> Num {
+        let (bertanda, lo, hi, lipat) = match t {
+            Ty::Bil => (true, i64::MIN as i128, i64::MAX as i128, Lipat::Tidak),
+            Ty::Bil32 => (true, i32::MIN as i128, i32::MAX as i128, Lipat::I32),
+            Ty::Bil8 => (true, i8::MIN as i128, i8::MAX as i128, Lipat::I8),
+            Ty::Nat => (false, 0, u64::MAX as i128, Lipat::U64),
+            Ty::Nat8 | Ty::Huruf => (false, 0, 255, Lipat::U8),
+            Ty::Log => (false, 0, 1, Lipat::Log),
+            _ => (false, i64::MIN as i128, i64::MAX as i128, Lipat::Tidak),
+        };
+        let lebar_geser = match t {
+            Ty::Bil8 | Ty::Nat8 => 8,
+            Ty::Bil32 => 32,
+            _ => 64,
+        };
+        Num {
+            bertanda,
+            lo,
+            hi,
+            lipat,
+            lebar_geser,
+            i64_penuh: matches!(t, Ty::Bil),
+        }
+    }
+
+    /// Tafsirkan pola bit `v` sebagai bilangan tipe ini.
+    #[inline]
+    pub fn ke_i128(self, v: i64) -> i128 {
+        if self.bertanda {
+            v as i128
+        } else {
+            (v as u64) as i128
+        }
+    }
+
+    /// Lipat `x` ke lebar tipe lalu kembalikan pola bit `i64`.
+    #[inline]
+    pub fn dari_i128(self, x: i128) -> i64 {
+        let x = match self.lipat {
+            Lipat::I8 => (x as i8) as i128,
+            Lipat::U8 => (x as u8) as i128,
+            Lipat::I32 => (x as i32) as i128,
+            Lipat::U64 => (x as u64) as i128,
+            Lipat::Log => (x != 0) as i128,
+            Lipat::Tidak => x,
+        };
+        if self.bertanda {
+            x as i64
+        } else {
+            x as u64 as i64
+        }
+    }
+
+    #[inline]
+    pub fn muat(self, x: i128) -> bool {
+        x >= self.lo && x <= self.hi
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpArit {
+    Tambah,
+    Kurang,
+    Kali,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpPecah {
+    Tambah,
+    Kurang,
+    Kali,
+    Bagi,
+    Sisa,
+    Lain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpBanding {
+    Sama,
+    TidakSama,
+    Kecil,
+    KecilSama,
+    Besar,
+    BesarSama,
+}
+
+impl OpBanding {
+    #[inline]
+    pub fn uji<T: PartialOrd>(self, a: T, b: T) -> bool {
+        match self {
+            OpBanding::Sama => a == b,
+            OpBanding::TidakSama => a != b,
+            OpBanding::Kecil => a < b,
+            OpBanding::KecilSama => a <= b,
+            OpBanding::Besar => a > b,
+            OpBanding::BesarSama => a >= b,
+        }
+    }
+}
+
+/// Cara membandingkan, ditentukan dari tipe operan kiri.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JenisBanding {
+    Bulat {
+        bertanda: bool,
+    },
+    Pecah,
+    Teks,
+    Log,
+    /// Kesetaraan struktural: struk, enumerasi, larik, irisan, daftar.
+    Struktur,
+}
+
+/// Cara mencetak nilai bulat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sajian {
+    Biasa,
+    Nat,
+    Huruf,
+}
+
+/// Konversi `sebagai` yang sudah diputuskan saat penurunan.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Konversi {
+    Sama,
+    KePecah { dari: Num },
+    DariPecah { ke: Num },
+    Bulat { dari: Num, ke: Num },
+}
+
+/// Ekspresi.
+pub(crate) enum E {
+    Bulat(i64),
+    Pecah(f64),
+    Log(bool),
+    Teks(Rc<str>),
+    /// Baca variabel (mengikuti satu lapis rujukan).
+    Var(u32),
+    /// Medan, indeks, atau alamat sebagai nilai.
+    Tempat(Box<P>),
+    /// Nilai untuk disimpan dari tempat bertipe rujukan: rujukan tetap
+    /// rujukan, sehingga salinan nama lain menunjuk target yang sama.
+    Simpan(Box<P>),
+    Arit {
+        op: OpArit,
+        num: Num,
+        a: Box<E>,
+        b: Box<E>,
+        baris: u32,
+    },
+    Bagi {
+        sisa: bool,
+        num: Num,
+        a: Box<E>,
+        b: Box<E>,
+        baris: u32,
+    },
+    Geser {
+        kiri: bool,
+        num: Num,
+        a: Box<E>,
+        b: Box<E>,
+        baris: u32,
+    },
+    OpPecah {
+        op: OpPecah,
+        a: Box<E>,
+        b: Box<E>,
+    },
+    Banding {
+        op: OpBanding,
+        jenis: JenisBanding,
+        a: Box<E>,
+        b: Box<E>,
+    },
+    Dan(Box<E>, Box<E>),
+    Atau(Box<E>, Box<E>),
+    Bukan(Box<E>),
+    NegBulat {
+        num: Num,
+        a: Box<E>,
+        baris: u32,
+    },
+    NegPecah(Box<E>),
+    Sebagai {
+        a: Box<E>,
+        konversi: Konversi,
+        baris: u32,
+    },
+    StrukLit {
+        nama: Rc<str>,
+        /// Medan dalam urutan deklarasi; `None` bila tidak diberikan.
+        medan: Box<[Option<E>]>,
+    },
+    Varian {
+        nama: Rc<str>,
+        indeks: usize,
+        muatan: Option<Box<E>>,
+    },
+    Larik(Box<[E]>),
+    Panggil {
+        fungsi: u32,
+        args: Box<[Arg]>,
+        /// Jumlah argumen kurang dari parameter (galat setelah evaluasi).
+        kurang: bool,
+    },
+    Bawaan(Box<Bawaan>),
+    /// Galat runtime yang sudah diketahui saat penurunan.
+    Galat(Rc<str>),
+}
+
+/// Tempat (lvalue) beserta sifat stabilnya: tempat stabil dapat diuraikan
+/// menjadi akar + proyeksi tanpa mengevaluasi ulang ekspresi indeksnya.
+pub(crate) struct P {
+    pub jenis: JenisP,
+    pub stabil: bool,
+}
+
+pub(crate) enum JenisP {
+    Var(u32),
+    Medan {
+        dasar: Box<P>,
+        /// Indeks medan menurut tipe statis dasar.
+        idx: Option<usize>,
+        nama: Rc<str>,
+    },
+    Indeks {
+        dasar: Box<P>,
+        indeks: Box<E>,
+        /// Baris ekspresi indeks utuh (untuk pembacaan nilai).
+        baris: u32,
+        /// Baris ekspresi indeks di dalam kurung (untuk penguraian tempat).
+        baris_indeks: u32,
+        /// Dasar bertipe `Daftar`/larik tetap (atau rujukan ke keduanya).
+        ulang: bool,
+    },
+    Alamat(Box<P>),
+    Lain(Box<E>),
+}
+
+/// Argumen pemanggilan fungsi.
+pub(crate) enum Arg {
+    /// Parameter nilai: disalin, kecuali parameter irisan yang memandang
+    /// penyimpanan pemanggil.
+    Nilai { e: E, irisan: bool },
+    /// Parameter rujukan: sel tempat asal dipakai bersama.
+    Sel(P),
+}
+
+pub(crate) enum Bawaan {
+    Cetak {
+        baris_baru: bool,
+        args: Box<[(E, Sajian)]>,
+    },
+    Panjang(E),
+    Ambil {
+        wadah: P,
+        ulang: bool,
+        indeks: E,
+        baris: u32,
+    },
+    Daftar,
+    Tambah {
+        sel: P,
+        nilai: E,
+    },
+    Sisip {
+        sel: P,
+        indeks: E,
+        nilai: E,
+        baris: u32,
+    },
+    Hapus {
+        sel: P,
+        indeks: E,
+        baris: u32,
+    },
+    Gagal(E),
+}
+
+/// Tujuan tulis-balik untuk penugasan medan (`a.b.c = v`).
+pub(crate) enum TulisP {
+    Var(u32),
+    Medan(Box<TulisMedan>),
+    Abaikan,
+}
+
+pub(crate) struct TulisMedan {
+    /// Ekspresi dasar yang dibaca sebagai nilai.
+    pub dasar: E,
+    /// Ke mana dasar yang sudah diubah ditulis kembali.
+    pub balik: TulisP,
+    pub nama: Rc<str>,
+    pub idx: Option<usize>,
+}
+
+/// Pernyataan.
+pub(crate) enum S {
+    Ikat {
+        slot: u32,
+        nilai: E,
+    },
+    TugasVar {
+        slot: u32,
+        nilai: E,
+    },
+    /// Penugasan bilangan bulat ke variabel: jalur cepat tanpa `Nilai` antara.
+    TugasVarBulat {
+        slot: u32,
+        nilai: E,
+    },
+    TugasIndeks {
+        dasar: E,
+        indeks: E,
+        nilai: E,
+        baris: u32,
+    },
+    TugasMedan {
+        tujuan: Box<TulisMedan>,
+        nilai: E,
+    },
+    Jika {
+        kond: E,
+        maka: Blok,
+        lain: Option<Blok>,
+    },
+    Selama {
+        kond: E,
+        badan: Blok,
+    },
+    UntukRentang {
+        slot: u32,
+        dari: E,
+        sampai: E,
+        inklusif: bool,
+        badan: Blok,
+    },
+    UntukIsi {
+        slot: u32,
+        wadah: E,
+        badan: Blok,
+    },
+    Kembali(Option<E>),
+    Tegas {
+        kond: E,
+        pesan: Option<Rc<str>>,
+        baris: u32,
+    },
+    Ekspresi {
+        e: E,
+        /// Tipe statis, untuk penyajian REPL.
+        ty: Ty,
+    },
+    Henti,
+    Lanjut,
+    Blok(Blok),
+    Takaman(Blok),
+    Cocok {
+        nilai: E,
+        kasus: Box<[Kasus]>,
+        lainnya: Option<Blok>,
+    },
+}
+
+pub(crate) struct Kasus {
+    pub varian: Rc<str>,
+    pub ikat: Option<u32>,
+    pub badan: Blok,
+}
+
+pub(crate) type Blok = Box<[S]>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JenisParam {
+    Biasa,
+    Irisan,
+    Rujukan,
+}
+
+pub(crate) struct Fungsi {
+    pub nama: Rc<str>,
+    pub jumlah_slot: u32,
+    /// Slot parameter selalu 0..params.len().
+    pub params: Box<[JenisParam]>,
+    pub badan: Blok,
+}
+
+/// Program siap jalan.
+pub(crate) struct Kode {
+    pub fungsi: Vec<Fungsi>,
+    pub utama: Option<u32>,
+}

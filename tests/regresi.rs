@@ -768,7 +768,30 @@ fn kedalaman_ekspresi_dibatasi_tanpa_crash() {
 
 #[test]
 fn rekursi_penafsir_dibatasi_tanpa_stack_overflow() {
+    // Rekursi tak berujung harus berakhir dengan galat rapi (bukan SIGSEGV),
+    // berapa pun ukuran bingkai mesin pada profil build ini.
     let d = dir("rekursi");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi naik(n: bil) -> bil {
+    jika n < 0 { kembali 0 }
+    kembali 1 + naik(n + 1)
+}
+fungsi utama() -> bil { kembali naik(0) }
+"#,
+    );
+    let i = jalankan(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(i.status.code(), Some(1), "{}", teks_galat(&i));
+    assert!(teks_galat(&i).contains("rekursi terlalu dalam"));
+}
+
+#[test]
+fn rekursi_penafsir_dalam_tetap_berjalan() {
+    // Penafsir lama berhenti di kedalaman 2000; kini dibatasi oleh anggaran
+    // tumpukan utas penafsir, jauh lebih dalam.
+    let d = dir("rekursi-dalam");
     let f = tulis(
         &d,
         "program.ns",
@@ -777,12 +800,15 @@ fungsi turun(n: bil) -> bil {
     jika n == 0 { kembali 0 }
     kembali 1 + turun(n - 1)
 }
-fungsi utama() -> bil { kembali turun(5000) }
+fungsi utama() -> bil {
+    cetak(turun(20000))
+    kembali 0
+}
 "#,
     );
     let i = jalankan(&["jalan", f.to_str().unwrap()]);
-    assert_eq!(i.status.code(), Some(1));
-    assert!(teks_galat(&i).contains("rekursi terlalu dalam"));
+    assert_eq!(i.status.code(), Some(0), "{}", teks_galat(&i));
+    assert_eq!(String::from_utf8_lossy(&i.stdout), "20000\n");
 }
 
 #[test]
@@ -3962,4 +3988,72 @@ fungsi utama() -> bil {
 "#,
     );
     assert_eq!(k, "a\n");
+}
+
+#[test]
+fn daftar_teks_dan_struk_berpadding_aman_di_biner() {
+    // Dahulu ukuran elemen `teks` dihitung 8 byte (seharusnya 16) dan struk
+    // tanpa padding, sehingga biner membaca di luar batas penyimpanan daftar.
+    let program = r#"
+struk Kecil { a: bil8, b: bil, c: huruf }
+struk Orang { nama: teks, umur: bil }
+fungsi utama() -> bil {
+    ub t: Daftar<teks> = daftar();
+    t.tambah("a");
+    t.tambah("bc");
+    sisip(&ubah t, 1, "def");
+    hapus(&ubah t, 0);
+    untuk s dalam t { tulis(s, ";"); }
+    cetak(t[1], panjang(t));
+    ub k: Daftar<Kecil> = daftar();
+    untuk i dalam 0..4 { k.tambah(Kecil { a: i sebagai bil8, b: i * 100, c: 'k' }); }
+    hapus(&ubah k, 1);
+    untuk q dalam k { cetak(q.a, " ", q.b, " ", q.c); }
+    ub o: Daftar<Orang> = daftar();
+    o.tambah(Orang { nama: "Ani", umur: 30 });
+    cetak(o[0].nama, " ", o[0].umur);
+    kembali 0
+}
+"#;
+    let harap = "def;bc;bc2\n0 0 k\n2 200 k\n3 300 k\nAni 30\n";
+    assert_eq!(sama_di_dua_mesin("daftar-teks", program), harap);
+    if let Some(k) = jalankan_asan("daftar-teks-asan", program) {
+        assert_eq!(k, harap);
+    }
+}
+
+#[test]
+fn kesetaraan_struktural_sama_di_dua_mesin() {
+    // `==` membandingkan isi per medan/elemen: teks menurut isinya, byte
+    // padding tidak ikut, dan larik/irisan/daftar didukung di biner.
+    let program = r#"
+struk Kecil { a: bil8, b: bil, c: huruf }
+struk Orang { nama: teks, umur: bil }
+struk Pasangan { x: Kecil, y: [bil; 3] }
+fungsi sama(p: [bil], q: [bil]) -> log { kembali p == q }
+fungsi utama() -> bil {
+    tetap k1: Kecil = Kecil { a: 1, b: 2, c: 'x' };
+    tetap k2: Kecil = Kecil { a: 1, b: 2, c: 'x' };
+    tetap k3: Kecil = Kecil { a: 1, b: 3, c: 'x' };
+    cetak(k1 == k2, " ", k1 == k3, " ", k1 != k3);
+    tetap l1: [bil; 3] = [1, 2, 3];
+    tetap l2: [bil; 3] = [1, 2, 3];
+    tetap l3: [bil; 3] = [1, 2, 4];
+    cetak(l1 == l2, " ", l1 == l3, " ", sama(l1, l2), " ", sama(l1, l3));
+    cetak(Pasangan { x: k1, y: l1 } == Pasangan { x: k2, y: l2 });
+    cetak(Orang { nama: "Ani", umur: 3 } == Orang { nama: "Ani", umur: 3 });
+    ub d1: Daftar<teks> = daftar();
+    ub d2: Daftar<teks> = daftar();
+    d1.tambah("satu");
+    d2.tambah("satu");
+    cetak(d1 == d2, " ", panjang(d1));
+    d2.tambah("dua");
+    cetak(d1 == d2, " ", d1 != d2);
+    kembali 0
+}
+"#;
+    assert_eq!(
+        sama_di_dua_mesin("kesetaraan-struktural", program),
+        "benar salah benar\nbenar salah benar salah\nbenar\nbenar\nbenar 1\nsalah benar\n"
+    );
 }
