@@ -1,0 +1,373 @@
+//! Fuzzing tanpa dependensi: program acak hasil mutasi korpus dimasukkan ke
+//! seluruh pipeline (urai, analisis, IR LLVM, VC SMT, penafsir terbatas).
+//! Tidak boleh ada yang panik atau macet; program apa pun hanya boleh
+//! ditolak dengan diagnostik atau berhenti dengan galat runtime.
+//!
+//! Jumlah iterasi bawaan kecil agar `cargo test` tetap cepat. Untuk sesi
+//! panjang:
+//!
+//! ```text
+//! NUSA_FUZZ_ITER=200000 NUSA_FUZZ_BENIH=7 cargo test --release --test fuzz -- --nocapture
+//! ```
+
+mod umum;
+
+use nusa::kompilasi::{self, OpsiMuat};
+use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
+use umum::Acak;
+
+const POTONGAN: &[&str] = &[
+    "fungsi ",
+    "utama",
+    "() -> bil ",
+    "{",
+    "}",
+    "(",
+    ")",
+    "[",
+    "]",
+    ";",
+    ",",
+    ":",
+    "::",
+    ".",
+    "..",
+    "..=",
+    "->",
+    "=",
+    "==",
+    "!=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "<<",
+    ">>",
+    "&",
+    "&ubah ",
+    "!",
+    "dan ",
+    "atau ",
+    "bukan ",
+    "jika ",
+    "selain ",
+    "selama ",
+    "untuk ",
+    "dalam ",
+    "kembali ",
+    "henti",
+    "lanjut",
+    "tetap ",
+    "ubah ",
+    "ub ",
+    "struk ",
+    "enumerasi ",
+    "cocok ",
+    "kasus ",
+    "lainnya ",
+    "takaman ",
+    "tegas ",
+    "perlu ",
+    "jamin ",
+    "invarian ",
+    "sebagai ",
+    "impor ",
+    "benar",
+    "salah",
+    "bil",
+    "bil8",
+    "bil32",
+    "nat",
+    "nat8",
+    "pecah",
+    "huruf",
+    "teks",
+    "log",
+    "Daftar<bil>",
+    "[bil; 3]",
+    "[bil]",
+    "x",
+    "y",
+    "n",
+    "i",
+    "d",
+    "t",
+    "0",
+    "1",
+    "-1",
+    "255",
+    "9223372036854775807",
+    "-9223372036854775808",
+    "18446744073709551615",
+    "1.5",
+    "0.0",
+    "'a'",
+    "'\\n'",
+    "\"halo\"",
+    "\"{x}\"",
+    "\"{\"",
+    "cetak(",
+    "tulis(",
+    "panjang(",
+    "ambil(",
+    "tambah(",
+    "sisip(",
+    "hapus(",
+    "daftar()",
+    "gagal(",
+    "\n",
+    " ",
+    "//",
+    "/*",
+    "*/",
+    "\"",
+    "'",
+    "{x}",
+    "Titik",
+    "Titik { x: 1, y: 2 }",
+    "Arah::Utara",
+    "Pesan::Angka(1)",
+    "\u{0}",
+    "\u{ff}",
+    "é",
+    "🙂",
+];
+
+const BENIH_PROGRAM: &[&str] = &[
+    "fungsi utama() -> bil { kembali 0 }",
+    "struk Titik { x: bil, y: bil }\nenumerasi Arah { Utara, Selatan }\nenumerasi Pesan { Angka(bil), Kosong }\nfungsi utama() -> bil {\n    ubah t: Titik = Titik { x: 1, y: 2 };\n    t.x = t.y + 3;\n    cetak(t.x)\n    kembali 0\n}\n",
+    "fungsi f(a: &ubah [bil; 3], i: bil) { }\nfungsi utama() -> bil {\n    ubah a: [bil; 3] = [1, 2, 3];\n    f(&ubah a, 1);\n    untuk x dalam a { cetak(x) }\n    kembali 0\n}\n",
+    "fungsi utama() -> bil {\n    ub d: Daftar<bil> = daftar();\n    untuk i dalam 0..10 { d.tambah(i * i); }\n    hapus(&ubah d, 0);\n    sisip(&ubah d, 2, 7);\n    cetak(panjang(d), ambil(d, 3), d[1])\n    kembali 0\n}\n",
+    "fungsi g(n: bil) -> bil\n    perlu n >= 0\n    jamin hasil >= 0\n{\n    ubah i: bil = 0;\n    selama i < n invarian i <= n { i = i + 1 }\n    kembali i\n}\nfungsi utama() -> bil { cetak(g(5)) kembali 0 }\n",
+];
+
+fn korpus() -> Vec<String> {
+    let mut k: Vec<String> = BENIH_PROGRAM.iter().map(|s| s.to_string()).collect();
+    let akar = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for dir in ["contoh", "uji/tolak", "bench"] {
+        if let Ok(isi) = std::fs::read_dir(akar.join(dir)) {
+            let mut berkas: Vec<_> = isi.flatten().map(|e| e.path()).collect();
+            berkas.sort();
+            for b in berkas {
+                if b.extension().is_some_and(|e| e == "ns") {
+                    if let Ok(t) = std::fs::read_to_string(&b) {
+                        k.push(t);
+                    }
+                }
+            }
+        }
+    }
+    // Program yang tertanam di uji regresi: sumber variasi yang paling kaya.
+    if let Ok(t) = std::fs::read_to_string(akar.join("tests/regresi.rs")) {
+        for bagian in t.split("r#\"").skip(1) {
+            if let Some((isi, _)) = bagian.split_once("\"#") {
+                if isi.contains("fungsi") {
+                    k.push(isi.to_string());
+                }
+            }
+        }
+    }
+    k
+}
+
+fn mutasi(r: &mut Acak, korpus: &[String]) -> String {
+    let mut s: Vec<u8> = r.pilih(korpus).as_bytes().to_vec();
+    let n = 1 + r.bawah(6);
+    for _ in 0..n {
+        let pos = r.bawah(s.len() + 1);
+        match r.bawah(9) {
+            // Sisipkan potongan sintaks.
+            0..=2 => {
+                let p = r.pilih(POTONGAN).as_bytes();
+                s.splice(pos..pos, p.iter().copied());
+            }
+            // Hapus rentang pendek.
+            3 => {
+                let akhir = (pos + 1 + r.bawah(12)).min(s.len());
+                if pos < akhir {
+                    s.drain(pos..akhir);
+                }
+            }
+            // Ganti satu byte dengan byte acak (bisa memecah UTF-8).
+            4 => {
+                if pos < s.len() {
+                    s[pos] = r.berikut() as u8;
+                }
+            }
+            // Gandakan sepotong program.
+            5 => {
+                let a = r.bawah(s.len() + 1);
+                let b = (a + r.bawah(80)).min(s.len());
+                let salinan = s[a..b].to_vec();
+                s.splice(pos..pos, salinan);
+            }
+            // Sambung dengan potongan program lain.
+            6 => {
+                let lain = r.pilih(korpus).as_bytes();
+                let a = r.bawah(lain.len() + 1);
+                let b = (a + r.bawah(200)).min(lain.len());
+                s.splice(pos..pos, lain[a..b].iter().copied());
+            }
+            // Ganti angka dengan nilai ekstrem.
+            7 => {
+                if let Some(i) = s[pos.min(s.len())..].iter().position(u8::is_ascii_digit) {
+                    let i = pos + i;
+                    let ekstrem = *r.pilih(&[
+                        "0",
+                        "-1",
+                        "64",
+                        "127",
+                        "128",
+                        "255",
+                        "256",
+                        "2147483648",
+                        "9223372036854775807",
+                    ]);
+                    s.splice(i..i + 1, ekstrem.bytes());
+                }
+            }
+            // Potong program.
+            _ => s.truncate(pos),
+        }
+    }
+    String::from_utf8_lossy(&s).into_owned()
+}
+
+/// Jalankan satu masukan melalui seluruh pipeline. Panik apa pun adalah bug.
+/// Mengembalikan `true` bila program lolos analisis (dan karenanya juga
+/// dibangkitkan IR-nya, dibuktikan, dan dijalankan).
+fn uji_satu(teks: &str) -> bool {
+    let opsi = OpsiMuat {
+        boleh_takaman: true,
+    };
+    let Ok(p) = kompilasi::muat_teks("fuzz.ns", teks, opsi) else {
+        return false;
+    };
+    let _ = kompilasi::bangun::ir(&p, true, 0);
+    let _ = kompilasi::bangun::ir(&p, false, 2);
+    let _ = nusa::bukti::periksa(&p.ast, &p.sema, "fuzz.ns");
+    let _ = nusa::tafsir::jalan_uji(&p.ast, &p.sema, 20_000);
+    true
+}
+
+/// Jalankan `f` di utas bertumpukan 256 MiB, sama dengan CLI `nusa`.
+fn dengan_tumpukan(f: impl FnOnce() + Send + 'static) {
+    let h = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(f)
+        .expect("utas fuzz");
+    if let Err(e) = h.join() {
+        panic::resume_unwind(e);
+    }
+}
+
+#[test]
+fn fuzz_pipeline_tidak_panik() {
+    dengan_tumpukan(fuzz_pipeline);
+}
+
+fn fuzz_pipeline() {
+    // VC dibangun tetapi tidak dikirim ke Z3 (cepat dan deterministik).
+    std::env::set_var("NUSA_Z3", "/tidak/ada/z3");
+    let iterasi: usize = std::env::var("NUSA_FUZZ_ITER")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1500);
+    let benih: u64 = std::env::var("NUSA_FUZZ_BENIH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x5EED_1234);
+    let korpus = korpus();
+    assert!(korpus.len() > 20, "korpus terlalu kecil");
+    let mut r = Acak::baru(benih);
+    let lapor_lama = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let mut gagal = Vec::new();
+    let mut lolos = 0usize;
+    for k in 0..iterasi {
+        // Sepertiga masukan adalah program sah hasil generator bertipe (agar
+        // IR, VC, dan penafsir benar-benar teruji, bukan hanya penolakan),
+        // sebagian lagi mutasi dari program tersebut.
+        let t = match k % 6 {
+            0 | 3 => umum::program(&mut r),
+            1 => {
+                let g = vec![umum::program(&mut r)];
+                mutasi(&mut r, &g)
+            }
+            _ => mutasi(&mut r, &korpus),
+        };
+        match panic::catch_unwind(AssertUnwindSafe(|| uji_satu(&t))) {
+            Ok(true) => lolos += 1,
+            Ok(false) => {}
+            Err(_) => {
+                gagal.push(t);
+                if gagal.len() >= 5 {
+                    break;
+                }
+            }
+        }
+    }
+    panic::set_hook(lapor_lama);
+    eprintln!("fuzz: {iterasi} masukan, {lolos} lolos analisis dan dijalankan");
+    if let Some(contoh) = gagal.first() {
+        // Ulangi sekali dengan penanganan panik bawaan agar pesannya tampil.
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            uji_satu(contoh);
+        }));
+        panic!(
+            "{} masukan membuat pipeline panik; contoh terkecil:\n-----\n{}\n-----",
+            gagal.len(),
+            gagal.iter().min_by_key(|s| s.len()).unwrap_or(contoh)
+        );
+    }
+}
+
+#[test]
+fn masukan_patologis_tidak_panik() {
+    dengan_tumpukan(masukan_patologis);
+}
+
+fn masukan_patologis() {
+    let kasus = [
+        String::new(),
+        "\u{0}".repeat(1000),
+        "(".repeat(100_000),
+        "{".repeat(100_000),
+        "[".repeat(50_000) + &"]".repeat(50_000),
+        "fungsi utama() -> bil { kembali ".to_string() + &"-".repeat(100_000) + "1 }",
+        "fungsi utama() -> bil { kembali ".to_string() + &"1 + ".repeat(100_000) + "1 }",
+        "\"".repeat(10_001),
+        "/*".repeat(10_000),
+        "fungsi utama() -> bil { cetak(\"".to_string() + &"{".repeat(10_000) + "\") kembali 0 }",
+        "fungsi utama() -> bil { ubah x: [bil; 99999999999] = [0]; kembali 0 }".to_string(),
+        "fungsi utama() -> bil { kembali 99999999999999999999999999 }".to_string(),
+        "fungsi utama() -> bil { kembali 1 << 64 }".to_string(),
+        "fungsi utama() -> bil { kembali -9223372036854775808 / -1 }".to_string(),
+        "fungsi utama() -> bil { kembali (-9223372036854775807 - 1) % -1 }".to_string(),
+        "fungsi utama() -> bil { takaman { kembali 5 / 0 } }".to_string(),
+        "fungsi utama() -> bil { takaman { kembali 1 << 200 } }".to_string(),
+        "fungsi utama() -> bil { tetap t: teks = \"ab\"; kembali t[5] sebagai bil }".to_string(),
+        "fungsi utama() -> bil { selama benar { } kembali 0 }".to_string(),
+        "fungsi f() -> bil { kembali f() }\nfungsi utama() -> bil { kembali f() }".to_string(),
+        "fungsi utama() -> bil { ".to_string()
+            + &"jika benar { } selain ".repeat(20_000)
+            + "{ } kembali 0 }",
+        "fungsi utama() -> bil { ".to_string()
+            + &"jika benar { } selain ".repeat(999)
+            + "{ } kembali 0 }",
+    ];
+    std::env::set_var("NUSA_Z3", "/tidak/ada/z3");
+    for k in &kasus {
+        let hasil = panic::catch_unwind(AssertUnwindSafe(|| {
+            uji_satu(k);
+        }));
+        let cuplikan: String = k.chars().take(80).collect();
+        assert!(hasil.is_ok(), "panik pada masukan: {cuplikan:?}");
+    }
+}

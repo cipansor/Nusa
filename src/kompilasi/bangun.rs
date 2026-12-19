@@ -111,7 +111,12 @@ pub fn bangun(p: &Program, o: &OpsiBangun) -> Result<HasilBangun, String> {
     jalankan(&mut cmd, "perakitan LLVM")?;
     let rt = objek_runtime(dir.path(), &cc)?;
     let mut taut = Command::new(&cc);
-    taut.arg(&obj).arg(&rt).arg("-o").arg(&o.keluaran);
+    // `-lm`: `%` pada pecah diturunkan LLVM menjadi `fmod`.
+    taut.arg(&obj)
+        .arg(&rt)
+        .arg("-lm")
+        .arg("-o")
+        .arg(&o.keluaran);
     jalankan(&mut taut, "penautan")?;
     let ukuran = std::fs::metadata(&o.keluaran).map(|m| m.len()).unwrap_or(0);
     Ok(HasilBangun {

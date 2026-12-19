@@ -99,6 +99,9 @@ pub(crate) struct Mesin<'a> {
     /// dan hanya `KEDALAMAN_MAKS` yang berlaku.
     alas: usize,
     anggaran: usize,
+    /// Sisa langkah (putaran loop + panggilan) sebelum mesin berhenti.
+    /// Tak terbatas secara bawaan; dibatasi untuk pengujian/fuzzing.
+    bahan_bakar: u64,
     /// Slot semua bingkai aktif. Slot berisi nilai langsung, atau
     /// `Nilai::Kotak` bila variabelnya sudah dipinjam.
     bingkai: Vec<Nilai>,
@@ -121,6 +124,7 @@ impl<'a> Mesin<'a> {
             kedalaman: 0,
             alas: alamat_tumpukan(),
             anggaran,
+            bahan_bakar: u64::MAX,
             bingkai: Vec::with_capacity(256),
             dasar: 0,
             senyap: false,
@@ -131,6 +135,22 @@ impl<'a> Mesin<'a> {
 
     pub fn atur_peta_baris(&mut self, peta: &[(u32, u32)]) {
         self.peta_baris = peta.to_vec();
+    }
+
+    pub fn batasi_langkah(&mut self, langkah: u64) {
+        self.bahan_bakar = langkah;
+    }
+
+    /// Satu langkah: setiap putaran loop dan setiap panggilan fungsi.
+    #[inline(always)]
+    fn langkah(&mut self) -> Hasil<()> {
+        match self.bahan_bakar.checked_sub(1) {
+            Some(n) => {
+                self.bahan_bakar = n;
+                Ok(())
+            }
+            None => Err(galat("batas langkah habis")),
+        }
     }
 
     // ---- titik masuk -----------------------------------------------------
@@ -1349,6 +1369,7 @@ impl<'a> Mesin<'a> {
         let Some(f) = kode.fungsi.get(fi as usize) else {
             return Err(self.mati("fungsi tidak ditemukan"));
         };
+        self.langkah()?;
         if self.kedalaman + 1 >= KEDALAMAN_MAKS
             || self.alas.saturating_sub(alamat_tumpukan()) > self.anggaran
         {
@@ -1362,7 +1383,12 @@ impl<'a> Mesin<'a> {
         if h.is_ok() {
             let lama = self.dasar;
             self.dasar = baru;
-            h = match self.blok(&f.badan) {
+            // `takaman` bersifat leksikal (sama dengan backend LLVM): badan
+            // fungsi yang dipanggil dari dalam blok `takaman` tetap dijaga.
+            let takaman = std::mem::take(&mut self.takaman);
+            let hasil = self.blok(&f.badan);
+            self.takaman = takaman;
+            h = match hasil {
                 Ok(Aliran::Kembali(v)) => {
                     self.dasar = lama;
                     self.bingkai.truncate(baru);
@@ -1571,6 +1597,7 @@ impl<'a> Mesin<'a> {
             }
             S::Selama { kond, badan } => {
                 while self.eks_l(kond)? {
+                    self.langkah()?;
                     match self.blok(badan)? {
                         Aliran::Henti => break,
                         Aliran::Kembali(v) => return Ok(Aliran::Kembali(v)),
@@ -1593,6 +1620,7 @@ impl<'a> Mesin<'a> {
                     if !lanjut {
                         break;
                     }
+                    self.langkah()?;
                     self.ikat(*slot, Nilai::Bulat(i));
                     match self.blok(badan)? {
                         Aliran::Henti => break,
@@ -1625,6 +1653,7 @@ impl<'a> Mesin<'a> {
                     _ => (wadah(Vec::new()), 0, 0),
                 };
                 for i in 0..panjang {
+                    self.langkah()?;
                     let el = self
                         .isi(&data)?
                         .get(mulai + i)

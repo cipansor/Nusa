@@ -20,6 +20,29 @@
 //! [`kompilasi::muat`] (memuat berkas beserta modul `impor`) dan
 //! [`kompilasi::muat_teks`] (memuat sumber dari memori).
 
+// Pencetakan yang tidak panik bila stdout/stderr ditutup lebih dulu
+// (mis. `nusa ir x.ns | head` atau `2>&1 | head`). Makro bawaan `println!`
+// dan `eprintln!` panik pada EPIPE, yang dengan `panic = "abort"` berarti
+// proses mati dengan SIGABRT.
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout().lock(), $($t)*);
+    }};
+}
+macro_rules! outln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout().lock(), $($t)*);
+    }};
+}
+macro_rules! errln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($t)*);
+    }};
+}
+
 pub mod analisis;
 pub mod bukti;
 pub mod cli;

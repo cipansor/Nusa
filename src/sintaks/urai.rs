@@ -14,6 +14,9 @@ pub struct Pengurai<'a> {
     larang_struk_lit: u32,
     larang_compound: u32,
     kedalaman: u32,
+    /// Panjang rantai `selain jika` yang sedang diurai. Rantai bersarang di
+    /// AST, jadi panjangnya dibatasi tersendiri.
+    rantai_jika: u32,
     /// Hanya untuk program sintetis REPL: titik koma pemisah entri boleh
     /// berdiri sendiri. Berkas `.ns` tetap menolak pernyataan kosong.
     abaikan_titik_koma: bool,
@@ -22,6 +25,10 @@ pub struct Pengurai<'a> {
 /// Batas rekursi pengurai. Cukup dalam untuk program nyata, cukup dangkal
 /// agar berkas jahat tidak menghabiskan tumpukan.
 const KEDALAMAN_MAKS: u32 = 64;
+
+/// Batas panjang rantai `jika … selain jika …`. Jauh di atas program nyata;
+/// mencegah berkas jahat membuat analisis kuadratik dan rekursi dalam.
+const RANTAI_JIKA_MAKS: u32 = 1000;
 
 pub struct HasilUrai {
     pub prog: Prog,
@@ -61,6 +68,7 @@ fn urai_dengan(
         larang_struk_lit: 0,
         larang_compound: 0,
         kedalaman: 0,
+        rantai_jika: 0,
         abaikan_titik_koma,
     };
     let prog = p.program();
@@ -123,6 +131,22 @@ impl Pengurai<'_> {
             self.pos += 1;
         }
         t
+    }
+
+    /// Pemulihan setelah rantai `selain jika` melewati batas: sisa rantai
+    /// dilewati secara iteratif (tanpa rekursi) agar penguraian berlanjut.
+    fn lewati_rantai_jika(&mut self) {
+        while self.makan(&Tok::Jika) {
+            let _ = self.kondisi();
+            let _ = self.blok();
+            if !self.makan(&Tok::Selain) {
+                return;
+            }
+            if self.intip() != &Tok::Jika {
+                let _ = self.blok();
+                return;
+            }
+        }
     }
 
     fn makan(&mut self, t: &Tok) -> bool {
@@ -589,11 +613,31 @@ impl Pengurai<'_> {
                 let kond = self.kondisi();
                 let maka = self.blok();
                 let lain = if self.makan(&Tok::Selain) {
-                    if self.intip() == &Tok::Jika {
+                    if self.intip() == &Tok::Jika && self.rantai_jika >= RANTAI_JIKA_MAKS {
                         let sp2 = self.intip_span();
-                        let dalam = self.stmt()?;
+                        self.diag.push(
+                            Diagnostik::galat(
+                                self.berkas,
+                                sp2,
+                                format!(
+                                    "rantai `selain jika` terlalu panjang (batas {})",
+                                    RANTAI_JIKA_MAKS
+                                ),
+                                "E0115",
+                            )
+                            .saran(
+                                "gunakan `cocok`, tabel larik, atau pecah menjadi beberapa fungsi",
+                            ),
+                        );
+                        self.lewati_rantai_jika();
+                        None
+                    } else if self.intip() == &Tok::Jika {
+                        let sp2 = self.intip_span();
+                        self.rantai_jika += 1;
+                        let dalam = self.stmt();
+                        self.rantai_jika -= 1;
                         Some(Block {
-                            stmts: vec![dalam],
+                            stmts: vec![dalam?],
                             span: sp2,
                         })
                     } else {
@@ -1012,7 +1056,7 @@ impl Pengurai<'_> {
     }
 
     fn kali(&mut self) -> Expr {
-        let mut kiri = self.uner();
+        let mut kiri = self.konversi();
         loop {
             let op = match self.intip() {
                 Tok::Bintang => BinOp::Kali,
@@ -1024,7 +1068,7 @@ impl Pengurai<'_> {
                 return kiri;
             }
             let sp = self.maju().1;
-            let kanan = self.uner();
+            let kanan = self.konversi();
             let span = kiri.span.gabung(&kanan.span).gabung(&sp);
             kiri = Expr {
                 id: self.id_baru(),
@@ -1032,6 +1076,24 @@ impl Pengurai<'_> {
                 kind: ExprKind::Biner(op, Box::new(kiri), Box::new(kanan)),
             };
         }
+    }
+
+    /// `x sebagai T`: lebih lemah dari operator uner, lebih kuat dari `*`,
+    /// seperti `as` di Rust (`-1 sebagai pecah` = `(-1) sebagai pecah`).
+    fn konversi(&mut self) -> Expr {
+        let mut e = self.uner();
+        while self.makan(&Tok::Sebagai) {
+            let ty = self.tipe();
+            e = Expr {
+                id: self.id_baru(),
+                span: e.span,
+                kind: ExprKind::Sebagai {
+                    nilai: Box::new(e),
+                    ty,
+                },
+            };
+        }
+        e
     }
 
     fn uner(&mut self) -> Expr {
@@ -1134,7 +1196,7 @@ impl Pengurai<'_> {
                 }
                 Tok::LBracket => {
                     let sp = self.maju().1;
-                    let idx = self.ekspresi();
+                    let idx = self.ekspresi_terkurung();
                     let akhir = self.harap(Tok::RBracket, "indeks").unwrap_or(sp);
                     let span = e.span.gabung(&akhir);
                     e = Expr {
@@ -1199,22 +1261,18 @@ impl Pengurai<'_> {
                         };
                     }
                 }
-                Tok::Sebagai => {
-                    self.maju();
-                    let ty = self.tipe();
-                    let span = e.span;
-                    e = Expr {
-                        id: self.id_baru(),
-                        span,
-                        kind: ExprKind::Sebagai {
-                            nilai: Box::new(e),
-                            ty,
-                        },
-                    };
-                }
                 _ => return e,
             }
         }
+    }
+
+    /// Ekspresi di dalam pembatas (`( )`, `[ ]`, argumen): literal struk
+    /// boleh lagi walau sedang di kondisi `jika`/`selama`, seperti Rust.
+    fn ekspresi_terkurung(&mut self) -> Expr {
+        let larang = std::mem::take(&mut self.larang_struk_lit);
+        let e = self.ekspresi();
+        self.larang_struk_lit = larang;
+        e
     }
 
     fn argumen(&mut self) -> Vec<Expr> {
@@ -1223,7 +1281,7 @@ impl Pengurai<'_> {
             return args;
         }
         loop {
-            args.push(self.ekspresi());
+            args.push(self.ekspresi_terkurung());
             if !self.makan(&Tok::Koma) {
                 break;
             }
@@ -1240,7 +1298,7 @@ impl Pengurai<'_> {
             return None;
         }
         self.maju();
-        let e = self.ekspresi();
+        let e = self.ekspresi_terkurung();
         self.harap(Tok::RPar, "akhir muatan varian");
         Some(Box::new(e))
     }
@@ -1426,6 +1484,7 @@ impl Pengurai<'_> {
             larang_struk_lit: self.larang_struk_lit,
             larang_compound: self.larang_compound,
             kedalaman: self.kedalaman,
+            rantai_jika: self.rantai_jika,
             abaikan_titik_koma: false,
         };
         let e = sub.ekspresi();
@@ -1525,7 +1584,7 @@ impl Pengurai<'_> {
             }
             Tok::LPar => {
                 self.maju();
-                let e = self.ekspresi();
+                let e = self.ekspresi_terkurung();
                 self.harap(Tok::RPar, "kurung tutup");
                 e
             }
@@ -1534,7 +1593,7 @@ impl Pengurai<'_> {
                 let mut isi = Vec::new();
                 if !self.makan(&Tok::RBracket) {
                     loop {
-                        isi.push(self.ekspresi());
+                        isi.push(self.ekspresi_terkurung());
                         if !self.makan(&Tok::Koma) {
                             break;
                         }

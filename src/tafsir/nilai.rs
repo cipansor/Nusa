@@ -104,11 +104,9 @@ pub(crate) fn fmt_pecah(v: f64) -> String {
         };
     }
     if v.is_nan() {
-        return if v.is_sign_negative() {
-            "-nan".into()
-        } else {
-            "nan".into()
-        };
+        // Tanpa tanda: bit tanda NaN bergantung pada perangkat keras dan
+        // pelipatan konstanta (lihat `nusa_tulis_pecah` di runtime).
+        return "nan".into();
     }
     if v.is_infinite() {
         return if v > 0.0 { "inf".into() } else { "-inf".into() };

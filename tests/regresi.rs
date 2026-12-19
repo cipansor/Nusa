@@ -4057,3 +4057,205 @@ fungsi utama() -> bil {
         "benar salah benar\nbenar salah benar salah\nbenar\nbenar\nbenar 1\nsalah benar\n"
     );
 }
+
+// ---- temuan uji diferensial (tests/diferensial.rs) -------------------------
+
+/// Jalankan di penafsir dan (bila ada perakit) sebagai biner; kode keluar,
+/// stdout, dan baris galat `Nusa:` harus sama. Mengembalikan milik penafsir.
+fn perilaku_dua_mesin(
+    nama: &str,
+    isi: &str,
+    opsi: &[&str],
+    opsi_bangun: &[&str],
+) -> (Option<i32>, String, String) {
+    fn ringkas(o: &Output) -> (Option<i32>, String, String) {
+        let galat: Vec<String> = teks_galat(o)
+            .lines()
+            .filter(|l| l.starts_with("Nusa:"))
+            .map(str::to_string)
+            .collect();
+        (o.status.code(), teks_keluar(o), galat.join("\n"))
+    }
+    let d = dir(nama);
+    let f = tulis(&d, "program.ns", isi);
+    let mut a = vec!["jalan"];
+    a.extend_from_slice(opsi);
+    a.push(f.to_str().unwrap());
+    let tafsir = ringkas(&jalankan(&a));
+    if ada_llc() {
+        let biner = d.join("program");
+        let mut a = vec!["bangun"];
+        a.extend_from_slice(opsi);
+        a.extend_from_slice(opsi_bangun);
+        a.extend_from_slice(&[f.to_str().unwrap(), "-o", biner.to_str().unwrap()]);
+        let b = jalankan(&a);
+        assert!(
+            b.status.success(),
+            "{nama}: bangun gagal:\n{}",
+            teks_galat(&b)
+        );
+        let run = Command::new(&biner).output().unwrap();
+        assert_eq!(tafsir, ringkas(&run), "{nama}: penafsir != biner");
+    }
+    tafsir
+}
+
+#[test]
+fn negasi_dan_sisa_pecah_dikompilasi() {
+    // Dulu: `fsub double 0, x` (IR tidak sah) dan `fmod` tanpa `-lm`.
+    let k = sama_di_dua_mesin(
+        "negasi_sisa_pecah",
+        r#"fungsi utama() -> bil {
+    ubah x: pecah = 2.5;
+    cetak(-x, " ", -(0.0), " ", 7.5 % 2.0, " ", -(x % 1.0))
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "-2.5 -0 1.5 -0.5\n");
+}
+
+#[test]
+fn konversi_antar_tanda_dijaga_di_kedua_mesin() {
+    // Dulu biner membungkus diam-diam (`bitcast`/`sext` tanpa penjaga).
+    for (ekspr, ok) in [
+        ("(b sebagai nat)", false),
+        ("(n sebagai bil)", false),
+        ("(k sebagai nat)", false),
+        ("((b + 10) sebagai nat)", true),
+    ] {
+        let src = format!(
+            "fungsi utama() -> bil {{\n    ubah b: bil = -3;\n    ubah n: nat = 9223372036854775807;\n    n += 1;\n    ubah k: bil8 = -1;\n    cetak({ekspr})\n    kembali 0\n}}\n"
+        );
+        let (kode, keluar, galat) = perilaku_dua_mesin("konversi_tanda", &src, &[], &[]);
+        if ok {
+            assert_eq!((kode, keluar.as_str()), (Some(0), "7\n"), "{ekspr}");
+        } else {
+            assert_eq!(kode, Some(1), "{ekspr}");
+            assert!(galat.contains("luber"), "{ekspr}: {galat}");
+        }
+    }
+}
+
+#[test]
+fn ergonomi_literal_kurung_dan_presedensi_sebagai() {
+    let k = sama_di_dua_mesin(
+        "ergonomi_literal",
+        r#"struk T { x: bil }
+fungsi utama() -> bil {
+    ubah t = T { x: 1 };
+    ubah v: bil8 = 5;
+    ubah a: nat8 = 128 >> 2;
+    jika (t == T { x: 1 }) { cetak("struk") }
+    cetak(0 - v, " ", 1 < v, " ", a, " ", -1 sebagai pecah, " ", -v sebagai bil)
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "struk\n-5 benar 32 -1 -5\n");
+}
+
+#[test]
+fn iterasi_rujukan_dan_pinjaman_dua_fase() {
+    let k = sama_di_dua_mesin(
+        "dua_fase",
+        r#"fungsi jumlah(p: &[bil; 3]) -> bil {
+    ubah s = 0;
+    untuk e dalam p { s += e }
+    kembali s
+}
+fungsi isi(d: &ubah Daftar<bil>) -> bil {
+    tambah(d, 7)
+    kembali panjang(d)
+}
+fungsi utama() -> bil {
+    ubah l = [1, 2, 3];
+    ubah d: Daftar<bil> = daftar();
+    tambah(&ubah d, panjang(d))
+    tambah(&ubah d, d[0] + 10)
+    d.tambah(panjang(d))
+    cetak(jumlah(&l), " ", isi(&ubah d), " ", panjang(d), " ", d[1])
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "6 4 4 10\n");
+}
+
+#[test]
+fn pinjaman_dua_fase_tetap_menolak_alias() {
+    periksa(
+        "dua_fase_alias",
+        "fungsi f(a: &ubah Daftar<bil>, b: &Daftar<bil>) -> bil { kembali 0 }\nfungsi utama() -> bil {\n    ubah d: Daftar<bil> = daftar();\n    tetap x = f(&ubah d, &d);\n    kembali x\n}\n",
+        "E0333",
+    );
+    periksa(
+        "dua_fase_pindah",
+        "fungsi f(a: &ubah Daftar<bil>, b: Daftar<bil>) -> bil { kembali 0 }\nfungsi utama() -> bil {\n    ubah d: Daftar<bil> = daftar();\n    tetap x = f(&ubah d, d);\n    kembali x\n}\n",
+        "E0331",
+    );
+    // Dulu lolos: penerima metode dipindahkan oleh argumennya sendiri.
+    periksa(
+        "metode_penerima_pindah",
+        "fungsi g(d: Daftar<bil>) -> bil { kembali panjang(d) }\nfungsi utama() -> bil {\n    ubah d: Daftar<bil> = daftar();\n    d.tambah(g(d))\n    kembali 0\n}\n",
+        "E0331",
+    );
+}
+
+#[test]
+fn nan_tanpa_tanda_dan_tidak_sama_nan_benar() {
+    // Tanda NaN bergantung pada perangkat keras/pelipatan konstanta; `!=`
+    // terhadap NaN harus `benar` (dulu biner memakai `fcmp one`).
+    let k = sama_di_dua_mesin(
+        "nan",
+        r#"fungsi utama() -> bil {
+    ubah z: pecah = 0.0;
+    tetap n = z / z;
+    cetak(n, " ", 0.0 / 0.0, " ", n != n, " ", 1.0 != n, " ", n == n)
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "nan nan benar benar salah\n");
+}
+
+#[test]
+fn takaman_terdefinisi_dan_leksikal_di_kedua_mesin() {
+    // Di `takaman`: luber membungkus (dulu `nsw` = poison di -O2), geser
+    // ekstrem terdefinisi, konversi pecah jenuh, bagi nol tetap galat.
+    // Fungsi yang dipanggil dari dalam `takaman` tetap dijaga (dulu
+    // penafsir mematikan penjaganya juga).
+    let src = r#"fungsi f() -> nat8 {
+    ubah x: nat8 = 200;
+    kembali x + x
+}
+fungsi utama() -> bil {
+    ubah a: bil8 = -100;
+    ubah n: nat8 = 200;
+    ubah b: bil = -5;
+    ubah k: bil = 70;
+    ubah g: pecah = 300.7;
+    takaman {
+        cetak(a + a, " ", n * n, " ", b << k, " ", b >> 3, " ", n >> 9, " ", g sebagai bil8)
+    }
+    takaman {
+        cetak(f())
+    }
+    kembali 0
+}
+"#;
+    for opt in ["0", "2"] {
+        let (kode, keluar, galat) = perilaku_dua_mesin(
+            "takaman_terdefinisi",
+            src,
+            &["--boleh-takaman"],
+            &["--opt", opt],
+        );
+        assert_eq!(kode, Some(1));
+        assert_eq!(keluar, "56 64 0 -1 0 44\n");
+        assert!(
+            galat.contains("luber") && galat.contains("baris 3"),
+            "{galat}"
+        );
+    }
+}

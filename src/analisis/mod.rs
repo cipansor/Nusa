@@ -96,6 +96,9 @@ struct FungsiCtx {
     dalam_selama: u32,
     dalam_jamin: bool,
     keluar_loop: Vec<KeluarLoop>,
+    /// Pinjaman `&ubah` argumen yang masih "dipesan" (dua fase): bertindak
+    /// sebagai pinjaman baca sampai semua argumen panggilan dievaluasi.
+    dua_fase: Vec<(u64, usize, Span, String)>,
 }
 
 #[derive(Default)]
@@ -615,6 +618,7 @@ impl Sema {
             dalam_selama: 0,
             dalam_jamin: false,
             keluar_loop: Vec::new(),
+            dua_fase: Vec::new(),
         };
         for p in &f.params {
             ctx.id_berikut += 1;
@@ -1773,6 +1777,11 @@ impl Pemeriksa<'_> {
                 // bisa merealokasi buffer sementara kode native masih memakai
                 // pointer lama (use-after-free).
                 let wadah_tempat = self.tempat(wadah);
+                // Rujukan ke wadah (`p: &[bil; 3]`) diiterasi seperti wadahnya.
+                let tw = match tw {
+                    Ty::Ref { dalam, .. } => *dalam,
+                    lain => lain,
+                };
                 let elemen = match &tw {
                     Ty::Array(t, _) => (**t).clone(),
                     Ty::Irisan(t) => (**t).clone(),
@@ -2092,6 +2101,22 @@ impl Pemeriksa<'_> {
         }
     }
 
+    /// Tipe dua operan biner yang harus bertipe sama. Bila konteks tidak
+    /// menentukan tipe dan operand kiri hanya literal (`0 - x`, `1 < n`),
+    /// operand kanan dianalisis lebih dulu sehingga literal mengikuti
+    /// tipenya (aman: literal tidak memindah atau meminjam apa pun).
+    fn dua_operan(&mut self, a: &Expr, b: &Expr, harap: Option<&Ty>) -> (Ty, Ty) {
+        if harap.is_none() && literal_bulat(a) && !literal_bulat(b) {
+            let tb = self.eks(b, None);
+            let ta = self.eks(a, Some(&tb));
+            (ta, tb)
+        } else {
+            let ta = self.eks(a, harap);
+            let tb = self.eks(b, Some(&ta));
+            (ta, tb)
+        }
+    }
+
     fn eks(&mut self, e: &Expr, harap: Option<&Ty>) -> Ty {
         let t = self.eks_dalam(e, harap);
         self.catat_tipe(e.id, t.clone());
@@ -2213,8 +2238,7 @@ impl Pemeriksa<'_> {
                         Ty::Log
                     }
                     BinOp::Sama | BinOp::TidakSama => {
-                        let ta = self.eks(a, None);
-                        let tb = self.eks(b, Some(&ta));
+                        let (ta, tb) = self.dua_operan(a, b, None);
                         let setara = ta == tb;
                         if !setara {
                             self.galat(
@@ -2237,15 +2261,17 @@ impl Pemeriksa<'_> {
                         Ty::Log
                     }
                     BinOp::Kecil | BinOp::KecilSama | BinOp::Besar | BinOp::BesarSama => {
-                        let ta = self.eks(a, None);
-                        let tb = self.eks(b, Some(&ta));
+                        let (ta, tb) = self.dua_operan(a, b, None);
                         if ta != tb || !(self.angka(&ta) || ta == Ty::Teks) {
                             self.galat(e.span, format!("operator `{}` memerlukan dua nilai bertipe sama (angka atau teks)", op.simbol()), "E0326");
                         }
                         Ty::Log
                     }
                     BinOp::GeserKiri | BinOp::GeserKanan => {
-                        let ta = self.eks(a, None);
+                        // Seperti `+`: operan kiri literal mengikuti tipe
+                        // yang diharapkan konteks (`ubah a: nat8 = 1 << 3`).
+                        let h = harap.filter(|t| self.bulat(t)).cloned();
+                        let ta = self.eks(a, h.as_ref());
                         let tb = self.eks(b, Some(&ta));
                         if !self.bulat(&ta) || !self.bulat(&tb) {
                             self.galat(
@@ -2264,8 +2290,7 @@ impl Pemeriksa<'_> {
                         ta
                     }
                     _ => {
-                        let ta = self.eks(a, harap);
-                        let tb = self.eks(b, Some(&ta));
+                        let (ta, tb) = self.dua_operan(a, b, harap);
                         if ta != tb {
                             self.galat(
                                 b.span,
@@ -2826,6 +2851,20 @@ impl Pemeriksa<'_> {
                 "E0336",
             );
         }
+        // Penerima dipesan (dua fase) selama argumen dievaluasi: boleh
+        // dibaca, tetapi tidak boleh dipindah (`d.tambah(g(d))`).
+        let kedalaman = self.ctx.kedalaman;
+        let daftar_pinjaman = self.ctx.pinjaman.entry(tempat.id).or_default();
+        daftar_pinjaman.push(Pinjaman {
+            ubah: false,
+            oleh: None,
+            jalur: String::new(),
+            kedalaman,
+        });
+        let pos = daftar_pinjaman.len() - 1;
+        self.ctx
+            .dua_fase
+            .push((tempat.id, pos, args[0].span, tempat.akar.clone()));
         let elemen = match &tempat.ty {
             Ty::Daftar(t) => (**t).clone(),
             Ty::Ref { ubah: true, dalam } => match &**dalam {
@@ -2898,7 +2937,101 @@ impl Pemeriksa<'_> {
         Ty::Kosong
     }
 
-    fn panggil(&mut self, e: &Expr, nama_awal: &str, args: &[Expr], harap: Option<&Ty>) -> Ty {
+    /// Pemeriksaan panggilan dengan aturan umur pinjaman argumen:
+    ///
+    /// * Dua fase: `&ubah x` sebagai argumen baru aktif setelah semua
+    ///   argumen dievaluasi, jadi `tambah(&ubah d, panjang(d))` sah, tetapi
+    ///   `f(&ubah d, &d)` dan `f(&ubah d, d)` tetap ditolak.
+    /// * Fungsi tidak pernah mengembalikan pinjaman, sehingga pinjaman
+    ///   sementara milik argumen berakhir bersama panggilannya
+    ///   (`cetak(f(&ubah d), panjang(d))` sah).
+    fn panggil(&mut self, e: &Expr, nama: &str, args: &[Expr], harap: Option<&Ty>) -> Ty {
+        let awal: HashMap<u64, usize> = self
+            .ctx
+            .pinjaman
+            .iter()
+            .map(|(id, d)| (*id, d.len()))
+            .collect();
+        let fase = self.ctx.dua_fase.len();
+        let t = self.panggil_dalam(e, nama, args, harap);
+        let pesanan: Vec<_> = self.ctx.dua_fase.drain(fase..).collect();
+        for (id, pos, span, akar) in &pesanan {
+            // Pesanan lain atas variabel yang sama sudah dilaporkan saat
+            // dibuat (E0333), jadi tidak dihitung lagi di sini.
+            let lain: Vec<usize> = pesanan
+                .iter()
+                .filter(|q| q.0 == *id && q.1 > *pos)
+                .map(|q| q.1)
+                .collect();
+            self.aktifkan_ubah(*id, *pos, *span, akar, &lain);
+        }
+        if !mengandung_pinjaman(&t) && !matches!(t, Ty::Irisan(_)) {
+            for (id, d) in self.ctx.pinjaman.iter_mut() {
+                let batas = awal.get(id).copied().unwrap_or(0);
+                let mut i = 0;
+                d.retain(|p| {
+                    i += 1;
+                    i <= batas || p.oleh.is_some()
+                });
+            }
+        }
+        t
+    }
+
+    /// Argumen `&ubah x` yang baru dievaluasi: turunkan pinjamannya menjadi
+    /// baca selama argumen berikutnya dievaluasi.
+    fn tunda_ubah(&mut self, a: &Expr) {
+        let ExprKind::Alamat { ubah: true, dasar } = &a.kind else {
+            return;
+        };
+        let Some(t) = self.tempat(dasar) else {
+            return;
+        };
+        if let Some(d) = self.ctx.pinjaman.get_mut(&t.id) {
+            if let Some(pos) = d.len().checked_sub(1) {
+                if d[pos].ubah && d[pos].oleh.is_none() {
+                    d[pos].ubah = false;
+                    self.ctx.dua_fase.push((t.id, pos, a.span, t.akar));
+                }
+            }
+        }
+    }
+
+    fn aktifkan_ubah(&mut self, id: u64, pos: usize, span: Span, akar: &str, abaikan: &[usize]) {
+        let Some(d) = self.ctx.pinjaman.get_mut(&id) else {
+            return;
+        };
+        if pos >= d.len() {
+            return;
+        }
+        d[pos].ubah = true;
+        // Pinjaman lain atas variabel yang sama dari argumen sesudahnya
+        // masih hidup saat fungsi dipanggil: dua jalan ke data yang sama.
+        let berikut = (pos + 1..d.len()).find(|i| !abaikan.contains(i));
+        if let Some(p) = berikut.map(|i| &d[i]) {
+            let lain = match (&p.oleh, p.ubah) {
+                (Some(v), _) => format!("`&{}` yang disimpan di `{}`", akar, v),
+                (None, true) => format!("`&ubah {}` sementara", akar),
+                (None, false) => format!("`&{}` sementara", akar),
+            };
+            self.galat(
+                span,
+                format!(
+                    "tidak dapat meminjam `&ubah {}` karena sudah ada {}",
+                    akar, lain
+                ),
+                "E0333",
+            );
+        }
+    }
+
+    fn panggil_dalam(
+        &mut self,
+        e: &Expr,
+        nama_awal: &str,
+        args: &[Expr],
+        harap: Option<&Ty>,
+    ) -> Ty {
         let mut nama = nama_awal.to_string();
         let metode = nama.starts_with("__metode__");
         if metode {
@@ -2961,6 +3094,7 @@ impl Pemeriksa<'_> {
                         self.ctx.jangan_pindah = 0;
                         let t = self.eks(a, Some(p));
                         self.ctx.jangan_pindah = simpan;
+                        self.tunda_ubah(a);
                         if !self.cocok(p, &t) {
                             self.galat(
                                 a.span,
@@ -3049,6 +3183,7 @@ impl Pemeriksa<'_> {
                 self.ctx.jangan_pindah += 1;
                 let t0 = self.eks(&args[0], None);
                 self.ctx.jangan_pindah -= 1;
+                self.tunda_ubah(&args[0]);
                 let elemen = match &t0 {
                     Ty::Ref { ubah: true, dalam } => match &**dalam {
                         Ty::Daftar(t) => (**t).clone(),
@@ -3100,6 +3235,7 @@ impl Pemeriksa<'_> {
                 self.ctx.jangan_pindah += 1;
                 let t0 = self.eks(&args[0], None);
                 self.ctx.jangan_pindah -= 1;
+                self.tunda_ubah(&args[0]);
                 let elemen = match &t0 {
                     Ty::Ref { ubah: true, dalam } => match &**dalam {
                         Ty::Daftar(t) => (**t).clone(),
@@ -3162,6 +3298,7 @@ impl Pemeriksa<'_> {
                 self.ctx.jangan_pindah += 1;
                 let t0 = self.eks(&args[0], None);
                 self.ctx.jangan_pindah -= 1;
+                self.tunda_ubah(&args[0]);
                 let sah = matches!(
                     &t0,
                     Ty::Ref { ubah: true, dalam } if matches!(&**dalam, Ty::Daftar(_))
@@ -3285,6 +3422,27 @@ impl Pemeriksa<'_> {
                 Ty::Kosong
             }
         }
+    }
+}
+
+/// Ekspresi yang hanya berisi literal bilangan bulat (`3`, `-1`, `2 * 8`):
+/// tipenya bebas mengikuti operand lain.
+fn literal_bulat(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Bil(_) => true,
+        ExprKind::Uner(UnOp::Neg, x) => literal_bulat(x),
+        ExprKind::Biner(
+            BinOp::Tambah
+            | BinOp::Kurang
+            | BinOp::Kali
+            | BinOp::Bagi
+            | BinOp::Sisa
+            | BinOp::GeserKiri
+            | BinOp::GeserKanan,
+            a,
+            b,
+        ) => literal_bulat(a) && literal_bulat(b),
+        _ => false,
     }
 }
 

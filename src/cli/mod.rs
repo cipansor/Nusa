@@ -33,7 +33,7 @@ pub fn utama_dengan_tumpukan() -> i32 {
     {
         Ok(h) => h.join().unwrap_or(101),
         Err(e) => {
-            eprintln!("nusa: gagal membuat utas utama: {}", e);
+            errln!("nusa: gagal membuat utas utama: {}", e);
             2
         }
     }
@@ -52,13 +52,13 @@ pub fn utama(arg: &[String]) -> i32 {
         Ok(o) => o,
         Err(g) => {
             let (p, q) = warna();
-            eprintln!("{}galat{}: {}", p, q, g.pesan);
+            errln!("{}galat{}: {}", p, q, g.pesan);
             if let Some(s) = g.saran {
-                eprintln!("  {}bantuan{}: {}", p, q, s);
+                errln!("  {}bantuan{}: {}", p, q, s);
             }
             match g.perintah {
-                Some(c) => eprintln!("  lihat `nusa {} --bantuan`", c.nama()),
-                None => eprintln!("  lihat `nusa bantuan`"),
+                Some(c) => errln!("  lihat `nusa {} --bantuan`", c.nama()),
+                None => errln!("  lihat `nusa bantuan`"),
             }
             return 2;
         }
@@ -69,7 +69,7 @@ pub fn utama(arg: &[String]) -> i32 {
             0
         }
         Perintah::Versi => {
-            println!("nusa {}", crate::VERSI);
+            outln!("nusa {}", crate::VERSI);
             0
         }
         Perintah::Repl => repl::Sesi::baru().jalankan(),
@@ -126,11 +126,11 @@ fn periksa(o: &Opsi) -> i32 {
     match muat(o) {
         Ok(p) => {
             if !o.senyap {
-                println!(
+                outln!(
                     "nusa: `{}` lolos pemeriksaan tipe, kepemilikan, dan peminjaman",
                     p.berkas
                 );
-                println!(
+                outln!(
                     "  {} fungsi, {} struk, {} enumerasi",
                     p.ast.fungsi.len(),
                     p.ast.struk.len(),
@@ -146,7 +146,7 @@ fn periksa(o: &Opsi) -> i32 {
 fn cetak_ir(o: &Opsi) -> i32 {
     match muat(o) {
         Ok(p) => {
-            print!("{}", bangun::ir(&p, !o.bebas_jaga, o.opt));
+            out!("{}", bangun::ir(&p, !o.bebas_jaga, o.opt));
             0
         }
         Err(k) => k,
@@ -159,11 +159,12 @@ fn butuh_z3() -> bool {
         return true;
     }
     let (p, q) = warna();
-    eprintln!(
+    errln!(
         "{}galat{}: `z3` tidak ditemukan di PATH (atau setel NUSA_Z3)",
-        p, q
+        p,
+        q
     );
-    eprintln!("  bantuan: pasang Z3, mis. `apt install z3` atau `brew install z3`");
+    errln!("  bantuan: pasang Z3, mis. `apt install z3` atau `brew install z3`");
     false
 }
 
@@ -193,7 +194,7 @@ fn izinkan_bebas_jaga(p: &Program) -> Result<(), i32> {
     let lap = bukti::periksa(&p.ast, &p.sema, &p.berkas);
     lap.cetak();
     if !lap.semua_terbukti() {
-        eprintln!(
+        errln!(
             "nusa: `--bebas-jaga` ditolak: masih ada tugas yang belum terbukti atau fungsi yang dilewati"
         );
         return Err(1);
@@ -216,7 +217,7 @@ fn bangun_ke(o: &Opsi, keluaran: PathBuf) -> Result<(Program, bangun::HasilBangu
         Ok(h) => Ok((p, h)),
         Err(e) => {
             let (a, b) = warna();
-            eprintln!("{}galat{}: {}", a, b, e);
+            errln!("{}galat{}: {}", a, b, e);
             Err(2)
         }
     }
@@ -232,7 +233,7 @@ fn bangun_perintah(o: &Opsi) -> i32 {
         Ok((p, h)) => {
             if !o.senyap {
                 let _ = std::io::stdout().flush();
-                println!(
+                outln!(
                     "nusa: `{}` -> `{}` ({} fungsi, {:.1} KB, {} ms{})",
                     p.berkas,
                     h.keluaran.display(),
@@ -252,7 +253,7 @@ fn jalankan(o: &Opsi) -> i32 {
     let dir = match kompilasi::tmp::TempDir::baru("nusa-jalankan") {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("nusa: gagal membuat direktori sementara: {}", e);
+            errln!("nusa: gagal membuat direktori sementara: {}", e);
             return 2;
         }
     };
@@ -264,7 +265,7 @@ fn jalankan(o: &Opsi) -> i32 {
     match Command::new(&keluar).status() {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
-            eprintln!("nusa: gagal menjalankan biner: {}", e);
+            errln!("nusa: gagal menjalankan biner: {}", e);
             2
         }
     }
@@ -301,7 +302,7 @@ fn baru(o: &Opsi) -> i32 {
     };
     if let Some(d) = &dir {
         if let Err(e) = std::fs::create_dir(d) {
-            eprintln!(
+            errln!(
                 "nusa: tidak dapat membuat direktori `{}`: {}",
                 d.display(),
                 e
@@ -324,13 +325,13 @@ fn baru(o: &Opsi) -> i32 {
         .open(&jalur)
         .and_then(|mut f| f.write_all(isi.as_bytes()));
     if let Err(e) = tulis {
-        eprintln!("nusa: tidak dapat membuat `{}`: {}", tampil, e);
+        errln!("nusa: tidak dapat membuat `{}`: {}", tampil, e);
         return 2;
     }
-    println!("nusa: program baru dibuat di `{}`", tampil);
+    outln!("nusa: program baru dibuat di `{}`", tampil);
     match &dir {
-        Some(d) => println!("  coba:  cd {} && nusa utama.ns", d.display()),
-        None => println!("  coba:  nusa {}", tampil),
+        Some(d) => outln!("  coba:  cd {} && nusa utama.ns", d.display()),
+        None => outln!("  coba:  nusa {}", tampil),
     }
     0
 }
@@ -402,13 +403,13 @@ nusa versi                tampilkan versi"
         }
     });
     if let Some(r) = rinci {
-        println!("{}", r);
+        outln!("{}", r);
         return;
     }
     if let Some(t) = topik {
-        eprintln!("nusa: tidak ada bantuan untuk `{}`\n", t);
+        errln!("nusa: tidak ada bantuan untuk `{}`\n", t);
     }
-    println!(
+    outln!(
         "Nusa {} — bahasa pemrograman sistem berbahasa Indonesia
 
 PEMAKAIAN:

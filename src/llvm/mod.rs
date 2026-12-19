@@ -1032,9 +1032,15 @@ impl<'a> Codegen<'a> {
     }
 
     fn jaga(&mut self, kondisi: &str, kode: i32, baris: u32) {
-        if !self.jaga_aktif() {
-            return;
+        if self.jaga_aktif() {
+            self.jaga_selalu(kondisi, kode, baris);
         }
+    }
+
+    /// Penjaga yang tetap dipasang di `takaman`/`--bebas-jaga`: untuk operasi
+    /// yang tanpa penjaga menjadi perilaku tak terdefinisi di LLVM (bagi nol,
+    /// `MIN / -1`), sama dengan penafsir.
+    fn jaga_selalu(&mut self, kondisi: &str, kode: i32, baris: u32) {
         let lo = self.lbl("jaga.ok");
         let lg = self.lbl("jaga.gagal");
         self.emit(&format!("br i1 {}, label %{}, label %{}", kondisi, lo, lg));
@@ -1480,6 +1486,16 @@ impl<'a> Codegen<'a> {
                             ty: Ty::Log,
                         }
                     }
+                    UnOp::Neg if v.ty == Ty::Pecah => {
+                        // `fneg` (bukan `0 - x`): tanda nol ikut terbalik,
+                        // sama dengan penafsir.
+                        let r = self.tmp();
+                        self.emit(&format!("{} = fneg double {}", r, v.reg));
+                        Val {
+                            reg: r,
+                            ty: Ty::Pecah,
+                        }
+                    }
                     UnOp::Neg => self.arits(
                         BinOp::Kurang,
                         &Val {
@@ -1700,10 +1716,19 @@ impl<'a> Codegen<'a> {
                     self.jaga(&aman, 1, baris);
                     Val { reg: v, ty }
                 } else {
+                    // `--bebas-jaga`: luber sudah dibuktikan mustahil, jadi
+                    // `nsw`/`nuw` sah dan membantu optimasi. Di `takaman`
+                    // luber tidak terbukti: bungkus (seperti penafsir),
+                    // jangan jadikan poison.
+                    let flag = if self.takaman > 0 {
+                        String::new()
+                    } else {
+                        format!(" n{}w", tanda)
+                    };
                     let r = self.tmp();
                     self.emit(&format!(
-                        "{} = {} n{}w {} {}, {}",
-                        r, nm, tanda, t, a.reg, b.reg
+                        "{} = {}{} {} {}, {}",
+                        r, nm, flag, t, a.reg, b.reg
                     ));
                     Val { reg: r, ty }
                 }
@@ -1711,7 +1736,7 @@ impl<'a> Codegen<'a> {
             BinOp::Bagi | BinOp::Sisa => {
                 let nol = self.tmp();
                 self.emit(&format!("{} = icmp ne {} {}, 0", nol, t, b.reg));
-                self.jaga(&nol, 3, baris);
+                self.jaga_selalu(&nol, 3, baris);
                 if self.bertanda(&ty) {
                     let mn = format!(
                         "{}",
@@ -1731,7 +1756,7 @@ impl<'a> Codegen<'a> {
                     self.emit(&format!("{} = and i1 {}, {}", c3, c1, c2));
                     let aman = self.tmp();
                     self.emit(&format!("{} = xor i1 {}, true", aman, c3));
-                    self.jaga(&aman, 1, baris);
+                    self.jaga_selalu(&aman, 1, baris);
                 }
                 let ins = if op == BinOp::Bagi {
                     if self.bertanda(&ty) {
@@ -1749,16 +1774,48 @@ impl<'a> Codegen<'a> {
                 Val { reg: r, ty }
             }
             BinOp::GeserKiri | BinOp::GeserKanan => {
-                let c = self.tmp();
-                self.emit(&format!("{} = icmp ult {} {}, {}", c, t, b.reg, w));
-                self.jaga(&c, 4, baris);
                 let ins = match op {
                     BinOp::GeserKiri => "shl",
                     _ if self.bertanda(&ty) => "ashr",
                     _ => "lshr",
                 };
+                if self.jaga_aktif() {
+                    let c = self.tmp();
+                    self.emit(&format!("{} = icmp ult {} {}, {}", c, t, b.reg, w));
+                    self.jaga(&c, 4, baris);
+                    let r = self.tmp();
+                    self.emit(&format!("{} = {} {} {}, {}", r, ins, t, a.reg, b.reg));
+                    return Val { reg: r, ty };
+                }
+                // Tanpa penjaga, geser >= lebar adalah poison di LLVM. Hitung
+                // di domain i64 seperti penafsir: jumlah geser di luar 0..64
+                // menghasilkan 0, sisanya dipotong ke lebar tipe.
+                let perluas = if self.bertanda(&ty) { "sext" } else { "zext" };
+                let (a64, b64) = if w == 64 {
+                    (a.reg.clone(), b.reg.clone())
+                } else {
+                    let x = self.tmp();
+                    let y = self.tmp();
+                    self.emit(&format!("{} = {} {} {} to i64", x, perluas, t, a.reg));
+                    self.emit(&format!("{} = {} {} {} to i64", y, perluas, t, b.reg));
+                    (x, y)
+                };
+                let sah = self.tmp();
+                let q = self.tmp();
+                let r64 = self.tmp();
+                let hasil64 = self.tmp();
+                self.emit(&format!("{} = icmp ult i64 {}, 64", sah, b64));
+                self.emit(&format!("{} = select i1 {}, i64 {}, i64 0", q, sah, b64));
+                self.emit(&format!("{} = {} i64 {}, {}", r64, ins, a64, q));
+                self.emit(&format!(
+                    "{} = select i1 {}, i64 {}, i64 0",
+                    hasil64, sah, r64
+                ));
+                if w == 64 {
+                    return Val { reg: hasil64, ty };
+                }
                 let r = self.tmp();
-                self.emit(&format!("{} = {} {} {}, {}", r, ins, t, a.reg, b.reg));
+                self.emit(&format!("{} = trunc i64 {} to {}", r, hasil64, t));
                 Val { reg: r, ty }
             }
             _ => Val {
@@ -1795,7 +1852,7 @@ impl<'a> Codegen<'a> {
         if ty == Ty::Pecah {
             let ins = match op {
                 BinOp::Sama => "oeq",
-                BinOp::TidakSama => "one",
+                BinOp::TidakSama => "une",
                 BinOp::Kecil => "olt",
                 BinOp::KecilSama => "ole",
                 BinOp::Besar => "ogt",
@@ -1961,8 +2018,19 @@ impl<'a> Codegen<'a> {
                     self.emit(&format!("{} = and i1 {}, {}", a, ord, bawah));
                     self.emit(&format!("{} = and i1 {}, {}", b, a, atasr));
                     self.jaga(&b, 1, baris);
+                    self.emit(&format!("{} = {} double {} to {}", r, tanda, v.reg, t));
+                } else if self.takaman > 0 {
+                    // `fptosi` di luar jangkauan adalah poison. Seperti
+                    // penafsir: jenuh ke i128 (NaN -> 0), lalu potong.
+                    let x = self.tmp();
+                    self.emit(&format!(
+                        "{} = call i128 @llvm.fptosi.sat.i128.f64(double {})",
+                        x, v.reg
+                    ));
+                    self.emit(&format!("{} = trunc i128 {} to {}", r, x, t));
+                } else {
+                    self.emit(&format!("{} = {} double {} to {}", r, tanda, v.reg, t));
                 }
-                self.emit(&format!("{} = {} double {} to {}", r, tanda, v.reg, t));
             } else {
                 let t = self.llty(&asal);
                 let tanda = if self.bertanda(&asal) {
@@ -1981,6 +2049,14 @@ impl<'a> Codegen<'a> {
         let wt = self.lebar(ty);
         let ta = self.llty(&asal);
         let tt = self.llty(ty);
+        // Bertanda <-> tak bertanda pada lebar sama, atau pelebaran dari
+        // bertanda ke tak bertanda: nilai sah hanya bila bit tandanya nol.
+        let beda_tanda = self.bertanda(&asal) != self.bertanda(ty);
+        if self.jaga_aktif() && beda_tanda && (wt == wa || (wt > wa && self.bertanda(&asal))) {
+            let c = self.tmp();
+            self.emit(&format!("{} = icmp sge {} {}, 0", c, ta, v.reg));
+            self.jaga(&c, 1, baris);
+        }
         let r = self.tmp();
         match wt.cmp(&wa) {
             std::cmp::Ordering::Greater => {
@@ -2571,6 +2647,7 @@ impl<'a> Codegen<'a> {
         s.push_str("declare void @nusa_daftar_sisip(i8**, i64*, i64*, i64, i8*, i64)\n");
         s.push_str("declare void @nusa_daftar_hapus(i8**, i64*, i64, i64)\n");
         s.push_str("declare void @nusa_daftar_bebas(i8*)\n");
+        s.push_str("declare i128 @llvm.fptosi.sat.i128.f64(double)\n");
         s.push_str("declare i1 @nusa_teks_sama(i8*, i64, i8*, i64)\n");
         s.push_str("declare i32 @nusa_teks_banding(i8*, i64, i8*, i64)\n");
         s.push_str("declare i32 @nusa_banding_memori(i8*, i8*, i64)\n");

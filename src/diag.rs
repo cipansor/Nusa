@@ -60,16 +60,20 @@ impl Diagnostik {
         } else {
             ("", "")
         };
-        eprintln!("{}{}[{}]{}: {}", p, label, self.kode, q, self.pesan);
+        errln!("{}{}[{}]{}: {}", p, label, self.kode, q, self.pesan);
         let baris_ke = self.span.baris as usize;
         if let Some(baris) = sumber.lines().nth(baris_ke.saturating_sub(1)) {
             let nomor = format!("{}", baris_ke);
             let pad = " ".repeat(nomor.len());
-            eprintln!(
+            errln!(
                 "{} {}--> {}:{}:{}",
-                pad, p, self.berkas, self.span.baris, self.span.kol
+                pad,
+                p,
+                self.berkas,
+                self.span.baris,
+                self.span.kol
             );
-            eprintln!("{} {}|", pad, p);
+            errln!("{} {}|", pad, p);
             // Jangan cetak baris sumber yang sangat panjang (berkas jahat):
             // tampilkan jendela di sekitar lokasi galat saja.
             let chars: Vec<char> = baris.chars().collect();
@@ -91,20 +95,22 @@ impl Diagnostik {
                 tampil.push('…');
             }
             let tampil = tampil.replace('\t', " ");
-            eprintln!("{}{} |{} {}", p, nomor, q, tampil);
+            errln!("{}{} |{} {}", p, nomor, q, tampil);
             let kol_tampil = kol.saturating_sub(mulai) + if awalan { 1 } else { 0 };
             let pan = (self.span.panjang as usize).clamp(1, 40);
             let mut penunjuk = " ".repeat(kol_tampil.saturating_sub(1));
             penunjuk.push_str(&"^".repeat(pan.min(chars.len().saturating_sub(kol) + 1).max(1)));
-            eprintln!("{} {}| {}{}{}", pad, p, p, penunjuk, q);
+            errln!("{} {}| {}{}{}", pad, p, p, penunjuk, q);
         } else {
-            eprintln!(
+            errln!(
                 "  --> {}:{}:{}",
-                self.berkas, self.span.baris, self.span.kol
+                self.berkas,
+                self.span.baris,
+                self.span.kol
             );
         }
         if let Some(s) = &self.saran {
-            eprintln!("  {}bantuan{}: {}", p, q, s);
+            errln!("  {}bantuan{}: {}", p, q, s);
         }
     }
 }

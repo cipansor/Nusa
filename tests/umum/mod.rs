@@ -1,0 +1,918 @@
+//! Alat bersama untuk uji acak: PRNG deterministik dan generator program
+//! Nusa acak yang (hampir selalu) lolos analisis.
+//!
+//! Generator menghasilkan program bertipe benar yang pasti berhenti: loop
+//! selalu dibatasi penghitung yang tidak ditulis badan loop, dan fungsi
+//! hanya memanggil fungsi yang dideklarasikan sebelumnya (tanpa rekursi).
+//! Operasi yang bisa luber, membagi nol, atau mengindeks di luar batas tetap
+//! dihasilkan dengan sengaja: penafsir dan biner harus berhenti dengan galat
+//! yang sama persis pada baris yang sama.
+
+#![allow(dead_code)]
+
+/// xorshift64*: deterministik dan cukup untuk pengujian.
+pub struct Acak(pub u64);
+
+impl Acak {
+    pub fn baru(benih: u64) -> Acak {
+        Acak(benih.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    pub fn berikut(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    pub fn bawah(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.berikut() % n as u64) as usize
+        }
+    }
+
+    pub fn peluang(&mut self, persen: usize) -> bool {
+        self.bawah(100) < persen
+    }
+
+    pub fn pilih<'a, T>(&mut self, v: &'a [T]) -> &'a T {
+        &v[self.bawah(v.len())]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum T {
+    Bil,
+    Bil8,
+    Bil32,
+    Nat,
+    Nat8,
+    Log,
+    Pecah,
+    Teks,
+    Struk,
+    Larik,
+    Daftar,
+}
+
+const BULAT: [T; 5] = [T::Bil, T::Bil8, T::Bil32, T::Nat, T::Nat8];
+const SKALAR: [T; 7] = [T::Bil, T::Bil8, T::Bil32, T::Nat, T::Nat8, T::Log, T::Pecah];
+
+impl T {
+    fn nama(self) -> &'static str {
+        match self {
+            T::Bil => "bil",
+            T::Bil8 => "bil8",
+            T::Bil32 => "bil32",
+            T::Nat => "nat",
+            T::Nat8 => "nat8",
+            T::Log => "log",
+            T::Pecah => "pecah",
+            T::Teks => "teks",
+            T::Struk => "Titik",
+            T::Larik => "[bil; 3]",
+            T::Daftar => "Daftar<bil>",
+        }
+    }
+
+    fn bulat(self) -> bool {
+        BULAT.contains(&self)
+    }
+
+    fn bertanda(self) -> bool {
+        matches!(self, T::Bil | T::Bil8 | T::Bil32)
+    }
+
+    fn lebar(self) -> u32 {
+        match self {
+            T::Bil8 | T::Nat8 => 8,
+            T::Bil32 => 32,
+            _ => 64,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Var {
+    nama: String,
+    ty: T,
+    /// Boleh ditulis generator (penghitung loop dan parameter tidak).
+    tulis: bool,
+    /// Medannya boleh ditulis (variabel `ubah` atau parameter `&ubah`).
+    medan: bool,
+    /// Parameter rujukan: hanya boleh diproyeksi (`p.x`, `p[i]`) atau
+    /// diiterasi, tidak dipakai sebagai nilai utuh.
+    rujuk: bool,
+}
+
+struct Sig {
+    nama: String,
+    params: Vec<Param>,
+    hasil: T,
+}
+
+#[derive(Clone, Copy)]
+enum Param {
+    Nilai(T),
+    /// `&ubah Titik`
+    RujukStruk,
+    /// `&[bil; 3]`
+    RujukLarik,
+}
+
+pub struct Generator<'a> {
+    r: &'a mut Acak,
+    keluar: String,
+    lingkup: Vec<Vec<Var>>,
+    fungsi: Vec<Sig>,
+    nomor: usize,
+    indent: usize,
+    /// Sisa "anggaran" pernyataan agar program tetap kecil.
+    anggaran: usize,
+    /// Peluang (persen) memasang jebakan: luber, bagi nol, geser tak sah,
+    /// indeks di luar batas. Rendah = program berjalan jauh; tinggi =
+    /// jalur galat runtime teruji.
+    jebakan: usize,
+    /// Sedang di dalam blok `takaman`: penjaga mati, jadi indeks harus sah
+    /// (akses di luar batas di sana memang tidak aman menurut kontrak).
+    takaman: bool,
+}
+
+/// Hasilkan satu program acak lengkap.
+pub fn program(r: &mut Acak) -> String {
+    let mut g = Generator {
+        r,
+        keluar: String::new(),
+        lingkup: Vec::new(),
+        fungsi: Vec::new(),
+        nomor: 0,
+        indent: 0,
+        anggaran: 0,
+        jebakan: 0,
+        takaman: false,
+    };
+    g.jebakan = *g.r.pilih(&[0, 1, 2, 4, 8, 15]);
+    g.keluar.push_str("struk Titik { x: bil, y: bil8 }\n\n");
+    let n_fungsi = g.r.bawah(4);
+    for _ in 0..n_fungsi {
+        g.fungsi_acak();
+    }
+    g.utama();
+    g.keluar
+}
+
+impl Generator<'_> {
+    fn baru(&mut self, awalan: &str) -> String {
+        self.nomor += 1;
+        format!("{}{}", awalan, self.nomor)
+    }
+
+    fn baris(&mut self, s: &str) {
+        for _ in 0..self.indent {
+            self.keluar.push_str("    ");
+        }
+        self.keluar.push_str(s);
+        self.keluar.push('\n');
+    }
+
+    fn vars(&self, ty: T) -> Vec<Var> {
+        self.lingkup
+            .iter()
+            .flatten()
+            .filter(|v| v.ty == ty)
+            .cloned()
+            .collect()
+    }
+
+    fn tandai_rujukan(&mut self) {
+        if let Some(v) = self.lingkup.last_mut().and_then(|l| l.last_mut()) {
+            v.rujuk = true;
+        }
+    }
+
+    /// Larang penulisan `nama` sementara; kembalikan izin lamanya.
+    fn kunci(&mut self, nama: &str) -> (bool, bool) {
+        for v in self.lingkup.iter_mut().flatten() {
+            if v.nama == nama {
+                let lama = (v.tulis, v.medan);
+                v.tulis = false;
+                v.medan = false;
+                return lama;
+            }
+        }
+        (false, false)
+    }
+
+    fn buka(&mut self, nama: &str, (tulis, medan): (bool, bool)) {
+        for v in self.lingkup.iter_mut().flatten() {
+            if v.nama == nama {
+                v.tulis = tulis;
+                v.medan = medan;
+            }
+        }
+    }
+
+    fn nilai_utuh(&self, ty: T) -> Vec<Var> {
+        self.vars(ty).into_iter().filter(|v| !v.rujuk).collect()
+    }
+
+    fn var_tulis(&self, ty: T) -> Vec<Var> {
+        self.vars(ty).into_iter().filter(|v| v.tulis).collect()
+    }
+
+    fn ikat(&mut self, nama: String, ty: T, tulis: bool) {
+        self.ikat_penuh(nama, ty, tulis, tulis);
+    }
+
+    fn ikat_penuh(&mut self, nama: String, ty: T, tulis: bool, medan: bool) {
+        if let Some(l) = self.lingkup.last_mut() {
+            l.push(Var {
+                nama,
+                ty,
+                tulis,
+                medan,
+                rujuk: false,
+            });
+        }
+    }
+
+    // ---- ekspresi --------------------------------------------------------
+
+    fn literal_bulat(&mut self, ty: T) -> String {
+        let ekstrem: &[&str] = match ty {
+            T::Bil => &[
+                "9223372036854775807",
+                "-9223372036854775807",
+                "4611686018427387904",
+            ],
+            T::Bil32 => &["2147483647", "-2147483647", "65536"],
+            T::Bil8 => &["127", "-127", "64"],
+            T::Nat => &["18446744073709551615", "9223372036854775808"],
+            T::Nat8 => &["255", "128"],
+            _ => &["0"],
+        };
+        if self.r.peluang(self.jebakan) {
+            let e = self.r.pilih(ekstrem).to_string();
+            // Literal di luar jangkauan `bil` (i64) ditolak pengurai; jaga
+            // tetap sah dengan memilih ulang bila perlu.
+            if e.parse::<i64>().is_ok() {
+                return e;
+            }
+            return "1".into();
+        }
+        let n = self.r.bawah(20) as i64;
+        if ty.bertanda() && self.r.peluang(30) {
+            format!("-{}", n)
+        } else {
+            n.to_string()
+        }
+    }
+
+    fn eks(&mut self, ty: T, d: usize) -> String {
+        let dalam = d >= 3 || self.r.peluang(25);
+        match ty {
+            t if t.bulat() => self.eks_bulat(t, d, dalam),
+            T::Log => self.eks_log(d, dalam),
+            T::Pecah => self.eks_pecah(d, dalam),
+            T::Teks => {
+                let v = self.vars(T::Teks);
+                if !v.is_empty() && self.r.peluang(50) {
+                    return self.r.pilih(&v).nama.clone();
+                }
+                format!("\"{}\"", self.r.pilih(&["", "a", "halo", "dunia", "Nusa!"]))
+            }
+            T::Struk => {
+                let v = self.nilai_utuh(T::Struk);
+                if !v.is_empty() && self.r.peluang(50) {
+                    return self.r.pilih(&v).nama.clone();
+                }
+                format!(
+                    "Titik {{ x: {}, y: {} }}",
+                    self.eks(T::Bil, d + 1),
+                    self.eks(T::Bil8, d + 1)
+                )
+            }
+            T::Larik => {
+                let v = self.nilai_utuh(T::Larik);
+                if !v.is_empty() && self.r.peluang(50) {
+                    return self.r.pilih(&v).nama.clone();
+                }
+                format!(
+                    "[{}, {}, {}]",
+                    self.eks(T::Bil, d + 1),
+                    self.eks(T::Bil, d + 1),
+                    self.eks(T::Bil, d + 1)
+                )
+            }
+            _ => "daftar()".into(),
+        }
+    }
+
+    fn indeks(&mut self, d: usize) -> String {
+        // Biasanya sah, kadang di luar batas (keduanya harus gagal sama).
+        if self.takaman || !self.r.peluang(self.jebakan) {
+            self.r.bawah(3).to_string()
+        } else if self.r.peluang(50) {
+            self.r.pilih(&["3", "-1", "100"]).to_string()
+        } else {
+            self.eks(T::Bil, d + 1)
+        }
+    }
+
+    fn eks_bulat(&mut self, ty: T, d: usize, dalam: bool) -> String {
+        let vars = self.vars(ty);
+        if dalam {
+            if !vars.is_empty() && self.r.peluang(60) {
+                return self.r.pilih(&vars).nama.clone();
+            }
+            return self.literal_bulat(ty);
+        }
+        let liar = self.r.peluang(self.jebakan * 4);
+        match self.r.bawah(10) {
+            0..=2 => {
+                let op = *self.r.pilih(&["+", "-", "*", "+", "-"]);
+                if liar {
+                    return format!("({} {} {})", self.eks(ty, d + 1), op, self.eks(ty, d + 1));
+                }
+                // Jinak: operand kanan literal kecil, dan pengurangan
+                // tak bertanda dibuat tidak pernah negatif.
+                let k = 1 + self.r.bawah(3);
+                let a = self.eks(ty, d + 1);
+                match op {
+                    "-" if !ty.bertanda() => format!("(({} % 50) + {} - {})", a, k, k),
+                    "*" if ty.lebar() == 8 => format!("(({} % 10) * {})", a, k),
+                    _ => format!("({} {} {})", a, op, k),
+                }
+            }
+            3 => {
+                let op = *self.r.pilih(&["/", "%"]);
+                let pembagi = if liar {
+                    self.eks(ty, d + 1)
+                } else {
+                    (1 + self.r.bawah(9)).to_string()
+                };
+                format!("({} {} {})", self.eks(ty, d + 1), op, pembagi)
+            }
+            4 => {
+                let op = *self.r.pilih(&["<<", ">>"]);
+                let w = ty.lebar() as usize;
+                let geser = if liar {
+                    w.to_string()
+                } else if op == "<<" {
+                    // `<<` di jaga luber bila bit hilang: geser sedikit saja.
+                    "1".to_string()
+                } else {
+                    self.r.bawah(w).to_string()
+                };
+                // Operan kanan geser bertipe sama dengan operan kiri.
+                let a = self.eks(ty, d + 1);
+                if op == "<<" && !liar {
+                    return format!("(({} % 16) << {})", a, geser);
+                }
+                format!("({} {} {})", a, op, geser)
+            }
+            5 => {
+                // Jinak: hanya konversi yang selalu muat.
+                let aman: &[T] = match ty {
+                    T::Bil => &[T::Bil8, T::Bil32, T::Nat8],
+                    T::Bil32 => &[T::Bil8, T::Nat8],
+                    T::Nat => &[T::Nat8],
+                    _ => &[],
+                };
+                let dari = if liar || aman.is_empty() {
+                    *self.r.pilih(&BULAT)
+                } else {
+                    *self.r.pilih(aman)
+                };
+                if !liar && !aman.contains(&dari) {
+                    return self.literal_bulat(ty);
+                }
+                format!("({} sebagai {})", self.eks(dari, d + 1), ty.nama())
+            }
+            6 if ty == T::Bil => {
+                let pilihan = self.r.bawah(5);
+                match pilihan {
+                    0 => {
+                        let s = self.vars(T::Struk);
+                        if let Some(v) = s.first() {
+                            return format!("{}.x", v.nama);
+                        }
+                        self.literal_bulat(ty)
+                    }
+                    1 => {
+                        let l = self.vars(T::Larik);
+                        if !l.is_empty() {
+                            let v = self.r.pilih(&l).nama.clone();
+                            let i = self.indeks(d);
+                            return format!("{}[{}]", v, i);
+                        }
+                        self.literal_bulat(ty)
+                    }
+                    2 => {
+                        let l = self.vars(T::Daftar);
+                        if !l.is_empty() {
+                            let v = self.r.pilih(&l).nama.clone();
+                            return format!("panjang({})", v);
+                        }
+                        self.literal_bulat(ty)
+                    }
+                    3 if !self.takaman => {
+                        let l = self.vars(T::Daftar);
+                        if !l.is_empty() {
+                            let v = self.r.pilih(&l).nama.clone();
+                            let i = self.indeks(d);
+                            return format!("ambil({}, {})", v, i);
+                        }
+                        self.literal_bulat(ty)
+                    }
+                    _ => format!("({} sebagai bil)", self.eks(T::Pecah, d + 1)),
+                }
+            }
+            6 if ty == T::Bil8 => {
+                let s = self.vars(T::Struk);
+                if let Some(v) = s.last() {
+                    return format!("{}.y", v.nama);
+                }
+                self.literal_bulat(ty)
+            }
+            7 => {
+                if let Some(p) = self.panggilan(ty, d) {
+                    return p;
+                }
+                self.literal_bulat(ty)
+            }
+            8 if ty.bertanda() => format!("(-({}))", self.eks(ty, d + 1)),
+            _ => {
+                if !vars.is_empty() {
+                    return self.r.pilih(&vars).nama.clone();
+                }
+                self.literal_bulat(ty)
+            }
+        }
+    }
+
+    fn eks_log(&mut self, d: usize, dalam: bool) -> String {
+        let vars = self.vars(T::Log);
+        if dalam {
+            if !vars.is_empty() && self.r.peluang(50) {
+                return self.r.pilih(&vars).nama.clone();
+            }
+            return self.r.pilih(&["benar", "salah"]).to_string();
+        }
+        match self.r.bawah(8) {
+            0..=2 => {
+                let t = *self.r.pilih(&BULAT);
+                let op = *self.r.pilih(&["==", "!=", "<", "<=", ">", ">="]);
+                format!("({} {} {})", self.eks(t, d + 1), op, self.eks(t, d + 1))
+            }
+            3 => {
+                let op = *self.r.pilih(&["dan", "atau"]);
+                format!(
+                    "({} {} {})",
+                    self.eks_log(d + 1, false),
+                    op,
+                    self.eks(T::Log, d + 1)
+                )
+            }
+            4 => format!("(bukan {})", self.eks(T::Log, d + 1)),
+            5 => {
+                let op = *self.r.pilih(&["<", "<=", ">", ">=", "==", "!="]);
+                format!(
+                    "({} {} {})",
+                    self.eks(T::Pecah, d + 1),
+                    op,
+                    self.eks(T::Pecah, d + 1)
+                )
+            }
+            6 => {
+                let t = *self.r.pilih(&[T::Teks, T::Struk, T::Larik]);
+                let op = *self.r.pilih(&["==", "!="]);
+                format!("({} {} {})", self.eks(t, d + 1), op, self.eks(t, d + 1))
+            }
+            _ => {
+                if let Some(p) = self.panggilan(T::Log, d) {
+                    return p;
+                }
+                self.r.pilih(&["benar", "salah"]).to_string()
+            }
+        }
+    }
+
+    fn eks_pecah(&mut self, d: usize, dalam: bool) -> String {
+        let vars = self.vars(T::Pecah);
+        if dalam {
+            if !vars.is_empty() && self.r.peluang(50) {
+                return self.r.pilih(&vars).nama.clone();
+            }
+            return self
+                .r
+                .pilih(&[
+                    "0.0",
+                    "1.5",
+                    "0.25",
+                    "2.0",
+                    "100.125",
+                    "3.0",
+                    "0.1",
+                    "1000000.0",
+                ])
+                .to_string();
+        }
+        match self.r.bawah(5) {
+            0 | 1 => {
+                let op = *self.r.pilih(&["+", "-", "*", "/", "%"]);
+                format!(
+                    "({} {} {})",
+                    self.eks(T::Pecah, d + 1),
+                    op,
+                    self.eks(T::Pecah, d + 1)
+                )
+            }
+            2 => {
+                let dari = *self.r.pilih(&BULAT);
+                format!("({} sebagai pecah)", self.eks(dari, d + 1))
+            }
+            3 => format!("(-({}))", self.eks(T::Pecah, d + 1)),
+            _ => {
+                if let Some(p) = self.panggilan(T::Pecah, d) {
+                    return p;
+                }
+                "0.5".into()
+            }
+        }
+    }
+
+    /// Panggilan ke fungsi yang sudah dideklarasikan dan bertipe hasil `ty`.
+    fn panggilan(&mut self, ty: T, d: usize) -> Option<String> {
+        let calon: Vec<usize> = (0..self.fungsi.len())
+            .filter(|&i| self.fungsi[i].hasil == ty)
+            .collect();
+        if calon.is_empty() || d > 2 {
+            return None;
+        }
+        let i = *self.r.pilih(&calon);
+        let params = self.fungsi[i].params.clone();
+        let nama = self.fungsi[i].nama.clone();
+        // Argumen nilai dibuat dulu; pinjaman `&ubah` memilih variabel yang
+        // tidak disebut argumen lain (aturan peminjaman).
+        let mut args: Vec<Option<String>> = Vec::new();
+        for p in &params {
+            args.push(match p {
+                Param::Nilai(t) => Some(self.eks(*t, d + 1)),
+                Param::RujukLarik => {
+                    let v = self.nilai_utuh(T::Larik);
+                    if v.is_empty() {
+                        return None;
+                    }
+                    Some(format!("&{}", self.r.pilih(&v).nama))
+                }
+                Param::RujukStruk => None,
+            });
+        }
+        let mut terpakai: Vec<String> = Vec::new();
+        for (k, p) in params.iter().enumerate() {
+            if let Param::RujukStruk = p {
+                let lain: Vec<&String> = args.iter().flatten().collect();
+                let v: Vec<Var> = self
+                    .var_tulis(T::Struk)
+                    .into_iter()
+                    .filter(|v| {
+                        !terpakai.contains(&v.nama) && !lain.iter().any(|a| menyebut(a, &v.nama))
+                    })
+                    .collect();
+                if v.is_empty() {
+                    return None;
+                }
+                let n = self.r.pilih(&v).nama.clone();
+                terpakai.push(n.clone());
+                args[k] = Some(format!("&ubah {}", n));
+            }
+        }
+        let args: Vec<String> = args.into_iter().flatten().collect();
+        Some(format!("{}({})", nama, args.join(", ")))
+    }
+
+    // ---- pernyataan ------------------------------------------------------
+
+    fn blok(&mut self, n: usize, d: usize) {
+        self.lingkup.push(Vec::new());
+        self.indent += 1;
+        for _ in 0..n {
+            if self.anggaran == 0 {
+                break;
+            }
+            self.anggaran -= 1;
+            self.stmt(d);
+        }
+        self.indent -= 1;
+        self.lingkup.pop();
+    }
+
+    fn deklarasi(&mut self) {
+        let ty = *self.r.pilih(&[
+            T::Bil,
+            T::Bil,
+            T::Bil8,
+            T::Bil32,
+            T::Nat,
+            T::Nat8,
+            T::Log,
+            T::Pecah,
+            T::Teks,
+            T::Struk,
+            T::Larik,
+            T::Daftar,
+        ]);
+        let nama = self.baru("v");
+        let nilai = self.eks(ty, 0);
+        self.baris(&format!("ubah {}: {} = {};", nama, ty.nama(), nilai));
+        self.ikat(nama, ty, true);
+    }
+
+    fn stmt(&mut self, d: usize) {
+        match self.r.bawah(15) {
+            0..=2 => self.deklarasi(),
+            3 | 4 => {
+                // Penugasan ke variabel, medan, atau elemen.
+                let ty = *self.r.pilih(&[
+                    T::Bil,
+                    T::Bil8,
+                    T::Bil32,
+                    T::Nat,
+                    T::Nat8,
+                    T::Log,
+                    T::Pecah,
+                    T::Struk,
+                    T::Larik,
+                ]);
+                let medan: Vec<Var> = self
+                    .vars(T::Struk)
+                    .into_iter()
+                    .filter(|v| v.medan)
+                    .collect();
+                if ty == T::Struk && !medan.is_empty() && self.r.peluang(60) {
+                    let nama = self.r.pilih(&medan).nama.clone();
+                    let (m, mt) = if self.r.peluang(50) {
+                        ("x", T::Bil)
+                    } else {
+                        ("y", T::Bil8)
+                    };
+                    let e = self.eks(mt, 0);
+                    self.baris(&format!("{}.{} = {}", nama, m, e));
+                    return;
+                }
+                let v = self.var_tulis(ty);
+                if v.is_empty() {
+                    return self.deklarasi();
+                }
+                let nama = self.r.pilih(&v).nama.clone();
+                match ty {
+                    T::Struk if self.r.peluang(60) => {
+                        let (m, mt) = if self.r.peluang(50) {
+                            ("x", T::Bil)
+                        } else {
+                            ("y", T::Bil8)
+                        };
+                        let e = self.eks(mt, 0);
+                        self.baris(&format!("{}.{} = {}", nama, m, e));
+                    }
+                    T::Larik if self.r.peluang(70) => {
+                        let i = self.indeks(0);
+                        let e = self.eks(T::Bil, 0);
+                        self.baris(&format!("{}[{}] = {}", nama, i, e));
+                    }
+                    _ => {
+                        let e = self.eks(ty, 0);
+                        self.baris(&format!("{} = {}", nama, e));
+                    }
+                }
+            }
+            5 | 6 => {
+                let n = 1 + self.r.bawah(3);
+                let mut bagian = Vec::new();
+                for _ in 0..n {
+                    let ty = *self.r.pilih(&[
+                        T::Bil,
+                        T::Bil8,
+                        T::Bil32,
+                        T::Nat,
+                        T::Nat8,
+                        T::Log,
+                        T::Pecah,
+                        T::Teks,
+                    ]);
+                    bagian.push(self.eks(ty, 0));
+                }
+                let f = if self.r.peluang(85) { "cetak" } else { "tulis" };
+                self.baris(&format!("{}({})", f, bagian.join(", \" \", ")));
+            }
+            7 if d < 3 => {
+                let k = self.eks(T::Log, 0);
+                self.baris(&format!("jika {} {{", k));
+                let n = 1 + self.r.bawah(3);
+                self.blok(n, d + 1);
+                if self.r.peluang(50) {
+                    self.baris("} selain {");
+                    let n = 1 + self.r.bawah(3);
+                    self.blok(n, d + 1);
+                }
+                self.baris("}");
+            }
+            8 if d < 3 => {
+                let i = self.baru("i");
+                let batas = 1 + self.r.bawah(4);
+                self.baris(&format!("ubah {}: bil = 0;", i));
+                self.ikat(i.clone(), T::Bil, false);
+                self.baris(&format!("selama {} < {} {{", i, batas));
+                let n = 1 + self.r.bawah(3);
+                self.blok(n, d + 1);
+                self.indent += 1;
+                self.baris(&format!("{} = {} + 1", i, i));
+                self.indent -= 1;
+                self.baris("}");
+            }
+            9 if d < 3 => {
+                let j = self.baru("j");
+                let a = self.r.bawah(3);
+                let b = a + self.r.bawah(4);
+                let op = if self.r.peluang(50) { ".." } else { "..=" };
+                self.baris(&format!("untuk {} dalam {}{}{} {{", j, a, op, b));
+                self.lingkup.push(vec![Var {
+                    nama: j,
+                    ty: T::Bil,
+                    tulis: false,
+                    medan: false,
+                    rujuk: false,
+                }]);
+                let n = 1 + self.r.bawah(3);
+                self.blok(n, d + 1);
+                self.lingkup.pop();
+                self.baris("}");
+            }
+            10 if d < 3 => {
+                let wadah: Vec<Var> = self
+                    .vars(T::Larik)
+                    .into_iter()
+                    .chain(self.vars(T::Daftar))
+                    .collect();
+                if wadah.is_empty() {
+                    return self.deklarasi();
+                }
+                let w = self.r.pilih(&wadah).nama.clone();
+                let e = self.baru("e");
+                self.baris(&format!("untuk {} dalam {} {{", e, w));
+                // Wadah yang sedang diiterasi tidak boleh diubah di badan.
+                let lama = self.kunci(&w);
+                self.lingkup.push(vec![Var {
+                    nama: e,
+                    ty: T::Bil,
+                    tulis: false,
+                    medan: false,
+                    rujuk: false,
+                }]);
+                let n = 1 + self.r.bawah(2);
+                self.blok(n, d + 1);
+                self.lingkup.pop();
+                self.buka(&w, lama);
+                self.baris("}");
+            }
+            11 => {
+                let v = self.var_tulis(T::Daftar);
+                if v.is_empty() {
+                    return self.deklarasi();
+                }
+                let nama = self.r.pilih(&v).nama.clone();
+                // Panjang daftar tidak diketahui: di `takaman` hanya `tambah`.
+                let pilih = if self.takaman { 0 } else { self.r.bawah(5) };
+                match pilih {
+                    0..=2 => {
+                        let e = self.eks(T::Bil, 0);
+                        self.baris(&format!("tambah(&ubah {}, {})", nama, e));
+                    }
+                    3 => {
+                        let i = self.indeks(0);
+                        let e = self.eks(T::Bil, 0);
+                        self.baris(&format!("sisip(&ubah {}, {}, {})", nama, i, e));
+                    }
+                    _ => {
+                        let i = self.indeks(0);
+                        self.baris(&format!("hapus(&ubah {}, {})", nama, i));
+                    }
+                }
+            }
+            12 => {
+                let t = *self.r.pilih(&SKALAR);
+                if let Some(p) = self.panggilan(t, 0) {
+                    // Hasil wajib dipakai (E0317): simpan ke variabel baru.
+                    let nama = self.baru("v");
+                    self.baris(&format!("ubah {}: {} = {};", nama, t.nama(), p));
+                    self.ikat(nama, t, true);
+                } else {
+                    self.deklarasi();
+                }
+            }
+            13 if self.r.peluang(20) => {
+                let k = self.eks(T::Log, 0);
+                self.baris(&format!("tegas {}, \"cek acak\"", k));
+            }
+            14 if !self.takaman && d < 3 && self.r.peluang(30) => {
+                // Luber membungkus, geser ekstrem terdefinisi, bagi nol
+                // tetap galat: penafsir dan biner harus sepakat.
+                self.baris("takaman {");
+                self.takaman = true;
+                let n = 1 + self.r.bawah(3);
+                self.blok(n, d + 1);
+                self.takaman = false;
+                self.baris("}");
+            }
+            _ => self.deklarasi(),
+        }
+    }
+
+    fn fungsi_acak(&mut self) {
+        let nama = self.baru("f");
+        let hasil = *self.r.pilih(&SKALAR);
+        let mut params = Vec::new();
+        let mut teks_param = Vec::new();
+        self.lingkup.push(Vec::new());
+        for _ in 0..self.r.bawah(4) {
+            let p = self.baru("p");
+            let jenis = match self.r.bawah(6) {
+                0 => Param::RujukStruk,
+                1 => Param::RujukLarik,
+                _ => Param::Nilai(*self.r.pilih(&SKALAR)),
+            };
+            match jenis {
+                Param::Nilai(t) => {
+                    teks_param.push(format!("{}: {}", p, t.nama()));
+                    self.ikat(p, t, false);
+                }
+                Param::RujukStruk => {
+                    teks_param.push(format!("{}: &ubah Titik", p));
+                    // Medan rujukan boleh ditulis; variabelnya sendiri tidak.
+                    self.ikat_penuh(p, T::Struk, false, true);
+                    self.tandai_rujukan();
+                }
+                Param::RujukLarik => {
+                    teks_param.push(format!("{}: &[bil; 3]", p));
+                    self.ikat(p, T::Larik, false);
+                    self.tandai_rujukan();
+                }
+            }
+            params.push(jenis);
+        }
+        self.baris(&format!(
+            "fungsi {}({}) -> {} {{",
+            nama,
+            teks_param.join(", "),
+            hasil.nama()
+        ));
+        self.anggaran = 8;
+        let n = 1 + self.r.bawah(4);
+        self.blok(n, 1);
+        self.indent += 1;
+        let e = self.eks(hasil, 0);
+        self.baris(&format!("kembali {}", e));
+        self.indent -= 1;
+        self.baris("}");
+        self.baris("");
+        self.lingkup.pop();
+        self.fungsi.push(Sig {
+            nama,
+            params,
+            hasil,
+        });
+    }
+
+    fn utama(&mut self) {
+        self.baris("fungsi utama() -> bil {");
+        self.anggaran = 30;
+        let n = 4 + self.r.bawah(12);
+        self.blok(n, 0);
+        self.indent += 1;
+        self.baris("kembali 0");
+        self.indent -= 1;
+        self.baris("}");
+    }
+}
+
+/// Apakah `teks` menyebut pengenal `nama` sebagai kata utuh.
+fn menyebut(teks: &str, nama: &str) -> bool {
+    let b = teks.as_bytes();
+    let mut i = 0;
+    while let Some(p) = teks[i..].find(nama) {
+        let a = i + p;
+        let z = a + nama.len();
+        let kiri = a == 0 || !(b[a - 1].is_ascii_alphanumeric() || b[a - 1] == b'_');
+        let kanan = z >= b.len() || !(b[z].is_ascii_alphanumeric() || b[z] == b'_');
+        if kiri && kanan {
+            return true;
+        }
+        i = z;
+    }
+    false
+}

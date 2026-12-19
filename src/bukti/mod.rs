@@ -44,17 +44,17 @@ impl Laporan {
     }
 
     pub fn cetak(&self) {
-        println!("verifikasi formal Nusa (SMT-LIB2 + Z3)");
+        outln!("verifikasi formal Nusa (SMT-LIB2 + Z3)");
         for f in &self.fungsi {
             if let Some(alasan) = &f.dilewati {
-                println!("  [lewat] {}: {}", f.nama, alasan);
+                outln!("  [lewat] {}: {}", f.nama, alasan);
                 continue;
             }
             if f.tugas.is_empty() && f.catatan.is_empty() {
-                println!("  [ok]    {}: tidak ada tugas", f.nama);
+                outln!("  [ok]    {}: tidak ada tugas", f.nama);
                 continue;
             }
-            println!(
+            outln!(
                 "  [{}] {}",
                 if f.tugas.iter().all(|t| t.hasil == Hasil::Terbukti) {
                     "ok"
@@ -64,7 +64,7 @@ impl Laporan {
                 f.nama
             );
             for c in &f.catatan {
-                println!("          catatan: {}", c);
+                outln!("          catatan: {}", c);
             }
             for t in &f.tugas {
                 let label = match t.hasil {
@@ -72,15 +72,15 @@ impl Laporan {
                     Hasil::Gagal => "TAK TERBUKTI",
                     Hasil::TidakDiketahui => "tidak tahu",
                 };
-                println!("          {} baris {:<4} {}", label, t.baris, t.deskripsi);
+                outln!("          {} baris {:<4} {}", label, t.baris, t.deskripsi);
                 if let Some(m) = &t.model {
                     if t.hasil != Hasil::Terbukti {
-                        println!("                    contoh penyangkal: {}", m);
+                        outln!("                    contoh penyangkal: {}", m);
                     }
                 }
             }
         }
-        println!(
+        outln!(
             "ringkasan: {} tugas, {} terbukti, {} tak terbukti, {} tidak diketahui, {} fungsi dilewati",
             self.terbukti + self.gagal + self.tidak_diketahui,
             self.terbukti,
@@ -1932,7 +1932,7 @@ fn ada_lompat(b: &Block) -> bool {
 
 fn jalankan_z3(skrip: &str) -> (Hasil, Option<String>) {
     if std::env::var("NUSA_SMT").is_ok() {
-        eprintln!("{}", skrip);
+        errln!("{}", skrip);
     }
     // Query dikirim lewat pipa. Tidak ada berkas sementara yang bisa diganti
     // pengguna lokal lain sebelum dibaca Z3.

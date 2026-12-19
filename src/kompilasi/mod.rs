@@ -94,7 +94,7 @@ impl Gagal {
     pub fn laporkan(&self) {
         match self {
             Gagal::Baca { berkas, pesan } => {
-                eprintln!("nusa: tidak dapat membaca `{}`: {}", berkas, pesan);
+                errln!("nusa: tidak dapat membaca `{}`: {}", berkas, pesan);
             }
             Gagal::Diagnostik { diag, sumber } => sumber.cetak(diag),
         }

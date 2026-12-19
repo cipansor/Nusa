@@ -65,6 +65,49 @@ pub fn jalan_sesi(
     })
 }
 
+/// Hasil [`jalan_uji`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HasilUji {
+    pub kode: i32,
+    /// Keluaran program (paling banyak 1 MiB).
+    pub keluaran: Vec<u8>,
+    /// Pesan galat runtime, bila ada.
+    pub galat: Option<String>,
+}
+
+/// Jalankan `utama()` untuk pengujian: keluaran ditampung di memori dan
+/// eksekusi berhenti setelah `langkah` putaran loop/panggilan
+/// (galat "batas langkah habis"). Tidak menulis ke stdout/stderr.
+pub fn jalan_uji(prog: &Prog, sema: &Sema, langkah: u64) -> HasilUji {
+    let hasil = std::sync::Mutex::new(None);
+    dalam_utas(&|anggaran| {
+        let kode = turun::turunkan(prog, sema);
+        let mut m = mesin::Mesin::baru(&kode, sema, anggaran);
+        m.keluar = sajian::Keluaran::tertampung();
+        m.batasi_langkah(langkah);
+        let r = m.mulai();
+        let keluaran = m.keluar.ambil_tampungan();
+        let (kode, galat) = match r {
+            Ok(k) => (k, None),
+            Err(e) => (1, Some(e.pesan().to_string())),
+        };
+        if let Ok(mut h) = hasil.lock() {
+            *h = Some(HasilUji {
+                kode,
+                keluaran,
+                galat,
+            });
+        }
+        kode
+    });
+    let h = hasil.into_inner().ok().flatten();
+    h.unwrap_or(HasilUji {
+        kode: 2,
+        keluaran: Vec::new(),
+        galat: Some("gagal membuat utas penafsir".into()),
+    })
+}
+
 /// Jalankan `kerja` di utas sendiri dengan tumpukan yang ukurannya
 /// diketahui, sehingga anggaran rekursi mesin tepat apa pun utas
 /// pemanggilnya.

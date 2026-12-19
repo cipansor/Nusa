@@ -65,7 +65,7 @@ impl Sesi {
         });
         self.putar(baris, interaktif);
         if interaktif {
-            println!("\nsampai jumpa!");
+            outln!("\nsampai jumpa!");
         }
         0
     }
@@ -84,7 +84,7 @@ impl Sesi {
 
     fn prompt(interaktif: bool, tertunda: bool) {
         if interaktif {
-            print!("{}", if tertunda { "  ...> " } else { "nusa> " });
+            out!("{}", if tertunda { "  ...> " } else { "nusa> " });
             let _ = std::io::stdout().flush();
         }
     }
@@ -109,7 +109,7 @@ impl Sesi {
                 }
                 Some(Ok(b)) => b,
                 Some(Err(e)) => {
-                    eprintln!("nusa: gagal membaca masukan: {}", e);
+                    errln!("nusa: gagal membaca masukan: {}", e);
                     self.gagal += 1;
                     break;
                 }
@@ -136,14 +136,14 @@ impl Sesi {
                     // pembatalan paksa yang sengaja menembus komentar.
                     if matches!(cmd.trim(), "paksa-batal" | "batal-paksa") {
                         masukan.clear();
-                        println!("entri dibatalkan.");
+                        outln!("entri dibatalkan.");
                         continue;
                     }
                 } else {
                     match cmd.trim() {
                         "batal" | "batalkan" => {
                             masukan.clear();
-                            println!("entri dibatalkan.");
+                            outln!("entri dibatalkan.");
                         }
                         "bantuan" | "b" | "h" | "?" => self.bantuan(),
                         "bersih" | "reset" | "hapus" => {
@@ -151,7 +151,7 @@ impl Sesi {
                             let _ = self.perintah("bersih");
                         }
                         "keluar" | "k" | "q" | "quit" | "exit" => break,
-                        _ => eprintln!(
+                        _ => errln!(
                             "sedang menunggu penutup blok; ketik :batal untuk membatalkan entri."
                         ),
                     }
@@ -179,27 +179,27 @@ impl Sesi {
     }
 
     fn sambutan(&self) {
-        println!("Selamat datang di Nusa — mode coba-coba (REPL).");
-        println!("Tulis pernyataan atau ekspresi, lalu tekan Enter. Contoh:");
-        println!("    ubah nama = \"Nusantara\"");
-        println!("    cetak(\"Halo, \", nama)");
-        println!("    2 + 3");
-        println!("Ketik :bantuan untuk daftar perintah, :keluar untuk keluar.");
+        outln!("Selamat datang di Nusa — mode coba-coba (REPL).");
+        outln!("Tulis pernyataan atau ekspresi, lalu tekan Enter. Contoh:");
+        outln!("    ubah nama = \"Nusantara\"");
+        outln!("    cetak(\"Halo, \", nama)");
+        outln!("    2 + 3");
+        outln!("Ketik :bantuan untuk daftar perintah, :keluar untuk keluar.");
     }
 
     fn bantuan(&self) {
-        println!("Perintah:");
-        println!("  :bantuan      tampilkan bantuan ini");
-        println!("  :bersih       kosongkan sesi (variabel dan fungsi dihapus)");
-        println!("  :batal        batalkan entri yang sedang menunggu penutup blok");
-        println!("  :paksa-batal  batalkan entri walau sedang di dalam komentar blok");
-        println!("  :keluar       keluar dari REPL");
-        println!("Tips:");
-        println!("  - Tanpa titik koma; satu baris = satu pernyataan.");
-        println!("  - Tulis `2 + 3` untuk langsung melihat hasilnya.");
-        println!("  - `ubah x = 10` membuat variabel; `tetap` untuk nilai tetap.");
-        println!("  - Blok `{{ ... }}` boleh beberapa baris; REPL menunggu sampai kurung tutup.");
-        println!("  - Kesalahan tipe/kepemilikan ditolak sebelum dijalankan; sesi tetap aman.");
+        outln!("Perintah:");
+        outln!("  :bantuan      tampilkan bantuan ini");
+        outln!("  :bersih       kosongkan sesi (variabel dan fungsi dihapus)");
+        outln!("  :batal        batalkan entri yang sedang menunggu penutup blok");
+        outln!("  :paksa-batal  batalkan entri walau sedang di dalam komentar blok");
+        outln!("  :keluar       keluar dari REPL");
+        outln!("Tips:");
+        outln!("  - Tanpa titik koma; satu baris = satu pernyataan.");
+        outln!("  - Tulis `2 + 3` untuk langsung melihat hasilnya.");
+        outln!("  - `ubah x = 10` membuat variabel; `tetap` untuk nilai tetap.");
+        outln!("  - Blok `{{ ... }}` boleh beberapa baris; REPL menunggu sampai kurung tutup.");
+        outln!("  - Kesalahan tipe/kepemilikan ditolak sebelum dijalankan; sesi tetap aman.");
     }
 
     fn perintah(&mut self, cmd: &str) -> Alur {
@@ -213,15 +213,15 @@ impl Sesi {
                 self.deklarasi.clear();
                 self.riwayat.clear();
                 self.stmts_riwayat = 0;
-                println!("sesi dikosongkan.");
+                outln!("sesi dikosongkan.");
                 Alur::Lanjut
             }
             "batal" | "batalkan" | "paksa-batal" | "batal-paksa" => {
-                println!("tidak ada entri tertunda.");
+                outln!("tidak ada entri tertunda.");
                 Alur::Lanjut
             }
             lain => {
-                eprintln!("perintah `:{}` tidak dikenal (coba :bantuan)", lain);
+                errln!("perintah `:{}` tidak dikenal (coba :bantuan)", lain);
                 Alur::Lanjut
             }
         }
@@ -240,7 +240,7 @@ impl Sesi {
             return true;
         }
         if diawali_kata(entri, "impor") {
-            eprintln!("catatan: `impor` hanya berlaku di berkas .ns, bukan di REPL.");
+            errln!("catatan: `impor` hanya berlaku di berkas .ns, bukan di REPL.");
             return false;
         }
         match coba_deklarasi(entri) {
@@ -256,9 +256,7 @@ impl Sesi {
             }
             HasilCoba::Deklarasi(p) => {
                 if p.fungsi.iter().any(|f| f.nama == "utama") {
-                    eprintln!(
-                        "catatan: di REPL tidak perlu `fungsi utama`; langsung tulis isinya."
-                    );
+                    errln!("catatan: di REPL tidak perlu `fungsi utama`; langsung tulis isinya.");
                     return false;
                 }
                 self.deklarasi.push(entri.to_string());
@@ -266,7 +264,7 @@ impl Sesi {
                 return match urai_periksa(&teks) {
                     Ok((_, _, lunak)) => {
                         cetak_diags(&lunak, &segs, &teks);
-                        println!("ok: {}", ringkas_deklarasi(&p));
+                        outln!("ok: {}", ringkas_deklarasi(&p));
                         true
                     }
                     Err(diags) => {
@@ -298,7 +296,7 @@ impl Sesi {
                 let riwayat = self.stmts_riwayat;
                 let baru = badan.map(|b| &b[riwayat.min(b.len())..]).unwrap_or(&[]);
                 if ada_kembali(baru) {
-                    eprintln!("catatan: di REPL tidak perlu `kembali`; tulis nilainya saja.");
+                    errln!("catatan: di REPL tidak perlu `kembali`; tulis nilainya saja.");
                     return false;
                 }
                 let cetak_terakhir = total > riwayat
