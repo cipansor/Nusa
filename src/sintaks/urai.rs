@@ -1,8 +1,8 @@
 //! Pengurai (parser) bahasa NUSA.
 
-use crate::ast::*;
 use crate::diag::{Diagnostik, Tingkat};
-use crate::lex::Tok;
+use crate::sintaks::ast::*;
+use crate::sintaks::lex::Tok;
 use std::collections::HashMap;
 
 pub struct Pengurai<'a> {
@@ -162,7 +162,10 @@ impl Pengurai<'_> {
             }
             lain => {
                 let sp = self.intip_span();
-                let pesan = if crate::lex::KATA_KUNCI.iter().any(|(_, t)| *t == lain) {
+                let pesan = if crate::sintaks::lex::KATA_KUNCI
+                    .iter()
+                    .any(|(_, t)| *t == lain)
+                {
                     format!(
                         "{} adalah kata kunci, jadi tidak boleh dipakai sebagai {}; pilih nama lain",
                         lain.sebutan(),
@@ -218,8 +221,8 @@ impl Pengurai<'_> {
                 Tok::Impor => {
                     self.maju();
                     if let Tok::Teks(nama) = self.intip().clone() {
-                        self.maju();
-                        prog.impor.push(nama);
+                        let sp = self.maju().1;
+                        prog.impor.push(Impor { nama, span: sp });
                     } else {
                         let sp = self.intip_span();
                         self.diag.push(Diagnostik::galat(
@@ -286,6 +289,7 @@ impl Pengurai<'_> {
         let ty = self.tipe();
         self.makan(&Tok::TitikKoma);
         Some(Alias {
+            berkas: self.berkas.to_string(),
             nama,
             ty,
             span: mulai,
@@ -335,6 +339,7 @@ impl Pengurai<'_> {
         }
         self.makan(&Tok::TitikKoma);
         Some(Struk {
+            berkas: self.berkas.to_string(),
             nama,
             medan,
             span: mulai,
@@ -391,6 +396,7 @@ impl Pengurai<'_> {
         }
         self.makan(&Tok::TitikKoma);
         Some(Enumerasi {
+            berkas: self.berkas.to_string(),
             nama,
             varian,
             muatan,
@@ -478,6 +484,7 @@ impl Pengurai<'_> {
             self.blok()
         };
         Some(Fungsi {
+            berkas: self.berkas.to_string(),
             nama,
             params,
             hasil,
@@ -1396,7 +1403,7 @@ impl Pengurai<'_> {
             return None;
         }
 
-        let mut h = crate::lex::lentik(isi, self.berkas);
+        let mut h = crate::sintaks::lex::lentik(isi, self.berkas);
         for (_, sp) in &mut h.token {
             sp.baris = span.baris;
             sp.kol = span.kol + sp.kol.saturating_sub(1);

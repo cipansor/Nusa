@@ -2,8 +2,8 @@
 //! `perlu`/`jamin`/`invarian`/`tegas` dan pemeriksaan keamanan (batas indeks,
 //! luber bilangan, bagi nol), lalu memeriksanya dengan Z3 melalui SMT-LIB2.
 
-use crate::ast::*;
-use crate::sema::{Panggilan, Sema};
+use crate::analisis::{Panggilan, Sema};
+use crate::sintaks::ast::*;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -38,6 +38,11 @@ pub struct Laporan {
 }
 
 impl Laporan {
+    /// Benar bila semua tugas terbukti dan tidak ada fungsi yang dilewati.
+    pub fn semua_terbukti(&self) -> bool {
+        self.gagal == 0 && self.tidak_diketahui == 0 && self.dilewati == 0
+    }
+
     pub fn cetak(&self) {
         println!("verifikasi formal Nusa (SMT-LIB2 + Z3)");
         for f in &self.fungsi {
@@ -1586,7 +1591,7 @@ impl Vc<'_> {
     fn panggil_eks(&mut self, e: &Expr, nama: &str, args: &[Expr], j: &mut Jalur) -> Nl {
         let hasil_ty = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Kosong);
         let jenis = self.sema.panggil.get(&e.id).cloned();
-        let kanonik = crate::sema::bawaan_kanonik(nama);
+        let kanonik = crate::analisis::bawaan_kanonik(nama);
         if kanonik == "gagal" {
             self.eks(&args[0], j);
             j.hidup = false;
@@ -1931,7 +1936,13 @@ fn jalankan_z3(skrip: &str) -> (Hasil, Option<String>) {
     }
     // Query dikirim lewat pipa. Tidak ada berkas sementara yang bisa diganti
     // pengguna lokal lain sebelum dibaca Z3.
-    let mut anak = match Command::new("z3")
+    let Some(z3) = crate::kompilasi::alat::z3() else {
+        return (
+            Hasil::TidakDiketahui,
+            Some("z3 tidak ditemukan di PATH".into()),
+        );
+    };
+    let mut anak = match Command::new(z3)
         .args(["-smt2", "-in"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

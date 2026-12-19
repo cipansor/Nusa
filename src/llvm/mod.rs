@@ -2,13 +2,17 @@
 //! Tanpa pustaka LLVM di sisi kompiler: berkas .ll dihasilkan lalu
 //! dirakit oleh `llc`/`clang`. Kompiler tetap kecil dan cepat dibangun.
 
-use crate::ast::*;
-use crate::sema::{Panggilan, Sema};
+use crate::analisis::{Panggilan, Sema};
+use crate::sintaks::ast::*;
 use std::collections::{BTreeMap, HashMap};
 
+/// Opsi pembangkitan IR.
+#[derive(Clone, Copy, Debug)]
 pub struct Opsi {
-    pub jaga: bool, // sisipkan pemeriksaan runtime (batas, luber, bagi nol)
-    pub opt: &'static str,
+    /// Sisipkan pemeriksaan runtime (batas, luber, bagi nol).
+    pub jaga: bool,
+    /// Tingkat optimasi yang akan dipakai perakit (hanya dicatat di IR).
+    pub opt: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -2301,7 +2305,10 @@ impl<'a> Codegen<'a> {
         let utama = self.utama();
         let mut m = String::new();
         m.push_str(&format!("; Modul Nusa (opt={})\n", self.opsi.opt));
-        m.push_str("target triple = \"x86_64-pc-linux-gnu\"\n\n");
+        // Triple target sengaja tidak ditulis: `llc`/`clang` memakai target
+        // mesin tuan rumah, sehingga IR yang sama dapat dirakit di Linux,
+        // macOS, x86-64, maupun AArch64.
+        m.push('\n');
         m.push_str("%teks = type { i8*, i64 }\n");
         let mut enum_muatan: Vec<String> = self
             .sema

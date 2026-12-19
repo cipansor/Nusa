@@ -1,6 +1,6 @@
 //! Diagnostik: pesan galat berbahasa Indonesia dengan penunjuk lokasi.
 
-use crate::ast::Span;
+use crate::sintaks::ast::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -107,6 +107,13 @@ impl Diagnostik {
             eprintln!("  {}bantuan{}: {}", p, q, s);
         }
     }
+}
+
+/// Benar bila diagnostik ke stderr sebaiknya berwarna: stderr adalah
+/// terminal dan `NO_COLOR` tidak disetel (lihat <https://no-color.org>).
+pub fn warna_stderr() -> bool {
+    use std::io::IsTerminal;
+    std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) && std::io::stderr().is_terminal()
 }
 
 pub fn ada_galat(d: &[Diagnostik]) -> bool {

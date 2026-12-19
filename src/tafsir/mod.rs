@@ -3,8 +3,8 @@
 //! dibuat sama dengan hasil kompilasi LLVM, sehingga `nusa jalan` dan
 //! `nusa bangun` memberi perilaku yang setara.
 
-use crate::ast::*;
-use crate::sema::{Panggilan, Sema};
+use crate::analisis::{Panggilan, Sema};
+use crate::sintaks::ast::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
@@ -88,7 +88,11 @@ pub struct Interp<'a> {
     peta_baris: Vec<(u32, u32)>,
 }
 
-pub fn jalan(prog: &Prog, sema: &Sema, jaga: bool) -> i32 {
+pub fn jalan(prog: &Prog, sema: &Sema) -> i32 {
+    jalan_jaga(prog, sema, true)
+}
+
+fn jalan_jaga(prog: &Prog, sema: &Sema, jaga: bool) -> i32 {
     let mut it = Interp {
         prog,
         sema,

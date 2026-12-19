@@ -1,9 +1,9 @@
 //! Analisis semantik: keamanan tipe, mutabilitas, kepemilikan (move),
 //! dan peminjaman (borrow). Semua galat diberi kode dan lokasi.
 
-use crate::ast::*;
 use crate::diag::Diagnostik;
-use crate::lex::KATA_KUNCI;
+use crate::sintaks::ast::*;
+use crate::sintaks::lex::KATA_KUNCI;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
@@ -157,7 +157,7 @@ fn jarak_edit(a: &str, b: &str) -> usize {
 }
 
 /// Nama kandidat yang paling dekat dengan `target`, bila cukup dekat.
-fn saran_terdekat<'a>(target: &str, kandidat: impl Iterator<Item = &'a str>) -> Option<String> {
+pub fn saran_terdekat<'a>(target: &str, kandidat: impl Iterator<Item = &'a str>) -> Option<String> {
     let mut terbaik: Option<(usize, &'a str)> = None;
     for k in kandidat {
         if k == target || k.is_empty() {
@@ -204,9 +204,18 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
         // Hanya `utama` buatan REPL yang boleh memuat ekspresi berdiri sendiri;
         // fungsi yang ditulis pengguna tetap mengikuti aturan ketat.
         let longgar = izinkan_ekspresi && f.nama == "utama";
-        s.periksa_fungsi(f, berkas, boleh_takaman, longgar);
+        s.periksa_fungsi(f, asal(&f.berkas, berkas), boleh_takaman, longgar);
     }
     s
+}
+
+/// Berkas asal deklarasi; `cadangan` dipakai bila AST dibuat tanpa berkas.
+fn asal<'a>(berkas: &'a str, cadangan: &'a str) -> &'a str {
+    if berkas.is_empty() {
+        cadangan
+    } else {
+        berkas
+    }
 }
 
 impl Sema {
@@ -218,6 +227,7 @@ impl Sema {
         self.enum_dikenal = prog.enumerasi.iter().map(|e| e.nama.clone()).collect();
         self.struk_dikenal = prog.struk.iter().map(|s| s.nama.clone()).collect();
         for st in &prog.struk {
+            let berkas = asal(&st.berkas, berkas);
             if self.struk.contains_key(&st.nama) || self.enumerasi.contains_key(&st.nama) {
                 self.galat(
                     berkas,
@@ -255,6 +265,7 @@ impl Sema {
                 .insert(st.nama.clone(), StrukInfo { medan, indeks });
         }
         for e in &prog.enumerasi {
+            let berkas = asal(&e.berkas, berkas);
             if self.enumerasi.contains_key(&e.nama) || self.struk.contains_key(&e.nama) {
                 self.galat(
                     berkas,
@@ -318,6 +329,7 @@ impl Sema {
         // Semua struk dan enumerasi kini dikenal, jadi rujukan maju dan
         // kepemilikan medan dapat diperiksa dengan informasi lengkap.
         for st in &prog.struk {
+            let berkas = asal(&st.berkas, berkas);
             for m in &st.medan {
                 if !self.tipe_sah(&m.ty) {
                     self.galat(
@@ -348,12 +360,12 @@ impl Sema {
             if !dilapor.insert(nama.clone()) {
                 continue;
             }
-            let span = prog
+            let (span, berkas) = prog
                 .struk
                 .iter()
                 .find(|s| s.nama == nama)
-                .map(|s| s.span)
-                .unwrap_or_default();
+                .map(|s| (s.span, asal(&s.berkas, berkas)))
+                .unwrap_or((Span::default(), berkas));
             self.galat(
                 berkas,
                 span,
@@ -365,6 +377,7 @@ impl Sema {
             );
         }
         for f in &prog.fungsi {
+            let berkas = asal(&f.berkas, berkas);
             if KATA_KUNCI.iter().any(|(k, _)| k == &f.nama) {
                 self.galat(
                     berkas,

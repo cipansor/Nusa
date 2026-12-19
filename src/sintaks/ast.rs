@@ -280,6 +280,8 @@ pub struct Param {
 #[derive(Clone, Debug)]
 pub struct Fungsi {
     pub nama: String,
+    /// Berkas sumber tempat deklarasi ditulis (untuk diagnostik modul).
+    pub berkas: String,
     pub params: Vec<Param>,
     pub hasil: Ty,
     pub perlu: Vec<Expr>,
@@ -292,6 +294,7 @@ pub struct Fungsi {
 #[derive(Clone, Debug)]
 pub struct Struk {
     pub nama: String,
+    pub berkas: String,
     pub medan: Vec<Param>,
     pub span: Span,
 }
@@ -299,6 +302,7 @@ pub struct Struk {
 #[derive(Clone, Debug)]
 pub struct Enumerasi {
     pub nama: String,
+    pub berkas: String,
     pub varian: Vec<String>,
     /// Tipe muatan tiap varian; varian tanpa muatan tidak ada di peta ini.
     pub muatan: HashMap<String, Ty>,
@@ -308,8 +312,15 @@ pub struct Enumerasi {
 #[derive(Clone, Debug)]
 pub struct Alias {
     pub nama: String,
+    pub berkas: String,
     pub ty: Ty,
-    #[allow(dead_code)]
+    pub span: Span,
+}
+
+/// `impor "modul"` beserta lokasinya, untuk diagnostik modul yang hilang.
+#[derive(Clone, Debug)]
+pub struct Impor {
+    pub nama: String,
     pub span: Span,
 }
 
@@ -319,5 +330,5 @@ pub struct Prog {
     pub struk: Vec<Struk>,
     pub enumerasi: Vec<Enumerasi>,
     pub alias: Vec<Alias>,
-    pub impor: Vec<String>,
+    pub impor: Vec<Impor>,
 }

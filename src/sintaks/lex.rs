@@ -1,7 +1,7 @@
 //! Pelentik (lexer) bahasa NUSA.
 
-use crate::ast::Span;
 use crate::diag::Diagnostik;
+use crate::sintaks::ast::Span;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {

@@ -8,12 +8,12 @@
 //! dalam keadaan senyap sehingga keluarannya tidak berulang, tetapi nilai
 //! variabel tetap berlanjut dari satu baris ke baris berikutnya.
 
-use crate::ast::{Prog, Stmt};
+use crate::analisis as sema;
 use crate::diag::{self, Diagnostik};
-use crate::interp;
-use crate::lex::{self, Tok};
-use crate::parse;
-use crate::sema;
+use crate::sintaks::ast::{Prog, Stmt};
+use crate::sintaks::lex::{self, Tok};
+use crate::sintaks::urai as parse;
+use crate::tafsir as interp;
 use std::io::{BufRead, IsTerminal, Write};
 
 const NAMA_BERKAS: &str = "<repl>";
@@ -28,6 +28,8 @@ pub struct Sesi {
     deklarasi: Vec<String>,
     riwayat: Vec<String>,
     stmts_riwayat: usize,
+    /// Jumlah entri yang ditolak atau gagal saat dijalankan.
+    gagal: usize,
 }
 
 enum Alur {
@@ -41,46 +43,77 @@ impl Sesi {
             deklarasi: Vec::new(),
             riwayat: Vec::new(),
             stmts_riwayat: 0,
+            gagal: 0,
         }
     }
 
-    /// Titik masuk `nusa repl`.
+    /// Titik masuk `nusa repl`. Selalu keluar dengan kode 0: kesalahan di
+    /// dalam sesi dilaporkan, lalu sesi berlanjut.
     pub fn jalankan(&mut self) -> i32 {
         let interaktif = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
         if interaktif {
             self.sambutan();
         }
         let stdin = std::io::stdin();
+        let baris = std::iter::from_fn(|| {
+            let mut b = String::new();
+            match stdin.lock().read_line(&mut b) {
+                Ok(0) => None,
+                Ok(_) => Some(Ok(b)),
+                Err(e) => Some(Err(e)),
+            }
+        });
+        self.putar(baris, interaktif);
+        if interaktif {
+            println!("\nsampai jumpa!");
+        }
+        0
+    }
+
+    /// Jalankan teks seperti masukan REPL non-interaktif (`nusa -e`).
+    /// Kode keluar 1 bila ada entri yang gagal, selain itu 0.
+    pub fn jalankan_teks(&mut self, teks: &str) -> i32 {
+        let baris = teks.lines().map(|b| Ok(format!("{}\n", b)));
+        self.putar(baris, false);
+        if self.gagal > 0 {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn prompt(interaktif: bool, tertunda: bool) {
+        if interaktif {
+            print!("{}", if tertunda { "  ...> " } else { "nusa> " });
+            let _ = std::io::stdout().flush();
+        }
+    }
+
+    fn putar(
+        &mut self,
+        mut sumber: impl Iterator<Item = std::io::Result<String>>,
+        interaktif: bool,
+    ) {
         let mut masukan = String::new();
         loop {
-            if interaktif {
-                if masukan.is_empty() {
-                    print!("nusa> ");
-                } else {
-                    print!("  ...> ");
-                }
-                let _ = std::io::stdout().flush();
-            }
-            let mut baris = String::new();
-            match stdin.lock().read_line(&mut baris) {
-                Ok(0) => {
+            Self::prompt(interaktif, !masukan.is_empty());
+            let baris = match sumber.next() {
+                None => {
                     // Masukan pipa yang berakhir tanpa penutup tetap diperiksa
                     // agar galatnya terlihat, bukan hilang diam-diam.
                     if !masukan.is_empty() {
                         let entri = std::mem::take(&mut masukan);
                         self.proses(&entri);
                     }
-                    if interaktif {
-                        println!("\nsampai jumpa!");
-                    }
                     break;
                 }
-                Ok(_) => {}
-                Err(e) => {
+                Some(Ok(b)) => b,
+                Some(Err(e)) => {
                     eprintln!("nusa: gagal membaca masukan: {}", e);
+                    self.gagal += 1;
                     break;
                 }
-            }
+            };
             let potong = baris.trim_end_matches(['\r', '\n']);
             let t = potong.trim();
             let status_awal = if masukan.is_empty() {
@@ -143,7 +176,6 @@ impl Sesi {
                 }
             }
         }
-        0
     }
 
     fn sambutan(&self) {
@@ -196,13 +228,20 @@ impl Sesi {
     }
 
     fn proses(&mut self, entri: &str) {
+        if !self.proses_entri(entri) {
+            self.gagal += 1;
+        }
+    }
+
+    /// Proses satu entri; `false` bila entri ditolak atau gagal dijalankan.
+    fn proses_entri(&mut self, entri: &str) -> bool {
         let entri = entri.trim_end();
         if entri.trim().is_empty() {
-            return;
+            return true;
         }
         if diawali_kata(entri, "impor") {
             eprintln!("catatan: `impor` hanya berlaku di berkas .ns, bukan di REPL.");
-            return;
+            return false;
         }
         match coba_deklarasi(entri) {
             HasilCoba::Galat(diags) => {
@@ -213,38 +252,42 @@ impl Sesi {
                     teks: entri.to_string(),
                 };
                 cetak_diags(&diags, &[seg], entri);
-                return;
+                return false;
             }
             HasilCoba::Deklarasi(p) => {
                 if p.fungsi.iter().any(|f| f.nama == "utama") {
                     eprintln!(
                         "catatan: di REPL tidak perlu `fungsi utama`; langsung tulis isinya."
                     );
-                    return;
+                    return false;
                 }
                 self.deklarasi.push(entri.to_string());
                 let (teks, segs) = self.rakit(None);
-                match urai_periksa(&teks) {
+                return match urai_periksa(&teks) {
                     Ok((_, _, lunak)) => {
                         cetak_diags(&lunak, &segs, &teks);
                         println!("ok: {}", ringkas_deklarasi(&p));
+                        true
                     }
                     Err(diags) => {
                         self.deklarasi.pop();
                         cetak_diags(&diags, &segs, &teks);
+                        false
                     }
-                }
-                return;
+                };
             }
             HasilCoba::Bukan => {}
         }
-        self.jalankan_pernyataan(entri);
+        self.jalankan_pernyataan(entri)
     }
 
-    fn jalankan_pernyataan(&mut self, entri: &str) {
+    fn jalankan_pernyataan(&mut self, entri: &str) -> bool {
         let (teks, segs) = self.rakit(Some(entri));
         match urai_periksa(&teks) {
-            Err(diags) => cetak_diags(&diags, &segs, &teks),
+            Err(diags) => {
+                cetak_diags(&diags, &segs, &teks);
+                false
+            }
             Ok((prog, sema, lunak)) => {
                 let badan = prog
                     .fungsi
@@ -256,7 +299,7 @@ impl Sesi {
                 let baru = badan.map(|b| &b[riwayat.min(b.len())..]).unwrap_or(&[]);
                 if ada_kembali(baru) {
                     eprintln!("catatan: di REPL tidak perlu `kembali`; tulis nilainya saja.");
-                    return;
+                    return false;
                 }
                 let cetak_terakhir = total > riwayat
                     && matches!(badan.and_then(|b| b.last()), Some(Stmt::Ekspresi(_)));
@@ -268,6 +311,7 @@ impl Sesi {
                     self.riwayat.push(entri.to_string());
                     self.stmts_riwayat = total;
                 }
+                kode == 0
             }
         }
     }
@@ -585,8 +629,8 @@ mod tests {
     #[test]
     fn kembali_bersarang_terdeteksi() {
         let src = "fungsi utama() { jika benar { kembali } }";
-        let h = crate::lex::lentik(src, "<uji>");
-        let u = crate::parse::urai_mulai(&h.token, "<uji>", 1);
+        let h = crate::sintaks::lex::lentik(src, "<uji>");
+        let u = crate::sintaks::urai::urai_mulai(&h.token, "<uji>", 1);
         assert!(ada_kembali(&u.prog.fungsi[0].badan.stmts));
     }
 }
