@@ -57,6 +57,8 @@ enum T {
     Struk,
     Larik,
     Daftar,
+    /// `[bil]`: hanya sebagai parameter (dibaca, diiterasi, diteruskan).
+    Irisan,
 }
 
 const BULAT: [T; 5] = [T::Bil, T::Bil8, T::Bil32, T::Nat, T::Nat8];
@@ -76,6 +78,7 @@ impl T {
             T::Struk => "Titik",
             T::Larik => "[bil; 3]",
             T::Daftar => "Daftar<bil>",
+            T::Irisan => "[bil]",
         }
     }
 
@@ -122,6 +125,10 @@ enum Param {
     RujukStruk,
     /// `&[bil; 3]`
     RujukLarik,
+    /// `[bil]`: diisi `&d`, `&a`, `a`, literal, atau irisan lain.
+    Irisan,
+    /// `&ubah Daftar<bil>`: ditulis lewat pinjaman (`d.tambah`, `d[i] = ..`).
+    RujukDaftar,
 }
 
 pub struct Generator<'a> {
@@ -411,7 +418,11 @@ impl Generator<'_> {
                         self.literal_bulat(ty)
                     }
                     1 => {
-                        let l = self.vars(T::Larik);
+                        let mut l = self.vars(T::Larik);
+                        if !self.takaman {
+                            // Panjang irisan tidak diketahui: hanya di luar `takaman`.
+                            l.extend(self.vars(T::Irisan));
+                        }
                         if !l.is_empty() {
                             let v = self.r.pilih(&l).nama.clone();
                             let i = self.indeks(d);
@@ -420,7 +431,8 @@ impl Generator<'_> {
                         self.literal_bulat(ty)
                     }
                     2 => {
-                        let l = self.vars(T::Daftar);
+                        let mut l = self.vars(T::Daftar);
+                        l.extend(self.vars(T::Irisan));
                         if !l.is_empty() {
                             let v = self.r.pilih(&l).nama.clone();
                             return format!("panjang({})", v);
@@ -589,7 +601,8 @@ impl Generator<'_> {
                     }
                     Some(format!("&{}", self.r.pilih(&v).nama))
                 }
-                Param::RujukStruk => None,
+                Param::Irisan => Some(self.arg_irisan(d)),
+                Param::RujukStruk | Param::RujukDaftar => None,
             });
         }
         let mut terpakai: Vec<String> = Vec::new();
@@ -610,9 +623,60 @@ impl Generator<'_> {
                 terpakai.push(n.clone());
                 args[k] = Some(format!("&ubah {}", n));
             }
+            if let Param::RujukDaftar = p {
+                let lain: Vec<&String> = args.iter().flatten().collect();
+                // Daftar lokal yang boleh ditulis, atau parameter `&ubah`
+                // yang tidak sedang diiterasi (diteruskan sebagai pinjaman ulang).
+                let v: Vec<Var> = self
+                    .vars(T::Daftar)
+                    .into_iter()
+                    .filter(|v| if v.rujuk { v.medan } else { v.tulis })
+                    .filter(|v| {
+                        !terpakai.contains(&v.nama) && !lain.iter().any(|a| menyebut(a, &v.nama))
+                    })
+                    .collect();
+                if v.is_empty() {
+                    return None;
+                }
+                let v = self.r.pilih(&v).clone();
+                terpakai.push(v.nama.clone());
+                args[k] = Some(if v.rujuk {
+                    v.nama
+                } else {
+                    format!("&ubah {}", v.nama)
+                });
+            }
         }
         let args: Vec<String> = args.into_iter().flatten().collect();
         Some(format!("{}({})", nama, args.join(", ")))
+    }
+
+    /// Argumen untuk parameter `[bil]`.
+    fn arg_irisan(&mut self, d: usize) -> String {
+        let mut calon: Vec<String> = Vec::new();
+        for v in self.vars(T::Daftar) {
+            calon.push(if v.rujuk && self.r.peluang(50) {
+                v.nama.clone()
+            } else {
+                format!("&{}", v.nama)
+            });
+        }
+        for v in self.vars(T::Larik) {
+            calon.push(if v.rujuk || self.r.peluang(50) {
+                v.nama.clone()
+            } else {
+                format!("&{}", v.nama)
+            });
+        }
+        for v in self.vars(T::Irisan) {
+            calon.push(v.nama.clone());
+        }
+        if calon.is_empty() || self.r.peluang(15) {
+            let n = 1 + self.r.bawah(3);
+            let isi: Vec<String> = (0..n).map(|_| self.eks(T::Bil, d + 1)).collect();
+            return format!("[{}]", isi.join(", "));
+        }
+        self.r.pilih(&calon).clone()
     }
 
     // ---- pernyataan ------------------------------------------------------
@@ -735,7 +799,7 @@ impl Generator<'_> {
     }
 
     fn stmt(&mut self, d: usize) {
-        match self.r.bawah(21) {
+        match self.r.bawah(24) {
             0..=2 => self.deklarasi(),
             3 | 4 => {
                 // Penugasan ke variabel, medan, atau elemen.
@@ -864,6 +928,7 @@ impl Generator<'_> {
                     .vars(T::Larik)
                     .into_iter()
                     .chain(self.vars(T::Daftar))
+                    .chain(self.vars(T::Irisan))
                     .collect();
                 if wadah.is_empty() {
                     return self.deklarasi();
@@ -983,6 +1048,37 @@ impl Generator<'_> {
                     a, "1", b
                 ));
             }
+            21..=23 => {
+                // Tulis lewat parameter `&ubah Daftar<bil>` yang tidak
+                // sedang diiterasi.
+                let v: Vec<Var> = self
+                    .vars(T::Daftar)
+                    .into_iter()
+                    .filter(|v| v.rujuk && v.medan)
+                    .collect();
+                if v.is_empty() {
+                    return self.deklarasi();
+                }
+                let n = self.r.pilih(&v).nama.clone();
+                // Panjangnya tidak diketahui: di `takaman` hanya `tambah`.
+                let pilih = if self.takaman { 0 } else { self.r.bawah(4) };
+                match pilih {
+                    0 | 1 => {
+                        let e = self.eks(T::Bil, 0);
+                        self.baris(&format!("{}.tambah({})", n, e));
+                    }
+                    2 => {
+                        let e = self.eks(T::Bil, 0);
+                        let i = self.indeks(0);
+                        self.baris(&format!("{}[{}] = {}", n, i, e));
+                    }
+                    _ => {
+                        let i = self.indeks(0);
+                        let e = self.r.bawah(3);
+                        self.baris(&format!("{}[{}] += {}", n, i, e));
+                    }
+                }
+            }
             14 if !self.takaman && d < 3 && self.r.peluang(30) => {
                 // Luber membungkus, geser ekstrem terdefinisi, bagi nol
                 // tetap galat: penafsir dan biner harus sepakat.
@@ -1005,9 +1101,11 @@ impl Generator<'_> {
         self.lingkup.push(Vec::new());
         for _ in 0..self.r.bawah(4) {
             let p = self.baru("p");
-            let jenis = match self.r.bawah(6) {
+            let jenis = match self.r.bawah(9) {
                 0 => Param::RujukStruk,
                 1 => Param::RujukLarik,
+                2 | 3 => Param::Irisan,
+                4 => Param::RujukDaftar,
                 _ => Param::Nilai(*self.r.pilih(&SKALAR)),
             };
             match jenis {
@@ -1024,6 +1122,17 @@ impl Generator<'_> {
                 Param::RujukLarik => {
                     teks_param.push(format!("{}: &[bil; 3]", p));
                     self.ikat(p, T::Larik, false);
+                    self.tandai_rujukan();
+                }
+                Param::Irisan => {
+                    teks_param.push(format!("{}: [bil]", p));
+                    self.ikat(p, T::Irisan, false);
+                    self.tandai_rujukan();
+                }
+                Param::RujukDaftar => {
+                    teks_param.push(format!("{}: &ubah Daftar<bil>", p));
+                    // Variabelnya tetap; isinya boleh diubah lewat pinjaman.
+                    self.ikat_penuh(p, T::Daftar, false, true);
                     self.tandai_rujukan();
                 }
             }
