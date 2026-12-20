@@ -4625,3 +4625,134 @@ fungsi utama() {
         assert_eq!(k, tafsir);
     }
 }
+
+/// Program yang gagal saat dijalankan di baris `baris` tidak boleh
+/// dinyatakan aman oleh verifier: harus ada tugas yang tidak terbukti,
+/// atau fungsinya dilewati.
+fn bukti_tidak_mengklaim_aman(d: &Path, nama: &str, isi: &str, baris: u32, pesan_jalan: &str) {
+    let f = tulis(d, nama, isi);
+    let o = jalankan(&["jalan", f.to_str().unwrap()]);
+    assert!(!o.status.success(), "{nama}: program seharusnya gagal");
+    let g = teks_galat(&o);
+    assert!(
+        g.contains(pesan_jalan) && g.contains(&format!("pada baris {baris}")),
+        "{nama}: {g}"
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    let keluar = teks_keluar(&o);
+    assert!(
+        !o.status.success(),
+        "{nama}: verifier mengklaim aman\n{keluar}"
+    );
+    let pola = format!("baris {baris} ");
+    let tak_aman = keluar
+        .lines()
+        .any(|l| l.contains(&pola) && (l.contains("TAK TERBUKTI") || l.contains("tidak tahu")));
+    assert!(
+        tak_aman || keluar.contains("[lewat]"),
+        "{nama}: tidak ada tugas gagal di baris {baris}\n{keluar}"
+    );
+}
+
+#[test]
+fn bukti_sehat_terhadap_nilai_yang_tidak_dimodelkan() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("bukti-sehat");
+    // MIN / -1 luber di kedua mesin eksekusi; dulu tidak ada tugasnya.
+    bukti_tidak_mengklaim_aman(
+        &d,
+        "bagi.ns",
+        "fungsi bagi(a: bil, b: bil) -> bil\n    perlu b != 0\n{\n    kembali a / b\n}\nfungsi utama() {\n    ubah m: bil = -9223372036854775807 - 1;\n    cetak(bagi(m, -1))\n}\n",
+        4,
+        "luber",
+    );
+    bukti_tidak_mengklaim_aman(
+        &d,
+        "sisa.ns",
+        "fungsi sisa(a: bil, b: bil) -> bil\n    perlu b != 0\n{\n    kembali a % b\n}\nfungsi utama() {\n    ubah m: bil = -9223372036854775807 - 1;\n    cetak(sisa(m, -1))\n}\n",
+        4,
+        "luber",
+    );
+    // Medan struk dulu bernilai 0 di model, sehingga `a[t.x]` "terbukti".
+    bukti_tidak_mengklaim_aman(
+        &d,
+        "medan.ns",
+        "struk T { x: bil }\nfungsi buat(v: bil) -> T { kembali T { x: v } }\nfungsi pakai() -> bil {\n    tetap a = [1, 2, 3];\n    tetap t = buat(7);\n    kembali a[t.x]\n}\nfungsi utama() { cetak(pakai()) }\n",
+        6,
+        "indeks",
+    );
+    // `pecah` dulu bernilai 0: `1.5 > 1.0` menjadi salah dan cabangnya
+    // dianggap mustahil.
+    bukti_tidak_mengklaim_aman(
+        &d,
+        "pecah_banding.ns",
+        "fungsi f() -> bil {\n    tetap a = [1, 2, 3];\n    jika 1.5 > 1.0 {\n        kembali a[9]\n    }\n    kembali 0\n}\nfungsi utama() { cetak(f()) }\n",
+        4,
+        "indeks",
+    );
+    bukti_tidak_mengklaim_aman(
+        &d,
+        "teks_banding.ns",
+        "fungsi f() -> bil {\n    tetap a = [1, 2, 3];\n    jika \"b\" > \"a\" {\n        kembali a[9]\n    }\n    kembali 0\n}\nfungsi utama() { cetak(f()) }\n",
+        4,
+        "indeks",
+    );
+    bukti_tidak_mengklaim_aman(
+        &d,
+        "pecah_konversi.ns",
+        "fungsi utama() -> bil {\n    cetak(1.0e30 sebagai bil)\n    kembali 0\n}\n",
+        2,
+        "luber",
+    );
+    // Indeks teks dulu tanpa tugas batas.
+    bukti_tidak_mengklaim_aman(
+        &d,
+        "teks_indeks.ns",
+        "fungsi utama() -> bil {\n    tetap t: teks = \"ab\";\n    kembali t[5] sebagai bil\n}\n",
+        3,
+        "indeks",
+    );
+    bukti_tidak_mengklaim_aman(
+        &d,
+        "sisip.ns",
+        "fungsi utama() {\n    ubah d: Daftar<bil> = daftar();\n    sisip(&ubah d, 3, 1)\n}\n",
+        3,
+        "indeks",
+    );
+}
+
+#[test]
+fn bukti_interval_menghapus_alarm_palsu_yang_sehat() {
+    if !ada_z3() {
+        return;
+    }
+    let d = dir("bukti-interval");
+    // Nilai hasil fungsi `bil8` pasti muat di `bil32`; perkalian dengan 1
+    // tidak luber; indeks dalam `jika i < 3` aman; pembagi positif bukan
+    // nol dan bukan -1.
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+fungsi kecil() -> bil8 { kembali 5 }
+fungsi uji(i: bil, n: bil) -> bil
+    perlu n >= 1
+    perlu n <= 100
+{
+    tetap a = [1, 2, 3];
+    tetap k: bil32 = kecil() sebagai bil32;
+    ubah s: bil = (k sebagai bil) * 1;
+    jika i >= 0 dan i < 3 {
+        s = s + a[i];
+    }
+    kembali s / n + s % n
+}
+fungsi utama() { cetak(uji(1, 2)) }
+"#,
+    );
+    let o = jalankan(&["bukti", f.to_str().unwrap()]);
+    let keluar = teks_keluar(&o);
+    assert!(o.status.success(), "{keluar}{}", teks_galat(&o));
+}

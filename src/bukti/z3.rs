@@ -9,6 +9,9 @@ const KEPALA: &str = "(set-logic ALL)\n(set-option :produce-models true)\n(set-o
 /// dihentikan. `:timeout` di skrip hanya batas lunak pemecah.
 const BATAS_DIAM: std::time::Duration = std::time::Duration::from_secs(30);
 
+const PESAN_ANGGARAN: &str =
+    "anggaran waktu verifikasi habis (atur NUSA_BUKTI_DETIK untuk menambah)";
+
 /// Simbol yang ditampilkan paling banyak per contoh penyangkal.
 const MAKS_SIMBOL_MODEL: usize = 16;
 
@@ -33,13 +36,25 @@ impl Vc<'_> {
                 .push_str(&format!("(get-value ({}))\n", simbol.join(" ")));
         }
         self.skrip.push_str("(pop 1)\n");
-        self.simbol_tugas.push(simbol);
         self.tugas.push(Tugas {
             deskripsi,
             baris,
             hasil: Hasil::TidakDiketahui,
             model: None,
         });
+    }
+
+    /// Catat kewajiban yang sudah pasti dari analisis interval; tidak
+    /// dikirim ke Z3.
+    pub(super) fn tugas_pasti(&mut self, deskripsi: String, baris: u32) {
+        let deskripsi = self.jelaskan(&deskripsi);
+        self.tugas.push(Tugas {
+            deskripsi,
+            baris,
+            hasil: Hasil::Terbukti,
+            model: None,
+        });
+        self.tugas_pasti += 1;
     }
 
     /// Simbol yang ditampilkan bila `harus` gagal: simbol di dalamnya, lalu
@@ -82,14 +97,18 @@ impl Vc<'_> {
 
     /// Putuskan semua tugas fungsi ini dengan satu proses Z3.
     fn putuskan(&mut self) {
-        if self.tugas.is_empty() {
+        if self.tugas.len() == self.tugas_pasti {
             return;
         }
         let mut skrip = String::with_capacity(KEPALA.len() + self.skrip.len());
         skrip.push_str(KEPALA);
         skrip.push_str(&self.skrip);
-        let hasil = jalankan_z3(&skrip, self.tugas.len());
+        let hasil = jalankan_z3(&skrip, self.tugas.len(), self.tenggat);
         for (t, (h, m)) in self.tugas.iter_mut().zip(hasil) {
+            // Tugas yang pasti dari interval tidak punya blok pemeriksaan.
+            if t.hasil == Hasil::Terbukti {
+                continue;
+            }
             t.hasil = h;
             t.model = m;
         }
@@ -117,7 +136,7 @@ impl Vc<'_> {
                 term: s,
                 ty: p.ty.clone(),
                 panjang,
-                konstan: None,
+                rentang: None,
             };
             env.insert(p.nama.clone(), nilai.clone());
             self.param_nilai.insert(p.nama.clone(), nilai);
@@ -140,6 +159,7 @@ impl Vc<'_> {
         for e in &perlu {
             let n = self.eks(e, &mut j);
             j.pc.push(n.term);
+            persempit(&mut j, e, true);
         }
         self.spek_selesai(lama_spek);
         let badan = f.badan.clone();
@@ -159,8 +179,18 @@ impl Vc<'_> {
 /// Jalankan skrip inkremental dan baca hasil `n` pemeriksaan. Tiap
 /// pemeriksaan diawali penanda `@k`, sehingga galat Z3 di antara perintah
 /// (mis. suku yang tidak dimodelkan) tidak menggeser hasil tugas lain.
-pub(super) fn jalankan_z3(skrip: &str, n: usize) -> Vec<(Hasil, Option<String>)> {
+pub(super) fn jalankan_z3(
+    skrip: &str,
+    n: usize,
+    tenggat: std::time::Instant,
+) -> Vec<(Hasil, Option<String>)> {
     let mut hasil = vec![(Hasil::TidakDiketahui, None); n];
+    if std::time::Instant::now() >= tenggat {
+        for h in &mut hasil {
+            h.1 = Some(PESAN_ANGGARAN.into());
+        }
+        return hasil;
+    }
     if std::env::var("NUSA_SMT").is_ok() {
         errln!("{}", skrip);
     }
@@ -213,7 +243,8 @@ pub(super) fn jalankan_z3(skrip: &str, n: usize) -> Vec<(Hasil, Option<String>)>
     let mut galat: Option<String> = None;
     let mut ada_hasil = false;
     loop {
-        match terima.recv_timeout(BATAS_DIAM) {
+        let sisa = tenggat.saturating_duration_since(std::time::Instant::now());
+        match terima.recv_timeout(sisa.min(BATAS_DIAM)) {
             Ok(baris) => {
                 let b = baris.trim();
                 if let Some(k) = b.strip_prefix('@').and_then(|k| k.parse::<usize>().ok()) {
@@ -250,11 +281,22 @@ pub(super) fn jalankan_z3(skrip: &str, n: usize) -> Vec<(Hasil, Option<String>)>
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 let _ = anak.kill();
-                if let (Some(k), false) = (kini, ada_hasil) {
-                    hasil[k] = (
-                        Hasil::TidakDiketahui,
-                        Some("z3 melewati batas waktu".into()),
-                    );
+                let pesan = if std::time::Instant::now() >= tenggat {
+                    PESAN_ANGGARAN
+                } else {
+                    "z3 melewati batas waktu"
+                };
+                // Tugas yang sedang diperiksa dan semua sesudahnya belum
+                // diputuskan.
+                let dari = match (kini, ada_hasil) {
+                    (Some(k), false) => k,
+                    (Some(k), true) => k + 1,
+                    (None, _) => 0,
+                };
+                for h in hasil.iter_mut().skip(dari) {
+                    if h.0 == Hasil::TidakDiketahui && h.1.is_none() {
+                        h.1 = Some(pesan.into());
+                    }
                 }
                 break;
             }

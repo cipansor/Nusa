@@ -492,14 +492,14 @@ impl Pemeriksa<'_> {
                 let mut terlihat = HashSet::new();
                 for k in kasus {
                     let muatan = info.muatan.get(&k.varian).cloned();
-                    if !info.varian.iter().any(|x| x == &k.varian) {
+                    if info.posisi(&k.varian).is_none() {
                         self.galat(
                             k.span,
                             format!(
                                 "enumerasi `{}` tidak punya varian `{}` (varian: {})",
                                 t.sebutan(),
                                 k.varian,
-                                info.varian.join(", ")
+                                daftar_ringkas(info.varian.iter().map(String::as_str))
                             ),
                             "E0380",
                         );
@@ -528,12 +528,19 @@ impl Pemeriksa<'_> {
                     self.cabang(&dasar, &k.badan, ikat, &mut gabungan);
                 }
                 if lainnya.is_none() && terlihat.len() != info.varian.len() {
-                    let kurang: Vec<String> = info
+                    // Pindai sampai beberapa varian kurang ditemukan saja.
+                    let total = info.varian.len() - terlihat.len();
+                    let mut kurang: Vec<&str> = info
                         .varian
                         .iter()
                         .filter(|v| !terlihat.contains(*v))
-                        .cloned()
+                        .map(String::as_str)
+                        .take(8)
                         .collect();
+                    let sisa = format!("… ({} lagi)", total.saturating_sub(kurang.len()));
+                    if total > kurang.len() {
+                        kurang.push(&sisa);
+                    }
                     self.galat(
                         *span,
                         format!("`cocok` belum menangani varian: {}", kurang.join(", ")),

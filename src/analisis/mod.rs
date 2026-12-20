@@ -5,6 +5,7 @@ use crate::diag::Diagnostik;
 use crate::sintaks::ast::*;
 use crate::sintaks::lex::KATA_KUNCI;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 mod alur;
 mod deklarasi;
@@ -33,7 +34,42 @@ pub struct StrukInfo {
 #[derive(Clone, Debug)]
 pub struct EnumInfo {
     pub varian: Vec<String>,
+    pub indeks: HashMap<String, usize>,
     pub muatan: HashMap<String, Ty>,
+}
+
+impl Sema {
+    fn memo(&self) -> std::sync::MutexGuard<'_, HashMap<String, [Option<bool>; 3]>> {
+        self.memo_sifat.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sifat_tercatat(&self, sifat: Sifat, nama: &str) -> Option<bool> {
+        self.memo().get(nama).and_then(|m| m[sifat as usize])
+    }
+
+    fn catat_sifat(&self, sifat: Sifat, nama: &str, nilai: bool) {
+        self.memo().entry(nama.to_string()).or_default()[sifat as usize] = Some(nilai);
+    }
+}
+
+impl EnumInfo {
+    /// Posisi varian (nilai tag-nya).
+    pub fn posisi(&self, varian: &str) -> Option<usize> {
+        self.indeks.get(varian).copied()
+    }
+}
+
+/// Daftar nama untuk pesan galat, paling banyak 8 lalu jumlah sisanya:
+/// tipe dengan ribuan medan tidak membuat setiap pesan sebesar itu.
+pub fn daftar_ringkas<'a>(nama: impl ExactSizeIterator<Item = &'a str>) -> String {
+    const MAKS: usize = 8;
+    let total = nama.len();
+    let mut s: Vec<&str> = nama.take(MAKS).collect();
+    let sisa = format!("… ({} lagi)", total.saturating_sub(MAKS));
+    if total > MAKS {
+        s.push(&sisa);
+    }
+    s.join(", ")
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,8 +83,11 @@ pub struct Sema {
     pub tipe: HashMap<u32, Ty>,
     pub panggil: HashMap<u32, Panggilan>,
     pub elemen_untuk: HashMap<u32, Ty>,
-    pub struk: HashMap<String, StrukInfo>,
-    pub enumerasi: HashMap<String, EnumInfo>,
+    /// Info struk dan enumerasi dibagi lewat `Arc`: pemeriksa dan pembangkit
+    /// kode memegangnya sambil memeriksa anak, tanpa menyalin daftar medan
+    /// yang bisa sangat panjang.
+    pub struk: HashMap<String, Arc<StrukInfo>>,
+    pub enumerasi: HashMap<String, Arc<EnumInfo>>,
     /// Nama enumerasi yang sudah dideklarasikan di berkas ini, dipakai agar
     /// struk dapat merujuk enumerasi yang ditulis sesudahnya.
     enum_dikenal: HashSet<String>,
@@ -61,6 +100,19 @@ pub struct Sema {
     pub pindah: HashSet<u32>,
     /// Panggilan berbentuk metode (`d.tambah(x)`), bukan fungsi bawaan biasa.
     pub metode: HashSet<u32>,
+    /// Memo sifat tipe bernama (dapat disalin, memuat heap, memuat enumerasi
+    /// bermuatan). Tanpa memo, setiap pemakaian variabel struk menelusuri
+    /// semua medannya, dan struk bersarang berbentuk DAG eksponensial.
+    /// Dikosongkan setiap kali deklarasi tipe bertambah.
+    memo_sifat: std::sync::Mutex<HashMap<String, [Option<bool>; 3]>>,
+}
+
+/// Sifat tipe yang dimemo per nama.
+#[derive(Clone, Copy)]
+enum Sifat {
+    Salin,
+    Heap,
+    EnumBermuatan,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +207,12 @@ pub fn bawaan_kanonik(nama: &str) -> &str {
     }
 }
 
+/// Jumlah diagnostik terkumpul yang masih diberi saran nama terdekat.
+const MAKS_GALAT_BERSARAN: usize = 64;
+
+/// Nama yang lebih panjang dari ini tidak dibandingkan untuk saran.
+const PANJANG_NAMA_BERSARAN: usize = 64;
+
 /// Jarak edit Levenshtein untuk saran "mungkin maksud Anda".
 fn jarak_edit(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
@@ -174,9 +232,20 @@ fn jarak_edit(a: &str, b: &str) -> usize {
 
 /// Nama kandidat yang paling dekat dengan `target`, bila cukup dekat.
 pub fn saran_terdekat<'a>(target: &str, kandidat: impl Iterator<Item = &'a str>) -> Option<String> {
+    // Jarak edit kuadratik terhadap panjang nama: nama yang sangat panjang
+    // tidak diberi saran.
+    let pt = target.chars().count();
+    if pt > PANJANG_NAMA_BERSARAN {
+        return None;
+    }
     let mut terbaik: Option<(usize, &'a str)> = None;
     for k in kandidat {
         if k == target || k.is_empty() {
+            continue;
+        }
+        // Jarak edit minimal selisih panjang; lewati yang pasti di atas ambang.
+        let pk = k.chars().count();
+        if pk > PANJANG_NAMA_BERSARAN || pt.abs_diff(pk) > pt.max(pk) / 3 {
             continue;
         }
         let d = jarak_edit(target, k);
@@ -211,6 +280,7 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
         baatan: BAWAAN.iter().map(|x| x.to_string()).collect(),
         pindah: HashSet::new(),
         metode: HashSet::new(),
+        memo_sifat: Default::default(),
     };
     s.daftar_deklarasi(prog, berkas);
     for f in &prog.fungsi {
@@ -294,6 +364,13 @@ impl Pemeriksa<'_> {
             return;
         }
         self.s.galat(self.berkas, span, pesan, kode);
+    }
+
+    /// Saran "mungkin maksud Anda" hanya dihitung untuk beberapa galat
+    /// pertama: tiap saran memindai semua nama, jadi tanpa batas berkas
+    /// dengan banyak nama salah ketik menjadi kuadratik.
+    fn boleh_saran(&self) -> bool {
+        !self.probe_pindah && self.s.diag.len() < MAKS_GALAT_BERSARAN
     }
 
     fn galat_saran(&mut self, span: Span, pesan: String, kode: &str, saran: String) {

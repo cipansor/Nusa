@@ -145,12 +145,12 @@ impl<'a> Codegen<'a> {
                     Ty::Ref { dalam, .. } => {
                         let (nama_struk, ty_medan) = match &*dalam {
                             Ty::Nama(n) => {
-                                let info = self.sema.struk.get(n).cloned();
-                                let idx = info
-                                    .as_ref()
-                                    .and_then(|s| s.indeks.get(nama).copied())
-                                    .unwrap_or(0);
-                                let tm = info.map(|s| s.medan[idx].1.clone()).unwrap_or(Ty::Bil);
+                                let tm = self
+                                    .sema
+                                    .struk
+                                    .get(n)
+                                    .and_then(|s| s.indeks.get(nama).map(|&i| s.medan[i].1.clone()))
+                                    .unwrap_or(Ty::Bil);
                                 (n.clone(), tm)
                             }
                             _ => (String::new(), Ty::Bil),
@@ -186,8 +186,10 @@ impl<'a> Codegen<'a> {
                 let st = format!("%struk.{}", nama);
                 let mut reg = "undef".to_string();
                 if let Some(info) = info {
+                    let nilai: HashMap<&str, &Expr> =
+                        medan.iter().map(|(n, v)| (n.as_str(), v)).collect();
                     for (i, (mn, mty)) in info.medan.iter().enumerate() {
-                        let nil = medan.iter().find(|(n, _)| n == mn).map(|(_, v)| v);
+                        let nil = nilai.get(mn.as_str()).copied();
                         if let Some(v) = nil {
                             let mut vv = self.ekspresi(v);
                             vv = self.ubah_tipe(vv, mty);

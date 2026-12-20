@@ -16,6 +16,7 @@ mod z3;
 
 use peta::{Pc, Peta};
 
+use ekspresi::indeks_pasti;
 use pengulangan::{ada_lompat, ditugaskan};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,8 +107,229 @@ struct Nl {
     term: String,
     ty: Ty,
     panjang: Option<String>,
-    /// Nilai eksak bila diketahui; `None` berarti simbol/ekspresi simbolik.
-    konstan: Option<i128>,
+    /// Rentang nilai suku yang pasti di bawah kondisi jalur pemiliknya
+    /// (analisis interval). `None` berarti rentang tipenya; titik berarti
+    /// konstanta. Tugas yang sudah pasti dari rentang tidak dikirim ke Z3.
+    rentang: Option<Rentang>,
+}
+
+/// Interval tertutup `[bawah, atas]` atas bilangan bulat matematis.
+type Rentang = (i128, i128);
+
+/// Interval tanpa batas (hasil aritmetika spesifikasi yang tak terhitung).
+const TAK_BERBATAS: Rentang = (i128::MIN, i128::MAX);
+
+impl Nl {
+    /// Rentang nilai bila tipenya bulat atau logika.
+    fn batas(&self) -> Option<Rentang> {
+        if !yg_bulat(&self.ty) && !bool_ty(&self.ty) {
+            return None;
+        }
+        Some(self.rentang.unwrap_or_else(|| batas128(&self.ty)))
+    }
+
+    fn konstan(&self) -> Option<i128> {
+        match self.rentang {
+            Some((a, b)) if a == b => Some(a),
+            _ => None,
+        }
+    }
+}
+
+fn titik(v: i128) -> Option<Rentang> {
+    Some((v, v))
+}
+
+/// `r` seluruhnya di dalam `[lo, hi]`.
+fn di_dalam(r: Option<Rentang>, (lo, hi): Rentang) -> bool {
+    matches!(r, Some((a, b)) if lo <= a && b <= hi)
+}
+
+/// Gabungan (hull) dua interval.
+fn rentang_hull(a: Option<Rentang>, b: Option<Rentang>) -> Option<Rentang> {
+    let ((a0, a1), (b0, b1)) = (a?, b?);
+    Some((a0.min(b0), a1.max(b1)))
+}
+
+/// Interval hasil `+`, `-`, `*`; `None` bila batasnya melampaui i128.
+fn rentang_aritmetika(op: BinOp, x: Rentang, y: Rentang) -> Option<Rentang> {
+    let (a0, a1) = x;
+    let (b0, b1) = y;
+    match op {
+        BinOp::Tambah => Some((a0.checked_add(b0)?, a1.checked_add(b1)?)),
+        BinOp::Kurang => Some((a0.checked_sub(b1)?, a1.checked_sub(b0)?)),
+        BinOp::Kali => {
+            let c = [
+                a0.checked_mul(b0)?,
+                a0.checked_mul(b1)?,
+                a1.checked_mul(b0)?,
+                a1.checked_mul(b1)?,
+            ];
+            Some((*c.iter().min()?, *c.iter().max()?))
+        }
+        _ => None,
+    }
+}
+
+/// Rentang hasil operasi bulat. Di luar spesifikasi operasinya diperiksa
+/// luber (tugas terpisah), jadi setelahnya nilai berada di rentang tipe.
+/// Di spesifikasi bilangan bersifat matematis, jadi tidak dipotong.
+fn rentang_hasil(hitung: Option<Rentang>, ty: &Ty, spek: bool) -> Option<Rentang> {
+    if spek {
+        return Some(hitung.unwrap_or(TAK_BERBATAS));
+    }
+    let (lo, hi) = batas128(ty);
+    match hitung {
+        Some((a, b)) if a.max(lo) <= b.min(hi) => Some((a.max(lo), b.min(hi))),
+        _ => None,
+    }
+}
+
+/// Rentang operand sederhana tanpa efek samping: variabel atau literal.
+fn rentang_operand(j: &Jalur, e: &Expr) -> Option<Rentang> {
+    match &e.kind {
+        ExprKind::Bil(v) => titik(*v as i128),
+        ExprKind::Huruf(v) => titik(*v as i128),
+        ExprKind::Uner(UnOp::Neg, x) => match &x.kind {
+            ExprKind::Bil(v) => titik(-(*v as i128)),
+            _ => None,
+        },
+        ExprKind::Var(n) => j.env.get(n).filter(|v| yg_bulat(&v.ty)).and_then(Nl::batas),
+        _ => None,
+    }
+}
+
+/// Persempit rentang variabel di jalur ini dari kondisi yang diketahui
+/// `benar` (atau salah). Hanya pola `x op k`, `x op y`, serta `dan`, `atau`,
+/// `bukan` di atasnya. Penyempitan berlaku di bawah kondisi jalur `j`, dan
+/// penggabungan cabang mengambil hull-nya, jadi tetap sehat.
+///
+/// Kondisi dengan panggilan dilewati: panggilan bisa mengubah variabel
+/// (lewat `&ubah`), sehingga variabel di env tidak lagi sama dengan yang
+/// dibandingkan sebelum panggilan.
+fn persempit(j: &mut Jalur, e: &Expr, benar: bool) {
+    if murni(e) {
+        persempit_dalam(j, e, benar);
+    }
+}
+
+/// Ekspresi tanpa panggilan atau akses memori: hanya variabel, literal,
+/// dan operator.
+fn murni(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Bil(_) | ExprKind::Huruf(_) | ExprKind::Log(_) | ExprKind::Var(_) => true,
+        ExprKind::Uner(_, a) => murni(a),
+        ExprKind::Biner(_, a, b) => murni(a) && murni(b),
+        _ => false,
+    }
+}
+
+fn persempit_dalam(j: &mut Jalur, e: &Expr, benar: bool) {
+    match &e.kind {
+        ExprKind::Biner(BinOp::Dan, a, b) if benar => {
+            persempit_dalam(j, a, true);
+            persempit_dalam(j, b, true);
+        }
+        ExprKind::Biner(BinOp::Atau, a, b) if !benar => {
+            persempit_dalam(j, a, false);
+            persempit_dalam(j, b, false);
+        }
+        ExprKind::Uner(UnOp::Bukan, a) => persempit_dalam(j, a, !benar),
+        ExprKind::Biner(op, a, b) => {
+            let op = match (op, benar) {
+                (
+                    BinOp::Kecil
+                    | BinOp::KecilSama
+                    | BinOp::Besar
+                    | BinOp::BesarSama
+                    | BinOp::Sama
+                    | BinOp::TidakSama,
+                    true,
+                ) => *op,
+                (BinOp::Kecil, false) => BinOp::BesarSama,
+                (BinOp::KecilSama, false) => BinOp::Besar,
+                (BinOp::Besar, false) => BinOp::KecilSama,
+                (BinOp::BesarSama, false) => BinOp::Kecil,
+                (BinOp::Sama, false) => BinOp::TidakSama,
+                (BinOp::TidakSama, false) => BinOp::Sama,
+                _ => return,
+            };
+            let (Some(ra), Some(rb)) = (rentang_operand(j, a), rentang_operand(j, b)) else {
+                return;
+            };
+            let balik = match op {
+                BinOp::Kecil => BinOp::Besar,
+                BinOp::KecilSama => BinOp::BesarSama,
+                BinOp::Besar => BinOp::Kecil,
+                BinOp::BesarSama => BinOp::KecilSama,
+                lain => lain,
+            };
+            if let ExprKind::Var(n) = &a.kind {
+                sempitkan_var(j, n, op, rb);
+            }
+            if let ExprKind::Var(n) = &b.kind {
+                sempitkan_var(j, n, balik, ra);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `x op [b0, b1]` diketahui benar: perketat rentang `x`.
+fn sempitkan_var(j: &mut Jalur, nama: &str, op: BinOp, (b0, b1): Rentang) {
+    let Some(v) = j.env.get(nama) else { return };
+    let Some((lo, hi)) = v.batas().filter(|_| yg_bulat(&v.ty)) else {
+        return;
+    };
+    let (lo2, hi2) = match op {
+        BinOp::Kecil => (lo, hi.min(b1.saturating_sub(1))),
+        BinOp::KecilSama => (lo, hi.min(b1)),
+        BinOp::Besar => (lo.max(b0.saturating_add(1)), hi),
+        BinOp::BesarSama => (lo.max(b0), hi),
+        BinOp::Sama => (lo.max(b0), hi.min(b1)),
+        BinOp::TidakSama if b0 == b1 && b0 == lo => (lo.saturating_add(1), hi),
+        BinOp::TidakSama if b0 == b1 && b0 == hi => (lo, hi.saturating_sub(1)),
+        _ => return,
+    };
+    // Kosong berarti jalur ini mustahil; biarkan, Z3 yang memutuskan.
+    if lo2 > hi2 || (lo2, hi2) == (lo, hi) {
+        return;
+    }
+    let mut baru = v.clone();
+    baru.rentang = Some((lo2, hi2));
+    j.env.insert(nama.to_string(), baru);
+}
+
+/// Nilai logika yang pasti dari perbandingan dua interval bulat.
+fn bandingkan_rentang(op: BinOp, x: Rentang, y: Rentang) -> Option<Rentang> {
+    let (a0, a1) = x;
+    let (b0, b1) = y;
+    let benar = match op {
+        BinOp::Kecil => (a1 < b0).then_some(true).or((a0 >= b1).then_some(false)),
+        BinOp::KecilSama => (a1 <= b0).then_some(true).or((a0 > b1).then_some(false)),
+        BinOp::Besar => (a0 > b1).then_some(true).or((a1 <= b0).then_some(false)),
+        BinOp::BesarSama => (a0 >= b1).then_some(true).or((a1 < b0).then_some(false)),
+        BinOp::Sama => {
+            if a0 == a1 && b0 == b1 && a0 == b0 {
+                Some(true)
+            } else if a1 < b0 || b1 < a0 {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        BinOp::TidakSama => {
+            if a0 == a1 && b0 == b1 && a0 == b0 {
+                Some(false)
+            } else if a1 < b0 || b1 < a0 {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }?;
+    titik(benar as i128)
 }
 
 type Env = Peta<Nl>;
@@ -129,8 +351,8 @@ struct Vc<'a> {
     /// tugas dan contoh penyangkal.
     arti: HashMap<String, String>,
     nomor_penjaga: u32,
-    /// Simbol yang dilaporkan bila tugas ke-i gagal.
-    simbol_tugas: Vec<Vec<String>>,
+    /// Jumlah tugas yang sudah pasti dari analisis interval.
+    tugas_pasti: usize,
     tugas: Vec<Tugas>,
     catatan: Vec<String>,
     versi: HashMap<String, u32>,
@@ -141,6 +363,8 @@ struct Vc<'a> {
     param_nilai: HashMap<String, Nl>,
     kontrak_aktif: Vec<String>,
     unroll_budget: usize,
+    /// Batas waktu keras untuk proses Z3 fungsi ini.
+    tenggat: std::time::Instant,
 }
 
 pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
@@ -151,6 +375,10 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
         tidak_diketahui: 0,
         dilewati: 0,
     };
+    // Anggaran waktu Z3 untuk seluruh program; tiap fungsi juga dibatasi
+    // BATAS_FUNGSI. Setelah habis, sisa tugas menjadi "tidak diketahui".
+    let mulai = std::time::Instant::now();
+    let akhir_program = mulai + anggaran_program();
     let indeks_fungsi: HashMap<String, usize> = prog
         .fungsi
         .iter()
@@ -197,7 +425,7 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
             fungsi_smt: HashSet::new(),
             arti: HashMap::new(),
             nomor_penjaga: 0,
-            simbol_tugas: Vec::new(),
+            tugas_pasti: 0,
             tugas: Vec::new(),
             catatan: Vec::new(),
             versi: HashMap::new(),
@@ -208,6 +436,7 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
             param_nilai: HashMap::new(),
             kontrak_aktif: Vec::new(),
             unroll_budget: ANGGARAN_UNROLL,
+            tenggat: akhir_program.min(std::time::Instant::now() + BATAS_FUNGSI),
         };
         let hasil = vc.jalankan();
         if hasil.dilewati.is_some() {
@@ -232,6 +461,18 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
         lap.fungsi.push(hasil);
     }
     lap
+}
+
+/// Batas waktu Z3 per fungsi.
+const BATAS_FUNGSI: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Anggaran waktu Z3 seluruh program: `NUSA_BUKTI_DETIK` atau 300 detik.
+fn anggaran_program() -> std::time::Duration {
+    let detik = std::env::var("NUSA_BUKTI_DETIK")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(300);
+    std::time::Duration::from_secs(detik)
 }
 
 fn boleh_verifikasi(t: &Ty) -> bool {
@@ -290,6 +531,18 @@ impl Vc<'_> {
         if matches!(ty, Ty::Array(_, _) | Ty::Irisan(_)) {
             let l = format!("{}_len", s);
             self.deklarasi(&l, "Int");
+        }
+        s
+    }
+
+    /// Simbol segar untuk nilai saat jalan (hasil panggilan, nilai buram):
+    /// nilai bertipe bulat selalu berada di rentang tipenya, jadi batas itu
+    /// diasumsikan secara global. Tanpa ini z3 memberi contoh penyangkal
+    /// mustahil seperti hasil `bil8` bernilai 2^63 - 1.
+    fn segar_nilai(&mut self, nama: &str, ty: &Ty) -> String {
+        let s = self.segar(nama, ty);
+        if let Some(d) = domain(ty, &s) {
+            self.skrip.push_str(&format!("(assert {})\n", d));
         }
         s
     }
@@ -445,7 +698,7 @@ impl Vc<'_> {
             ExprKind::Var(n) => j
                 .env
                 .get(n)
-                .and_then(|v| v.konstan.map(|k| Self::tertanda(k, &v.ty))),
+                .and_then(|v| v.konstan().map(|k| Self::tertanda(k, &v.ty))),
             ExprKind::Uner(UnOp::Neg, x) => match &x.kind {
                 ExprKind::Bil(v) => {
                     let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);

@@ -464,15 +464,13 @@ impl<'a> Penurun<'a> {
                 let Some(info) = self.sema.struk.get(nama) else {
                     return galat(format!("struk `{}` tidak dikenal", nama));
                 };
+                // Urutan evaluasi mengikuti urutan medan di deklarasi struk.
+                let nilai: HashMap<&str, &Expr> =
+                    medan.iter().map(|(nm, me)| (nm.as_str(), me)).collect();
                 let isi: Vec<Option<E>> = info
                     .medan
                     .iter()
-                    .map(|(mn, _)| {
-                        medan
-                            .iter()
-                            .find(|(nm, _)| nm == mn)
-                            .map(|(_, me)| self.simpan(me))
-                    })
+                    .map(|(mn, _)| nilai.get(mn.as_str()).map(|me| self.simpan(me)))
                     .collect();
                 E::StrukLit {
                     nama: self.rc(nama),
@@ -488,7 +486,7 @@ impl<'a> Penurun<'a> {
                     .sema
                     .enumerasi
                     .get(enumerasi)
-                    .and_then(|e| e.varian.iter().position(|v| v == varian))
+                    .and_then(|e| e.posisi(varian))
                     .unwrap_or(0);
                 E::Varian {
                     nama: self.rc(enumerasi),

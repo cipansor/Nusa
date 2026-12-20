@@ -51,6 +51,9 @@ impl Pengurai<'_> {
                     span,
                     kind: ExprKind::Biner(BinOp::Atau, Box::new(kiri), Box::new(kanan)),
                 };
+                if self.terlalu_tinggi(&kiri) {
+                    return kiri;
+                }
             } else {
                 return kiri;
             }
@@ -69,6 +72,9 @@ impl Pengurai<'_> {
                     span,
                     kind: ExprKind::Biner(BinOp::Dan, Box::new(kiri), Box::new(kanan)),
                 };
+                if self.terlalu_tinggi(&kiri) {
+                    return kiri;
+                }
             } else {
                 return kiri;
             }
@@ -98,7 +104,75 @@ impl Pengurai<'_> {
                 span,
                 kind: ExprKind::Biner(op, Box::new(kiri), Box::new(kanan)),
             };
+            if self.terlalu_tinggi(&kiri) {
+                return kiri;
+            }
         }
+    }
+
+    /// Tinggi pohon `e`, memakai memo per ID. Simpul rantai diukur saat
+    /// dibuat, jadi setiap simpul dihitung paling banyak sekali.
+    fn tinggi_eks(&mut self, e: &Expr) -> u32 {
+        if let Some(&t) = self.tinggi.get(&e.id) {
+            return t;
+        }
+        let anak = match &e.kind {
+            ExprKind::Bil(_)
+            | ExprKind::Huruf(_)
+            | ExprKind::Pecah(_)
+            | ExprKind::Teks(_)
+            | ExprKind::Log(_)
+            | ExprKind::Var(_) => return 1,
+            ExprKind::Biner(_, a, b)
+            | ExprKind::Indeks {
+                dasar: a,
+                indeks: b,
+            } => self.tinggi_eks(a).max(self.tinggi_eks(b)),
+            ExprKind::Uner(_, a)
+            | ExprKind::Medan { dasar: a, .. }
+            | ExprKind::Alamat { dasar: a, .. }
+            | ExprKind::Sebagai { nilai: a, .. } => self.tinggi_eks(a),
+            ExprKind::Panggil { args, .. } | ExprKind::ArrayLit(args) => {
+                let mut t = 0;
+                for a in args {
+                    t = t.max(self.tinggi_eks(a));
+                }
+                t
+            }
+            ExprKind::StrukLit { medan, .. } => {
+                let mut t = 0;
+                for (_, a) in medan {
+                    t = t.max(self.tinggi_eks(a));
+                }
+                t
+            }
+            ExprKind::Varian { muatan, .. } => match muatan {
+                Some(m) => self.tinggi_eks(m),
+                None => 0,
+            },
+        };
+        let t = anak.saturating_add(1);
+        self.tinggi.insert(e.id, t);
+        t
+    }
+
+    /// Laporkan dan lompati sisa pernyataan bila `e` melampaui
+    /// [`TINGGI_EKSPRESI_MAKS`].
+    fn terlalu_tinggi(&mut self, e: &Expr) -> bool {
+        if self.tinggi_eks(e) <= TINGGI_EKSPRESI_MAKS {
+            return false;
+        }
+        self.diag.push(Diagnostik::galat(
+            self.berkas,
+            e.span,
+            format!(
+                "ekspresi terlalu panjang (batas tinggi {}); pecah menjadi beberapa variabel",
+                TINGGI_EKSPRESI_MAKS
+            ),
+            "E0121",
+        ));
+        self.lompat_ke_batas();
+        true
     }
 
     pub(super) fn dua_token(&self, a: &Tok, b: &Tok) -> bool {
@@ -141,6 +215,9 @@ impl Pengurai<'_> {
                 span,
                 kind: ExprKind::Biner(op, Box::new(kiri), Box::new(kanan)),
             };
+            if self.terlalu_tinggi(&kiri) {
+                return kiri;
+            }
         }
     }
 
@@ -163,6 +240,9 @@ impl Pengurai<'_> {
                 span,
                 kind: ExprKind::Biner(op, Box::new(kiri), Box::new(kanan)),
             };
+            if self.terlalu_tinggi(&kiri) {
+                return kiri;
+            }
         }
     }
 
@@ -186,6 +266,9 @@ impl Pengurai<'_> {
                 span,
                 kind: ExprKind::Biner(op, Box::new(kiri), Box::new(kanan)),
             };
+            if self.terlalu_tinggi(&kiri) {
+                return kiri;
+            }
         }
     }
 
@@ -203,6 +286,9 @@ impl Pengurai<'_> {
                     ty,
                 },
             };
+            if self.terlalu_tinggi(&e) {
+                return e;
+            }
         }
         e
     }
@@ -278,7 +364,27 @@ impl Pengurai<'_> {
 
     pub(super) fn postfix(&mut self) -> Expr {
         let mut e = self.utama();
+        let mut panjang = 0u32;
         loop {
+            if matches!(self.intip(), Tok::LPar | Tok::LBracket | Tok::Titik) {
+                panjang += 1;
+                if panjang > RANTAI_POSTFIX_MAKS {
+                    self.diag.push(Diagnostik::galat(
+                        self.berkas,
+                        self.intip_span(),
+                        format!(
+                            "rantai akses terlalu panjang (batas {} langkah); simpan hasil antara ke variabel",
+                            RANTAI_POSTFIX_MAKS
+                        ),
+                        "E0122",
+                    ));
+                    self.lompat_ke_batas();
+                    return e;
+                }
+                if self.terlalu_tinggi(&e) {
+                    return e;
+                }
+            }
             match self.intip().clone() {
                 Tok::LPar => {
                     // panggilan hanya sah untuk nama fungsi

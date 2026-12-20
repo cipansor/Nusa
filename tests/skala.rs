@@ -85,3 +85,220 @@ fn memindah_banyak_medan_di_bawah_batas_tetap_sah() {
     assert!(o.status.success(), "{}", galat(&o));
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "0");
 }
+
+/// Jalankan dan ukur waktunya.
+fn jalankan_terukur(args: &[&str]) -> (Output, std::time::Duration) {
+    let mulai = std::time::Instant::now();
+    let o = jalankan(args);
+    (o, mulai.elapsed())
+}
+
+/// Batas waktu longgar: uji juga berjalan pada biner debug dan mesin CI
+/// yang lambat. Pola yang dulu kuadratik/eksponensial jauh melampauinya.
+const BATAS: std::time::Duration = std::time::Duration::from_secs(20);
+
+#[test]
+fn rantai_operator_sangat_panjang_ditolak_tanpa_crash() {
+    // Dulu rantai `.x` sepanjang 200 ribu menghabiskan tumpukan (crash) dan
+    // rantai pendek pun kuadratik di pemeriksa.
+    let kasus = [
+        (
+            "rantai_medan.ns",
+            format!(
+                "struk T {{ x: bil }}\nfungsi utama() {{\n    tetap t = T {{ x: 1 }};\n    cetak(t{});\n}}\n",
+                ".x".repeat(200_000)
+            ),
+            "E0122",
+        ),
+        (
+            "rantai_indeks.ns",
+            format!(
+                "fungsi utama() {{\n    tetap a = [1];\n    cetak(a{});\n}}\n",
+                "[0]".repeat(200_000)
+            ),
+            "E0122",
+        ),
+        (
+            "rantai_tambah.ns",
+            format!(
+                "fungsi utama() -> bil {{\n    kembali {}1\n}}\n",
+                "1 + ".repeat(200_000)
+            ),
+            "E0121",
+        ),
+        (
+            "rantai_sebagai.ns",
+            format!(
+                "fungsi utama() -> bil {{\n    kembali 1{}\n}}\n",
+                " sebagai bil".repeat(50_000)
+            ),
+            "E0121",
+        ),
+    ];
+    for (nama, isi, kode) in kasus {
+        let f = tulis(nama, &isi);
+        let (o, lama) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+        assert_eq!(o.status.code(), Some(1), "{nama}: {}", galat(&o));
+        assert!(galat(&o).contains(kode), "{nama}: {}", galat(&o));
+        assert!(lama < BATAS, "{nama}: {lama:?}");
+    }
+}
+
+#[test]
+fn ekspresi_panjang_di_bawah_batas_tetap_sah() {
+    let isi = format!(
+        "fungsi utama() {{\n    tetap x: bil = {}1;\n    cetak(x);\n}}\n",
+        "1 + ".repeat(900)
+    );
+    let f = tulis("rantai_sah.ns", &isi);
+    let o = jalankan(&["jalan", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "901");
+}
+
+#[test]
+fn struk_bersarang_dag_linear_di_pemeriksa_dan_ir() {
+    // `A0 { a: A1, b: A1 }`, ...: menelusuri medan tanpa memo dulu
+    // eksponensial di pemeriksa (boleh_salin) dan di IR (kode pembebas dan
+    // kesetaraan yang di-inline per medan).
+    let n = 40;
+    let mut s = String::new();
+    for i in 0..n {
+        s += &format!("struk A{i} {{ a: A{}, b: A{} }}\n", i + 1, i + 1);
+    }
+    s += &format!("struk A{n} {{ x: Daftar<bil> }}\n");
+    s += "fungsi sama(p: A0, q: A0) -> log { kembali p == q }\n";
+    s += "fungsi buang(p: A0) -> bil { tetap q = p; kembali 1 }\n";
+    s += "fungsi utama() { cetak(1) }\n";
+    let f = tulis("dag.ns", &s);
+    let (o, lama) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
+    assert!(lama < BATAS, "periksa: {lama:?}");
+    let (o, lama) = jalankan_terukur(&["ir", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
+    assert!(lama < BATAS, "ir: {lama:?}");
+    let ir = String::from_utf8_lossy(&o.stdout);
+    assert!(ir.len() < 200_000, "IR {} byte", ir.len());
+    assert!(ir.contains("@nusa.bebas.A0"), "pembebas per struk");
+    assert!(ir.contains("@nusa.sama.A0"), "kesetaraan per struk");
+}
+
+#[test]
+fn banyak_salah_ketik_linear_dan_keluaran_dibatasi() {
+    // Saran "mungkin maksud Anda" dulu dihitung untuk setiap galat terhadap
+    // semua nama (kuadratik), dan setiap diagnostik memindai berkas untuk
+    // mencari barisnya.
+    let n = 20_000;
+    let mut s = String::from("fungsi utama() {\n");
+    for i in 0..n {
+        s += &format!("    ubah nilai{i}: bil = {i};\n");
+    }
+    for i in 0..n {
+        s += &format!("    cetak(nlai{i});\n");
+    }
+    s += "}\n";
+    let f = tulis("salah_ketik.ns", &s);
+    let (o, lama) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let g = galat(&o);
+    assert!(g.contains("E0323"), "{g}");
+    assert!(
+        g.contains("mungkin maksud Anda `nilai0`"),
+        "saran tetap ada untuk galat awal"
+    );
+    assert!(
+        g.contains("diagnostik lain tidak ditampilkan"),
+        "keluaran dibatasi"
+    );
+    assert!(lama < BATAS, "{lama:?}");
+}
+
+#[test]
+fn struk_dan_enumerasi_besar_linear() {
+    let n = 8000;
+    let medan: Vec<String> = (0..n).map(|i| format!("m{i}: bil")).collect();
+    let isi: Vec<String> = (0..n).map(|i| format!("m{i}: 1")).collect();
+    let mut s = format!(
+        "struk S {{ {} }}\nfungsi utama() {{\n    tetap s = S {{ {} }};\n    ubah j: bil = 0;\n",
+        medan.join(", "),
+        isi.join(", ")
+    );
+    for i in 0..n {
+        s += &format!("    j = j + s.m{i};\n");
+    }
+    s += "    cetak(j);\n}\n";
+    let f = tulis("struk_besar.ns", &s);
+    let (o, lama) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), n.to_string());
+    assert!(lama < BATAS, "struk: {lama:?}");
+
+    let varian: Vec<String> = (0..n).map(|i| format!("V{i}")).collect();
+    let mut s = format!(
+        "enumerasi E {{ {} }}\nfungsi f(e: E) -> bil {{\n    cocok e {{\n",
+        varian.join(", ")
+    );
+    for i in 0..n {
+        s += &format!("        kasus V{i} {{ kembali {} }}\n", i % 7);
+    }
+    s += "    }\n    kembali 0\n}\nfungsi utama() {\n";
+    for i in (0..n).step_by(97) {
+        s += &format!("    cetak(f(E::V{i}));\n");
+    }
+    s += "}\n";
+    let f = tulis("enum_besar.ns", &s);
+    let (o, lama) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
+    assert!(lama < BATAS, "enumerasi: {lama:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn verifier_jika_berurutan_dibuktikan_interval_tanpa_z3() {
+    // 400 `jika` berurutan: suku ite dulu eksponensial, lalu waktu Z3
+    // tumbuh berpangkat. Kini analisis interval membuktikan semua tugas
+    // luber tanpa memanggil Z3 sama sekali.
+    let mut s = String::from(
+        "fungsi uji(c: log, a: bil) -> bil\n    perlu a >= 0\n    perlu a <= 1000\n{\n    ubah x: bil = a;\n",
+    );
+    for _ in 0..400 {
+        s += "    jika c { x = x + 1 } selain { x = x + 2 }\n";
+    }
+    s += "    tegas x >= 0\n    kembali x\n}\nfungsi utama() { cetak(uji(benar, 3)) }\n";
+    let f = tulis("jika_berurutan.ns", &s);
+    let mulai = std::time::Instant::now();
+    // `false` sebagai "Z3": tugas apa pun yang sampai ke Z3 akan menjadi
+    // "tidak diketahui", jadi semua terbukti berarti Z3 tidak dipakai.
+    let o = Command::new(nusa())
+        .args(["bukti", f.to_str().unwrap()])
+        .env("NUSA_Z3", "false")
+        .output()
+        .unwrap();
+    let lama = mulai.elapsed();
+    let keluar = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{keluar}{}", galat(&o));
+    assert!(keluar.contains("803 terbukti"), "{keluar}");
+    assert!(lama < BATAS, "{lama:?}");
+}
+
+#[test]
+fn anggaran_waktu_verifier_dihormati() {
+    // Anggaran nol: tugas yang butuh Z3 langsung "tidak diketahui" dengan
+    // alasan yang jelas, tanpa menjalankan Z3.
+    let f = tulis(
+        "anggaran.ns",
+        "fungsi f(a: bil, b: bil) -> bil {\n    kembali a * b\n}\nfungsi utama() { cetak(f(2, 3)) }\n",
+    );
+    let o = Command::new(nusa())
+        .args(["bukti", f.to_str().unwrap()])
+        .env("NUSA_BUKTI_DETIK", "0")
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let keluar = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        keluar.contains("anggaran waktu verifikasi habis"),
+        "{keluar}"
+    );
+    assert!(keluar.contains("1 tidak diketahui"), "{keluar}");
+}

@@ -49,7 +49,18 @@ impl Diagnostik {
         self
     }
 
+    /// Cetak dengan sumber berkasnya. Mencari barisnya linear terhadap
+    /// ukuran sumber; untuk banyak diagnostik pakai [`Diagnostik::cetak_baris`]
+    /// dengan indeks baris.
     pub fn cetak(&self, sumber: &str, berwarna: bool) {
+        let baris = sumber
+            .lines()
+            .nth((self.span.baris as usize).saturating_sub(1));
+        self.cetak_baris(baris, berwarna);
+    }
+
+    /// Cetak dengan teks baris lokasinya (bila ada).
+    pub fn cetak_baris(&self, baris: Option<&str>, berwarna: bool) {
         let (warna, label) = match self.tingkat {
             Tingkat::Galat => ("\x1b[1;31m", "galat"),
             Tingkat::Peringatan => ("\x1b[1;33m", "peringatan"),
@@ -62,7 +73,7 @@ impl Diagnostik {
         };
         errln!("{}{}[{}]{}: {}", p, label, self.kode, q, self.pesan);
         let baris_ke = self.span.baris as usize;
-        if let Some(baris) = sumber.lines().nth(baris_ke.saturating_sub(1)) {
+        if let Some(baris) = baris {
             let nomor = format!("{}", baris_ke);
             let pad = " ".repeat(nomor.len());
             errln!(

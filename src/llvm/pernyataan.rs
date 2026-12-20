@@ -271,10 +271,7 @@ impl<'a> Codegen<'a> {
                 self.emit(&format!("br label %{}", dispatch[0]));
                 for (i, k) in kasus.iter().enumerate() {
                     self.ctx.badan.push_str(&format!("{}:\n", dispatch[i]));
-                    let idx = info
-                        .as_ref()
-                        .and_then(|e| e.varian.iter().position(|x| x == &k.varian))
-                        .unwrap_or(0);
+                    let idx = info.as_ref().and_then(|e| e.posisi(&k.varian)).unwrap_or(0);
                     let c = self.tmp();
                     self.emit(&format!("{} = icmp eq i32 {}, {}", c, tag, idx));
                     self.emit(&format!(

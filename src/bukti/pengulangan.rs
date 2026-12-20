@@ -127,7 +127,7 @@ impl Vc<'_> {
                     term: num(a + k),
                     ty: Ty::Bil,
                     panjang: None,
-                    konstan: Some(a + k),
+                    rentang: titik(a + k),
                 },
             );
             self.binder_blok(nama, badan, &mut jj);
@@ -177,7 +177,7 @@ impl Vc<'_> {
                 term: format!("(select {} {})", wadah.term, k),
                 ty: elemen(&wadah.ty),
                 panjang: None,
-                konstan: None,
+                rentang: None,
             };
             jj.env.insert(nama.to_string(), el);
             self.binder_blok(nama, badan, &mut jj);
@@ -224,7 +224,7 @@ impl Vc<'_> {
                 term: baru,
                 ty: lama.ty,
                 panjang,
-                konstan: None,
+                rentang: None,
             },
         );
     }
@@ -264,7 +264,7 @@ impl Vc<'_> {
                 term: baru,
                 ty: lama.ty,
                 panjang,
-                konstan: None,
+                rentang: None,
             },
         );
     }

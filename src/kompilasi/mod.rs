@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 /// menghabiskan memori atau tumpukan.
 const MODUL_MAKS: usize = 512;
 
+/// Diagnostik terbanyak yang dicetak sekali jalan; sisanya hanya dihitung.
+pub const MAKS_DIAG_CETAK: usize = 100;
+
 /// Teks sumber setiap berkas yang dimuat, untuk menampilkan diagnostik
 /// dengan baris yang benar walau galatnya berada di modul impor.
 #[derive(Default, Clone)]
@@ -36,12 +39,24 @@ impl PetaSumber {
         self.isi.get(berkas).map(String::as_str).unwrap_or("")
     }
 
-    /// Cetak semua diagnostik ke stderr, masing-masing dengan sumber
-    /// berkasnya sendiri.
+    /// Cetak diagnostik ke stderr, masing-masing dengan sumber berkasnya
+    /// sendiri. Baris tiap berkas diindeks sekali, dan hanya
+    /// [`MAKS_DIAG_CETAK`] diagnostik pertama yang ditampilkan.
     pub fn cetak(&self, diags: &[Diagnostik]) {
         let warna = diag::warna_stderr();
-        for d in diags {
-            d.cetak(self.teks(&d.berkas), warna);
+        let mut indeks: HashMap<&str, Vec<&str>> = HashMap::new();
+        for d in diags.iter().take(MAKS_DIAG_CETAK) {
+            let baris = indeks
+                .entry(d.berkas.as_str())
+                .or_insert_with(|| self.teks(&d.berkas).lines().collect());
+            let teks = baris.get((d.span.baris as usize).wrapping_sub(1)).copied();
+            d.cetak_baris(teks, warna);
+        }
+        if diags.len() > MAKS_DIAG_CETAK {
+            errln!(
+                "nusa: {} diagnostik lain tidak ditampilkan",
+                diags.len() - MAKS_DIAG_CETAK
+            );
         }
     }
 }

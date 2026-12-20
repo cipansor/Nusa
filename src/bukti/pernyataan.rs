@@ -91,17 +91,22 @@ impl Vc<'_> {
                         let v = self.eks(nilai, j);
                         let len = self.panj(dasar_n.clone());
                         let pc = j.pc.clone();
-                        self.tugas(
-                            format!("batas indeks pada penugasan `{}[...]`", nama),
-                            target.span.baris,
-                            format!("(and (<= 0 {}) (< {} {}))", i.term, i.term, len),
-                            &pc,
-                        );
+                        let desk = format!("batas indeks pada penugasan `{}[...]`", nama);
+                        if indeks_pasti(&i, &len) {
+                            self.tugas_pasti(desk, target.span.baris);
+                        } else {
+                            self.tugas(
+                                desk,
+                                target.span.baris,
+                                format!("(and (<= 0 {}) (< {} {}))", i.term, i.term, len),
+                                &pc,
+                            );
+                        }
                         let baru = Nl {
                             term: format!("(store {} {} {})", dasar_n.term, i.term, v.term),
                             ty: dasar_n.ty.clone(),
                             panjang: dasar_n.panjang.clone(),
-                            konstan: None,
+                            rentang: None,
                         };
                         let baru = self.simpan_atomik(nama, baru);
                         j.env.insert(nama.clone(), baru);
@@ -117,9 +122,11 @@ impl Vc<'_> {
                 let k = self.eks(kond, j);
                 let mut a = j.clone();
                 a.pc.push(k.term.clone());
+                persempit(&mut a, kond, true);
                 self.blok(maka, &mut a);
                 let mut b = j.clone();
                 b.pc.push(format!("(not {})", k.term));
+                persempit(&mut b, kond, false);
                 if let Some(l) = lain {
                     self.blok(l, &mut b);
                 }
@@ -153,9 +160,13 @@ impl Vc<'_> {
                 for i in &inv_h {
                     h.pc.push(i.clone());
                 }
+                for e in invarian {
+                    persempit(&mut h, e, true);
+                }
                 let mut bj = h.clone();
                 let k = self.eks(kond, &mut bj);
                 bj.pc.push(k.term.clone());
+                persempit(&mut bj, kond, true);
                 self.blok(badan, &mut bj);
                 let lama_spek = self.spek_mulai();
                 let inv2: Vec<String> = invarian
@@ -174,6 +185,7 @@ impl Vc<'_> {
                 let mut keluar_ = h;
                 let k_keluar = self.eks(kond, &mut keluar_);
                 keluar_.pc.push(format!("(not {})", k_keluar.term));
+                persempit(&mut keluar_, kond, false);
                 *j = keluar_;
             }
             Stmt::UntukRentang {
@@ -198,13 +210,21 @@ impl Vc<'_> {
                 h.pc.push(format!("(= {} {})", akhir, b_term));
                 self.binder_mulai(nama, j);
                 let i_sym = self.segar(nama, &Ty::Bil);
+                // awal <= i < akhir (atau <=): rentang i dari rentang ujungnya.
+                let rentang_i = match (a.ty == Ty::Bil, b.ty == Ty::Bil, a.batas(), b.batas()) {
+                    (true, true, Some((a0, _)), Some((_, b1))) => {
+                        let atas = if *inklusif { b1 } else { b1.saturating_sub(1) };
+                        (a0 <= atas).then_some((a0, atas))
+                    }
+                    _ => None,
+                };
                 h.env.insert(
                     nama.clone(),
                     Nl {
                         term: i_sym.clone(),
                         ty: Ty::Bil,
                         panjang: None,
-                        konstan: None,
+                        rentang: rentang_i,
                     },
                 );
                 let batas = if *inklusif {
@@ -269,7 +289,7 @@ impl Vc<'_> {
                     term: format!("(select {} {})", w.term, i_sym),
                     ty: elemen(&w.ty),
                     panjang: None,
-                    konstan: None,
+                    rentang: None,
                 };
                 self.binder_mulai(nama, j);
                 h.env.insert(nama.clone(), el);
@@ -314,12 +334,12 @@ impl Vc<'_> {
                             for c in &jamin {
                                 let t = self.eks(c, &mut jj);
                                 let pc = jj.pc.clone();
-                                self.tugas(
-                                    "jamin (postcondition) pada `kembali`".into(),
-                                    e.span.baris,
-                                    t.term,
-                                    &pc,
-                                );
+                                let desk = "jamin (postcondition) pada `kembali`".to_string();
+                                if t.konstan() == Some(1) {
+                                    self.tugas_pasti(desk, e.span.baris);
+                                } else {
+                                    self.tugas(desk, e.span.baris, t.term, &pc);
+                                }
                             }
                             self.spek_selesai(lama_spek);
                             self.kontrak_aktif.pop();
@@ -335,12 +355,16 @@ impl Vc<'_> {
             Stmt::Tegas { kond, .. } => {
                 let k = self.eks(kond, j);
                 let pc = j.pc.clone();
-                self.tugas(
-                    "`tegas` harus selalu benar".into(),
-                    st_span(st).baris,
-                    k.term,
-                    &pc,
-                );
+                if k.konstan() == Some(1) {
+                    self.tugas_pasti("`tegas` harus selalu benar".into(), st_span(st).baris);
+                } else {
+                    self.tugas(
+                        "`tegas` harus selalu benar".into(),
+                        st_span(st).baris,
+                        k.term,
+                        &pc,
+                    );
+                }
             }
             Stmt::Ekspresi(e) => {
                 self.eks(e, j);
@@ -433,8 +457,8 @@ impl Vc<'_> {
                         term,
                         ty: na.ty.clone(),
                         panjang,
-                        konstan: if na.konstan == nb.konstan {
-                            na.konstan
+                        rentang: if na.ty == nb.ty {
+                            rentang_hull(na.batas(), nb.batas())
                         } else {
                             None
                         },

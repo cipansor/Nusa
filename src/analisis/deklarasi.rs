@@ -47,7 +47,8 @@ impl Sema {
                 medan.push((m.nama.clone(), m.ty.clone()));
             }
             self.struk
-                .insert(st.nama.clone(), StrukInfo { medan, indeks });
+                .insert(st.nama.clone(), Arc::new(StrukInfo { medan, indeks }));
+            self.memo().clear();
         }
         for e in &prog.enumerasi {
             let berkas = asal(&e.berkas, berkas);
@@ -67,20 +68,21 @@ impl Sema {
                     "E0205",
                 );
             }
-            let mut unik: Vec<String> = Vec::new();
-            for v in &e.varian {
-                if unik.contains(v) {
+            let mut indeks: HashMap<String, usize> = HashMap::new();
+            for (i, v) in e.varian.iter().enumerate() {
+                if indeks.contains_key(v) {
                     self.galat(
                         berkas,
                         e.span,
                         format!("varian `{}` ganda pada enumerasi `{}`", v, e.nama),
                         "E0206",
                     );
+                } else {
+                    indeks.insert(v.clone(), i);
                 }
-                unik.push(v.clone());
             }
             for (v, t) in &e.muatan {
-                if !e.varian.iter().any(|x| x == v) {
+                if !indeks.contains_key(v) {
                     continue;
                 }
                 if !self.tipe_sah(t) {
@@ -98,12 +100,14 @@ impl Sema {
                     );
                 }
             }
+            self.memo().clear();
             self.enumerasi.insert(
                 e.nama.clone(),
-                EnumInfo {
+                Arc::new(EnumInfo {
                     varian: e.varian.clone(),
+                    indeks,
                     muatan: e.muatan.clone(),
-                },
+                }),
             );
         }
         // Semua struk dan enumerasi kini dikenal, jadi rujukan maju dan
@@ -132,14 +136,16 @@ impl Sema {
             }
         }
         let mut dilapor: HashSet<String> = HashSet::new();
+        let mut pertama: HashMap<&str, &Struk> = HashMap::new();
+        for st in &prog.struk {
+            pertama.entry(st.nama.as_str()).or_insert(st);
+        }
         for nama in siklus_struk(prog) {
             if !dilapor.insert(nama.clone()) {
                 continue;
             }
-            let (span, berkas) = prog
-                .struk
-                .iter()
-                .find(|s| s.nama == nama)
+            let (span, berkas) = pertama
+                .get(nama.as_str())
                 .map(|s| (s.span, asal(&s.berkas, berkas)))
                 .unwrap_or((Span::default(), berkas));
             self.galat(
@@ -349,6 +355,9 @@ impl Sema {
         match t {
             Ty::Daftar(_) => true,
             Ty::Nama(n) => {
+                if let Some(h) = self.sifat_tercatat(Sifat::Heap, n) {
+                    return h;
+                }
                 if !dilihat.insert(n.clone()) {
                     return false;
                 }
@@ -362,6 +371,7 @@ impl Sema {
                     })
                     .unwrap_or(false);
                 dilihat.remove(n);
+                self.catat_sifat(Sifat::Heap, n, hasil);
                 hasil
             }
             _ => false,
@@ -378,6 +388,9 @@ impl Sema {
                 if let Some(e) = self.enumerasi.get(n) {
                     return e.muatan.is_empty();
                 }
+                if let Some(h) = self.sifat_tercatat(Sifat::Salin, n) {
+                    return h;
+                }
                 if !dilihat.insert(n.clone()) {
                     return true;
                 }
@@ -389,6 +402,7 @@ impl Sema {
                     None => true,
                 };
                 dilihat.remove(n);
+                self.catat_sifat(Sifat::Salin, n, hasil);
                 hasil
             }
             Ty::Array(d, _) => self.boleh_salin_dalam(d, dilihat),
@@ -407,6 +421,9 @@ impl Sema {
     ) -> bool {
         match t {
             Ty::Nama(n) => {
+                if let Some(h) = self.sifat_tercatat(Sifat::EnumBermuatan, n) {
+                    return h;
+                }
                 if !dilihat.insert(n.clone()) {
                     return false;
                 }
@@ -422,6 +439,7 @@ impl Sema {
                     }
                 };
                 dilihat.remove(n);
+                self.catat_sifat(Sifat::EnumBermuatan, n, hasil);
                 hasil
             }
             Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => {
@@ -534,52 +552,92 @@ pub(super) fn kumpul_nama_langsung<'a>(t: &'a Ty, keluar: &mut Vec<&'a str>) {
     }
 }
 
+/// Nama struk yang ikut dalam siklus tipe (berurutan sesuai deklarasi).
+/// Komponen terhubung kuat dicari dengan algoritme Tarjan iteratif: linear
+/// terhadap jumlah struk dan medan, dan tidak bergantung tumpukan panggilan.
 pub(super) fn siklus_struk(prog: &Prog) -> Vec<String> {
-    let dikenal: HashSet<&str> = prog.struk.iter().map(|s| s.nama.as_str()).collect();
-    let mut graf: HashMap<&str, Vec<&str>> = HashMap::new();
+    let n = prog.struk.len();
+    let idx: HashMap<&str, usize> = prog
+        .struk
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.nama.as_str(), i))
+        .collect();
+    let mut graf: Vec<Vec<usize>> = Vec::with_capacity(n);
     for st in &prog.struk {
         let mut keluar = Vec::new();
         for m in &st.medan {
             kumpul_nama_langsung(&m.ty, &mut keluar);
         }
-        keluar.retain(|n| dikenal.contains(n));
-        graf.insert(st.nama.as_str(), keluar);
+        graf.push(
+            keluar
+                .into_iter()
+                .filter_map(|k| idx.get(k).copied())
+                .collect(),
+        );
     }
-    let mut warna: HashMap<&str, u8> = HashMap::new();
-    let mut hasil = Vec::new();
-    for st in &prog.struk {
-        let mut jalur = Vec::new();
-        dfs_siklus(st.nama.as_str(), &graf, &mut warna, &mut jalur, &mut hasil);
-    }
-    hasil
-}
-
-pub(super) fn dfs_siklus<'a>(
-    n: &'a str,
-    graf: &HashMap<&'a str, Vec<&'a str>>,
-    warna: &mut HashMap<&'a str, u8>,
-    jalur: &mut Vec<&'a str>,
-    hasil: &mut Vec<String>,
-) {
-    match warna.get(n).copied() {
-        Some(1) => {
-            if let Some(pos) = jalur.iter().position(|x| *x == n) {
-                hasil.extend(jalur[pos..].iter().map(|x| (*x).to_string()));
+    const BELUM: usize = usize::MAX;
+    let mut indeks = vec![BELUM; n];
+    let mut rendah = vec![0usize; n];
+    let mut di_tumpukan = vec![false; n];
+    let mut tumpukan: Vec<usize> = Vec::new();
+    let mut dalam_siklus = vec![false; n];
+    let mut nomor = 0usize;
+    for akar in 0..n {
+        if indeks[akar] != BELUM {
+            continue;
+        }
+        indeks[akar] = nomor;
+        rendah[akar] = nomor;
+        nomor += 1;
+        tumpukan.push(akar);
+        di_tumpukan[akar] = true;
+        // (simpul, posisi sisi berikutnya)
+        let mut panggilan: Vec<(usize, usize)> = vec![(akar, 0)];
+        while let Some(puncak) = panggilan.last_mut() {
+            let v = puncak.0;
+            if puncak.1 < graf[v].len() {
+                let w = graf[v][puncak.1];
+                puncak.1 += 1;
+                if indeks[w] == BELUM {
+                    indeks[w] = nomor;
+                    rendah[w] = nomor;
+                    nomor += 1;
+                    tumpukan.push(w);
+                    di_tumpukan[w] = true;
+                    panggilan.push((w, 0));
+                } else if di_tumpukan[w] {
+                    rendah[v] = rendah[v].min(indeks[w]);
+                }
+                continue;
             }
-            return;
+            panggilan.pop();
+            if let Some(&(u, _)) = panggilan.last() {
+                rendah[u] = rendah[u].min(rendah[v]);
+            }
+            if rendah[v] == indeks[v] {
+                let mut anggota = Vec::new();
+                while let Some(w) = tumpukan.pop() {
+                    di_tumpukan[w] = false;
+                    anggota.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                if anggota.len() > 1 || graf[v].contains(&v) {
+                    for w in anggota {
+                        dalam_siklus[w] = true;
+                    }
+                }
+            }
         }
-        Some(2) => return,
-        _ => {}
     }
-    warna.insert(n, 1);
-    jalur.push(n);
-    if let Some(berikut) = graf.get(n) {
-        for m in berikut {
-            dfs_siklus(m, graf, warna, jalur, hasil);
-        }
-    }
-    jalur.pop();
-    warna.insert(n, 2);
+    prog.struk
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| dalam_siklus[*i])
+        .map(|(_, s)| s.nama.clone())
+        .collect()
 }
 
 pub(super) fn mengandung_ref_ubah(t: &Ty) -> bool {

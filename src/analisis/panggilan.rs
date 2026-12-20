@@ -326,14 +326,19 @@ impl Pemeriksa<'_> {
             let sig = match self.s.sig.get(&nama).cloned() {
                 Some(s) => s,
                 None => {
-                    let kandidat: Vec<String> = self
-                        .s
-                        .sig
-                        .keys()
-                        .cloned()
-                        .chain(self.s.baatan.iter().cloned())
-                        .collect();
-                    match saran_terdekat(&nama, kandidat.iter().map(|s| s.as_str())) {
+                    let saran = if self.boleh_saran() {
+                        saran_terdekat(
+                            &nama,
+                            self.s
+                                .sig
+                                .keys()
+                                .map(String::as_str)
+                                .chain(self.s.baatan.iter().map(String::as_str)),
+                        )
+                    } else {
+                        None
+                    };
+                    match saran {
                         Some(s) => self.galat_saran(
                             e.span,
                             format!("fungsi `{}` belum dideklarasikan", nama),

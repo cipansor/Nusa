@@ -69,6 +69,7 @@ Variabel lingkungan:
 | `NUSA_CACHE` | direktori cache objek runtime (bawaan `$XDG_CACHE_HOME/nusa` atau `~/.cache/nusa`) |
 | `NUSA_TANPA_CACHE=1` | matikan cache objek runtime |
 | `NUSA_SMT=1` | cetak skrip SMT-LIB2 yang dikirim ke Z3 |
+| `NUSA_BUKTI_DETIK` | anggaran waktu total `nusa bukti` dalam detik (bawaan 300; tiap fungsi tetap dibatasi 60 detik) |
 | `NO_COLOR` | diagnostik tanpa warna |
 
 Pipeline internal:
@@ -599,7 +600,14 @@ irisan) diterjemahkan menjadi **kondisi verifikasi** (VC) dalam SMT-LIB2:
   `0 ≤ len ≤ i64::MAX`); nilai lokal yang di-*havoc* juga dibatasi domain tipenya;
 * `perlu` menjadi asumsi;
 * setiap operasi berisiko menjadi **kewajiban**: `-2^63 ≤ a+b ≤ 2^63-1`,
-  `b ≠ 0`, `0 ≤ i < panjang(a)`;
+  `b ≠ 0`, `¬(a = MIN ∧ b = -1)` untuk `/` dan `%` bertanda,
+  `0 ≤ i < panjang(a)` (juga untuk indeks `teks`);
+* nilai yang **tidak dimodelkan** (medan struk, `pecah`, perbandingan teks,
+  hasil bawaan koleksi) menjadi simbol segar tanpa batasan selain rentang
+  tipenya — tidak pernah diganti konstanta seperti `0`, sehingga verifier
+  tidak dapat "membuktikan" sesuatu yang bergantung pada isinya;
+  operasi yang belum dimodelkan sama sekali (mis. `sisip`/`hapus` pada
+  `Daftar`) membuat fungsinya dilaporkan *dilewati*;
 * `jika`/`selain` memecah jalur (nilai digabung dengan `ite`);
 * loop rentang/koleksi dengan batas atau panjang tetap yang kecil dibuka per
   iterasi agar bukti luber dan indeks tidak kehilangan nilai awal; loop lain
@@ -612,12 +620,19 @@ irisan) diterjemahkan menjadi **kondisi verifikasi** (VC) dalam SMT-LIB2:
   pemanggil sampai ringkasan modular untuk koleksi tersedia; kontraknya tetap
   diperiksa di `kembali` — jadi verifikasi tetap modular untuk skalar.
 
-Untuk setiap kewajiban, Nusa menanyakan `(assert (not (=> (and asumsi…) tugas)))`
+Sebelum bertanya ke Z3, **analisis interval** menghitung rentang tiap nilai
+bulat (dipersempit oleh `perlu`, kondisi `jika`/`selama`, dan batas loop
+rentang). Kewajiban yang sudah pasti dari interval — `i` di `0..3` untuk
+larik berpanjang 3, `k + 1` setelah `perlu k < 100`, pembagi positif — langsung
+*terbukti* tanpa memanggil Z3. Ini membuat ratusan `jika` berurutan selesai
+dalam milidetik alih-alih menit.
+
+Untuk sisa kewajiban, Nusa menanyakan `(assert (not (=> (and asumsi…) tugas)))`
 ke Z3:
 
 * `unsat` → **terbukti** (tidak ada jalan melanggar),
 * `sat` → **tak terbukti**, disertai contoh penyangkal dari model Z3,
-* `timeout` → **tidak diketahui**.
+* `timeout` atau anggaran waktu habis → **tidak diketahui**.
 
 Ekspresi spesifikasi (`perlu`, `jamin`, `invarian`) diperlakukan sebagai
 **aritmetika matematis** (tanpa pembungkusan), sehingga kontrak tidak pernah
@@ -739,6 +754,32 @@ virtual); penggunaan memori hanya milik program itu sendiri + libc. Mode
 menghasilkan berkas apa pun.
 `Daftar<T>` tumbuh 4 → 8 → 16 … sehingga alokasi ulang jarang terjadi.
 
+### 7.1 Tahan terhadap masukan patologis
+
+Setiap tahap kompilator berjalan dalam waktu dan memori **linear** (atau
+hampir linear) terhadap ukuran program, termasuk untuk masukan yang sengaja
+dibuat jahat. Bila sebuah konstruksi secara inheren mahal, Nusa menolaknya
+dengan batas yang jelas alih-alih macet atau kehabisan tumpukan:
+
+| Konstruksi | Perlakuan |
+|---|---|
+| sarang blok/ekspresi/tipe | maks. 64 tingkat (`E0115`) |
+| rantai `selain jika` | maks. 1000 cabang (`E0115`) |
+| ekspresi biner yang sangat panjang (`1 + 1 + …`) | tinggi pohon maks. 1000 (`E0121`) |
+| rantai akses (`a.b[0].c…`, `x sebagai …`) | maks. 256 langkah (`E0122`) |
+| pinjaman hidup bersamaan pada satu akar | maks. 256 (`E0392`) |
+| medan yang dipindahkan satu per satu dari satu akar | maks. 256 (`E0393`) |
+| diagnostik | dicetak paling banyak 100, sisanya diringkas; saran "mungkin maksud Anda" hanya untuk 64 galat pertama dan nama ≤ 64 karakter |
+| struk/enumerasi besar, struk bersarang berbentuk DAG | sifat tipe (salin, heap, bermuatan) dimemo; siklus dicari dengan Tarjan; IR memakai satu fungsi bantu `@nusa.bebas.S`/`@nusa.sama.S` per struk sehingga ukurannya tidak berlipat |
+| suku SMT | suku lebih dari 256 karakter diikat ke konstanta segar; loop dibuka paling banyak 64 iterasi dengan anggaran 256 per fungsi |
+| Z3 | 60 detik per fungsi dan anggaran total `NUSA_BUKTI_DETIK` (bawaan 300 detik); setelah habis, sisa kewajiban dilaporkan *tidak diketahui* |
+
+Contoh angka di mesin pengembangan: 20.000 nama salah ketik diperiksa dalam
+±0,05 detik; struk 16.000 medan dari 29 detik menjadi ±0,5 detik; struk
+bersarang sedalam 25 dari 4,3 detik menjadi 4 ms (IR dari 15,7 MB menjadi
+8 KB); 400 `jika` berurutan di `nusa bukti` dari 93 detik menjadi ±10 ms.
+Uji `tests/skala.rs` mengunci semua batas ini dengan tenggat waktu.
+
 ---
 
 ## 8. Arsitektur
@@ -768,7 +809,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # unit, 166 regresi, diferensial, dan fuzz
+cargo test                 # unit, 176 regresi, skala, diferensial, dan fuzz
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -798,10 +839,11 @@ artifact release; setiap minggu juga sesi fuzz dan diferensial panjang dengan
 benih baru.
 
 ```
-test result: ok. 15 passed; 0 failed          (unit)
+test result: ok. 17 passed; 0 failed          (unit)
 test result: ok. 1 passed; 0 failed           (diferensial)
 test result: ok. 2 passed; 0 failed           (fuzz)
-test result: ok. 166 passed; 0 failed         (regresi)
+test result: ok. 176 passed; 0 failed         (regresi)
+test result: ok. 10 passed; 0 failed          (skala)
 ringkasan uji: 60 lulus, 0 gagal
 ```
 

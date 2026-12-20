@@ -129,10 +129,7 @@ impl<'a> Codegen<'a> {
         muatan: Option<Val>,
     ) -> Val {
         let info = self.sema.enumerasi.get(enumerasi).cloned();
-        let idx = info
-            .as_ref()
-            .and_then(|e| e.varian.iter().position(|v| v == varian))
-            .unwrap_or(0);
+        let idx = info.as_ref().and_then(|e| e.posisi(varian)).unwrap_or(0);
         let pt = info.as_ref().and_then(|e| e.muatan.get(varian)).cloned();
         let bermuatan = info.as_ref().map(|e| !e.muatan.is_empty()).unwrap_or(false);
         if !bermuatan {

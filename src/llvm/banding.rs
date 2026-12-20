@@ -52,25 +52,14 @@ impl<'a> Codegen<'a> {
                 r
             }
             Ty::Nama(n) => {
-                let medan: Vec<Ty> = self
-                    .sema
-                    .struk
-                    .get(n)
-                    .map(|s| s.medan.iter().map(|(_, t)| t.clone()).collect())
-                    .unwrap_or_default();
                 let st = self.llty(ty);
-                let mut hasil = "true".to_string();
-                for (i, mt) in medan.iter().enumerate() {
-                    let ex = self.tmp();
-                    let ey = self.tmp();
-                    self.emit(&format!("{} = extractvalue {} {}, {}", ex, st, x, i));
-                    self.emit(&format!("{} = extractvalue {} {}, {}", ey, st, y, i));
-                    let r = self.sama_nilai(&ex, &ey, mt);
-                    let gabung = self.tmp();
-                    self.emit(&format!("{} = and i1 {}, {}", gabung, hasil, r));
-                    hasil = gabung;
-                }
-                hasil
+                let f = self.fungsi_sama_struk(n);
+                let r = self.tmp();
+                self.emit(&format!(
+                    "{} = call i1 {}({} {}, {} {})",
+                    r, f, st, x, st, y
+                ));
+                r
             }
             Ty::Array(d, n) => {
                 let at = self.llty(ty);
@@ -108,6 +97,34 @@ impl<'a> Codegen<'a> {
                 r
             }
         }
+    }
+
+    /// `@nusa.sama.<Struk>`: kesetaraan per medan, satu fungsi per struk.
+    fn fungsi_sama_struk(&mut self, n: &str) -> String {
+        let nama = format!("@nusa.sama.{}", n);
+        let st = self.llty(&Ty::Nama(n.to_string()));
+        let tanda = format!("i1 {}({} %x, {} %y)", nama, st, st);
+        self.fungsi_bantu(&nama, &tanda, |g| {
+            let medan: Vec<Ty> = g
+                .sema
+                .struk
+                .get(n)
+                .map(|s| s.medan.iter().map(|(_, t)| t.clone()).collect())
+                .unwrap_or_default();
+            let mut hasil = "true".to_string();
+            for (i, mt) in medan.iter().enumerate() {
+                let ex = g.tmp();
+                let ey = g.tmp();
+                g.emit(&format!("{} = extractvalue {} %x, {}", ex, st, i));
+                g.emit(&format!("{} = extractvalue {} %y, {}", ey, st, i));
+                let r = g.sama_nilai(&ex, &ey, mt);
+                let gabung = g.tmp();
+                g.emit(&format!("{} = and i1 {}, {}", gabung, hasil, r));
+                hasil = gabung;
+            }
+            g.emit(&format!("ret i1 {}", hasil));
+        });
+        nama
     }
 
     /// Bandingkan dua deret elemen bertipe `el` (`px[0..lx]` dan

@@ -2,9 +2,10 @@
 //! Tanpa pustaka LLVM di sisi kompiler: berkas .ll dihasilkan lalu
 //! dirakit oleh `llc`/`clang`. Kompiler tetap kecil dan cepat dibangun.
 
-use crate::analisis::Sema;
+use crate::analisis::{Sema, StrukInfo};
 use crate::sintaks::ast::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 mod banding;
 mod ekspresi;
@@ -51,6 +52,13 @@ pub struct Codegen<'a> {
     ctx: FnCtx,
     varian: BTreeMap<String, String>,
     takaman: u32,
+    /// Fungsi bantu per tipe struk (pembebas, kesetaraan), dibangkitkan
+    /// sekali lalu dipanggil. Kode inline per pemakaian tumbuh eksponensial
+    /// untuk struk bersarang berbentuk DAG (`A { a: B, b: B }`, dst.).
+    bantu: Vec<String>,
+    bantu_ada: HashSet<String>,
+    /// Memo `perlu_bebas` per nama struk.
+    perlu_bebas_memo: std::cell::RefCell<HashMap<String, bool>>,
 }
 
 /// Loop yang sedang diturunkan.
@@ -144,14 +152,63 @@ impl<'a> Codegen<'a> {
         match ty {
             Ty::Daftar(_) => true,
             Ty::Array(d, _) => self.perlu_bebas(d),
-            Ty::Nama(n) => self
+            Ty::Nama(n) => {
+                if let Some(&b) = self.perlu_bebas_memo.borrow().get(n) {
+                    return b;
+                }
+                // Sema menolak siklus tipe, jadi rekursi ini berhenti.
+                let b = self
+                    .sema
+                    .struk
+                    .get(n)
+                    .map(|s| s.medan.iter().any(|(_, t)| self.perlu_bebas(t)))
+                    .unwrap_or(false);
+                self.perlu_bebas_memo.borrow_mut().insert(n.clone(), b);
+                b
+            }
+            _ => false,
+        }
+    }
+
+    /// Bangkitkan fungsi bantu `nama` sekali: `isi` menulis badannya ke
+    /// konteks fungsi baru, lalu konteks fungsi yang sedang diturunkan
+    /// dipulihkan.
+    fn fungsi_bantu(&mut self, nama: &str, tanda_tangan: &str, isi: impl FnOnce(&mut Self)) {
+        if !self.bantu_ada.insert(nama.to_string()) {
+            return;
+        }
+        let lama = std::mem::replace(&mut self.ctx, FnCtx::kosong());
+        isi(self);
+        let ctx = std::mem::replace(&mut self.ctx, lama);
+        self.bantu.push(format!(
+            "define internal {} sanitize_address {{\nmasuk:\n{}{}}}\n",
+            tanda_tangan, ctx.alloca, ctx.badan
+        ));
+    }
+
+    /// `@nusa.bebas.<Struk>`: bebaskan medan pemilik heap sebuah struk.
+    fn fungsi_bebas_struk(&mut self, n: &str) -> String {
+        let nama = format!("@nusa.bebas.{}", n);
+        let ty = Ty::Nama(n.to_string());
+        let st = self.llty(&ty);
+        let tanda = format!("void {}({} %nilai)", nama, st);
+        self.fungsi_bantu(&nama, &tanda, |g| {
+            let medan: Vec<Ty> = g
                 .sema
                 .struk
                 .get(n)
-                .map(|s| s.medan.iter().any(|(_, t)| self.perlu_bebas(t)))
-                .unwrap_or(false),
-            _ => false,
-        }
+                .map(|s| s.medan.iter().map(|(_, t)| t.clone()).collect())
+                .unwrap_or_default();
+            for (i, fty) in medan.iter().enumerate() {
+                if g.perlu_bebas(fty) {
+                    let p = g.tmp();
+                    g.emit(&format!("{} = extractvalue {} %nilai, {}", p, st, i));
+                    g.bebas_nilai(&p, fty);
+                }
+            }
+            g.emit("ret void");
+        });
+        nama
     }
 
     fn bebas_nilai(&mut self, reg: &str, ty: &Ty) {
@@ -171,18 +228,12 @@ impl<'a> Codegen<'a> {
                 }
             }
             Ty::Nama(n) => {
-                let medan = match self.sema.struk.get(n) {
-                    Some(s) => s.medan.clone(),
-                    None => return,
-                };
-                let t = self.llty(ty);
-                for (i, (_, fty)) in medan.iter().enumerate() {
-                    if self.perlu_bebas(fty) {
-                        let p = self.tmp();
-                        self.emit(&format!("{} = extractvalue {} {}, {}", p, t, reg, i));
-                        self.bebas_nilai(&p, fty);
-                    }
+                if !self.sema.struk.contains_key(n) || !self.perlu_bebas(ty) {
+                    return;
                 }
+                let t = self.llty(ty);
+                let f = self.fungsi_bebas_struk(n);
+                self.emit(&format!("call void {}({} {})", f, t, reg));
             }
             _ => {}
         }
@@ -411,6 +462,9 @@ impl<'a> Codegen<'a> {
                 .map(|k| (k.clone(), format!("@.varian.{}", k)))
                 .collect(),
             takaman: 0,
+            bantu: Vec::new(),
+            bantu_ada: HashSet::new(),
+            perlu_bebas_memo: Default::default(),
         }
     }
 
@@ -632,7 +686,14 @@ impl<'a> Codegen<'a> {
         for n in enum_muatan {
             m.push_str(&format!("%enum.{} = type {{ i32, i64, i64 }}\n", n));
         }
-        for (nama, info) in self.sema.struk.clone() {
+        let mut struk_urut: Vec<(String, Arc<StrukInfo>)> = self
+            .sema
+            .struk
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        struk_urut.sort_by(|a, b| a.0.cmp(&b.0));
+        for (nama, info) in struk_urut {
             let mut medan = Vec::new();
             for (_, t) in &info.medan {
                 medan.push(self.llty(t));
@@ -705,7 +766,7 @@ impl<'a> Codegen<'a> {
         m.push('\n');
         m.push_str(&self.ekstern());
         m.push('\n');
-        for f in &self.fns {
+        for f in self.fns.iter().chain(&self.bantu) {
             m.push_str(f);
             m.push('\n');
         }

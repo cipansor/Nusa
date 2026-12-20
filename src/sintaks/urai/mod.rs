@@ -27,6 +27,11 @@ pub struct Pengurai<'a> {
     /// Hanya untuk program sintetis REPL: titik koma pemisah entri boleh
     /// berdiri sendiri. Berkas `.ns` tetap menolak pernyataan kosong.
     abaikan_titik_koma: bool,
+    /// Tinggi pohon ekspresi per ID (memo; daun tidak disimpan). Rantai
+    /// operator dibangun dalam loop, bukan rekursi, jadi tingginya harus
+    /// dihitung terpisah agar pass rekursif sesudahnya tidak kehabisan
+    /// tumpukan.
+    tinggi: HashMap<u32, u32>,
 }
 
 /// Batas rekursi pengurai. Cukup dalam untuk program nyata, cukup dangkal
@@ -36,6 +41,15 @@ const KEDALAMAN_MAKS: u32 = 64;
 /// Batas panjang rantai `jika … selain jika …`. Jauh di atas program nyata;
 /// mencegah berkas jahat membuat analisis kuadratik dan rekursi dalam.
 const RANTAI_JIKA_MAKS: u32 = 1000;
+
+/// Tinggi maksimum pohon satu ekspresi (`a + b + ...`, `x.y.z`, dst.).
+/// Setiap pass sesudah pengurai (tipe, kepemilikan, penafsir, LLVM,
+/// verifier) menelusuri ekspresi secara rekursif.
+const TINGGI_EKSPRESI_MAKS: u32 = 1000;
+
+/// Panjang maksimum rantai akses postfix (`a.b[0].c(...)`). Pemeriksa
+/// menelusuri ulang dasar rantai di setiap tingkat untuk mencari tempatnya.
+const RANTAI_POSTFIX_MAKS: u32 = 256;
 
 pub struct HasilUrai {
     pub prog: Prog,
@@ -78,6 +92,7 @@ fn urai_dengan(
         kedalaman: 0,
         rantai_jika: 0,
         abaikan_titik_koma,
+        tinggi: HashMap::new(),
     };
     let prog = p.program();
     HasilUrai {

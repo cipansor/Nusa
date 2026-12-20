@@ -101,7 +101,12 @@ impl Pemeriksa<'_> {
                                 "E0322",
                             );
                         } else {
-                            match saran_terdekat(n, self.ctx.kd.semua_nama()) {
+                            let saran = if self.boleh_saran() {
+                                saran_terdekat(n, self.ctx.kd.semua_nama())
+                            } else {
+                                None
+                            };
+                            match saran {
                                 Some(s) => self.galat_saran(
                                     e.span,
                                     format!("nama `{}` belum dideklarasikan", n),
@@ -400,39 +405,37 @@ impl Pemeriksa<'_> {
                     },
                     _ => None,
                 };
-                let ty_medan =
-                    match nama_struk.and_then(|n| self.s.struk.get(&n).cloned().map(|s| (n, s))) {
-                        Some((n, info)) => match info.indeks.get(nama) {
-                            Some(i) => info.medan[*i].1.clone(),
-                            None => {
-                                let daftar: Vec<String> =
-                                    info.medan.iter().map(|(m, _)| m.clone()).collect();
-                                self.galat(
-                                    e.span,
-                                    format!(
-                                        "struk `{}` tidak punya medan `{}` (medan: {})",
-                                        n,
-                                        nama,
-                                        daftar.join(", ")
-                                    ),
-                                    "E0338",
-                                );
-                                Ty::Bil
-                            }
-                        },
+                let ty_medan = match nama_struk
+                    .and_then(|n| self.s.struk.get(&n).cloned().map(|s| (n, s)))
+                {
+                    Some((n, info)) => match info.indeks.get(nama) {
+                        Some(i) => info.medan[*i].1.clone(),
                         None => {
+                            let daftar = daftar_ringkas(info.medan.iter().map(|(m, _)| m.as_str()));
                             self.galat(
                                 e.span,
                                 format!(
-                                    "`{}` bukan struk, jadi tidak punya medan `{}`",
-                                    td.sebutan(),
-                                    nama
+                                    "struk `{}` tidak punya medan `{}` (medan: {})",
+                                    n, nama, daftar
                                 ),
-                                "E0339",
+                                "E0338",
                             );
                             Ty::Bil
                         }
-                    };
+                    },
+                    None => {
+                        self.galat(
+                            e.span,
+                            format!(
+                                "`{}` bukan struk, jadi tidak punya medan `{}`",
+                                td.sebutan(),
+                                nama
+                            ),
+                            "E0339",
+                        );
+                        Ty::Bil
+                    }
+                };
                 if !self.s.boleh_salin(&ty_medan) && self.ctx.jangan_pindah == 0 {
                     if matches!(td, Ty::Ref { .. }) {
                         self.galat(e.span, "tidak dapat memindahkan medan keluar dari pinjaman; salin dulu ke variabel lokal".into(), "E0377");
@@ -504,18 +507,19 @@ impl Pemeriksa<'_> {
                         return Ty::Kosong;
                     }
                 };
-                let mut dilihat = vec![false; info.medan.len()];
+                // Himpunan, bukan vektor sepanjang medan struk: biaya literal
+                // sebanding dengan isinya, bukan dengan ukuran struknya.
+                let mut dilihat: HashSet<usize> = HashSet::new();
                 for (mn, mv) in medan {
                     match info.indeks.get(mn) {
                         Some(i) => {
-                            if dilihat[*i] {
+                            if !dilihat.insert(*i) {
                                 self.galat(
                                     mv.span,
                                     format!("medan `{}` diisi dua kali", mn),
                                     "E0343",
                                 );
                             }
-                            dilihat[*i] = true;
                             let harap_m = info.medan[*i].1.clone();
                             let tm = self.eks(mv, Some(&harap_m));
                             if !self.cocok(&harap_m, &tm) {
@@ -532,15 +536,12 @@ impl Pemeriksa<'_> {
                             }
                         }
                         None => {
-                            let daftar: Vec<String> =
-                                info.medan.iter().map(|(m, _)| m.clone()).collect();
+                            let daftar = daftar_ringkas(info.medan.iter().map(|(m, _)| m.as_str()));
                             self.galat(
                                 mv.span,
                                 format!(
                                     "struk `{}` tidak punya medan `{}` (medan: {})",
-                                    nama,
-                                    mn,
-                                    daftar.join(", ")
+                                    nama, mn, daftar
                                 ),
                                 "E0345",
                             );
@@ -548,14 +549,35 @@ impl Pemeriksa<'_> {
                         }
                     }
                 }
-                for (i, (mn, _)) in info.medan.iter().enumerate() {
-                    if !dilihat[i] {
-                        self.galat(
-                            e.span,
-                            format!("medan `{}` belum diisi pada literal `{}`", mn, nama),
-                            "E0346",
-                        );
-                    }
+                // Pemindaian berhenti setelah beberapa medan kurang ditemukan,
+                // jadi biayanya sebanding dengan isi literal.
+                const MAKS_KURANG: usize = 8;
+                let kurang_total = info.medan.len().saturating_sub(dilihat.len());
+                let kurang: Vec<&str> = info
+                    .medan
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !dilihat.contains(i))
+                    .map(|(_, (m, _))| m.as_str())
+                    .take(MAKS_KURANG)
+                    .collect();
+                for mn in &kurang {
+                    self.galat(
+                        e.span,
+                        format!("medan `{}` belum diisi pada literal `{}`", mn, nama),
+                        "E0346",
+                    );
+                }
+                if kurang_total > kurang.len() {
+                    self.galat(
+                        e.span,
+                        format!(
+                            "{} medan lain belum diisi pada literal `{}`",
+                            kurang_total - kurang.len(),
+                            nama
+                        ),
+                        "E0346",
+                    );
                 }
                 Ty::Nama(nama.clone())
             }
