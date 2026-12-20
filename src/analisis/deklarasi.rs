@@ -441,12 +441,10 @@ impl Sema {
     ) {
         let mut ctx = FungsiCtx {
             hasil: f.hasil.clone(),
-            lingkup: vec![HashMap::new()],
-            pinjaman: HashMap::new(),
+            kd: Keadaan::baru(),
             id_berikut: 0,
             jangan_pindah: 0,
             sebagai_dasar: 0,
-            kedalaman: 0,
             dalam_selama: 0,
             dalam_jamin: false,
             keluar_loop: Vec::new(),
@@ -455,7 +453,7 @@ impl Sema {
         };
         for p in &f.params {
             ctx.id_berikut += 1;
-            ctx.lingkup[0].insert(
+            ctx.kd.deklarasi(
                 p.nama.clone(),
                 Var {
                     id: ctx.id_berikut,

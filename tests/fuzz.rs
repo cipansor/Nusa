@@ -8,6 +8,7 @@
 //!
 //! ```text
 //! NUSA_FUZZ_ITER=200000 NUSA_FUZZ_BENIH=7 cargo test --release --test fuzz -- --nocapture
+//! (`NUSA_FUZZ_SIMPAN=<dir>` menyimpan setiap masukan ke berkas)
 //! ```
 
 mod umum;
@@ -283,6 +284,14 @@ fn fuzz_pipeline() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0x5EED_1234);
+    // NUSA_FUZZ_SIMPAN=<dir> menyimpan setiap masukan (mis. untuk
+    // membandingkan keluaran dua versi kompiler).
+    let simpan = std::env::var("NUSA_FUZZ_SIMPAN")
+        .ok()
+        .map(std::path::PathBuf::from);
+    if let Some(d) = &simpan {
+        let _ = std::fs::create_dir_all(d);
+    }
     let korpus = korpus();
     assert!(korpus.len() > 20, "korpus terlalu kecil");
     let mut r = Acak::baru(benih);
@@ -302,6 +311,9 @@ fn fuzz_pipeline() {
             }
             _ => mutasi(&mut r, &korpus),
         };
+        if let Some(d) = &simpan {
+            let _ = std::fs::write(d.join(format!("f{k}.ns")), &t);
+        }
         match panic::catch_unwind(AssertUnwindSafe(|| uji_satu(&t))) {
             Ok(true) => lolos += 1,
             Ok(false) => {}

@@ -4,95 +4,44 @@
 use super::*;
 
 impl Pemeriksa<'_> {
-    pub(super) fn gabung_pindah(akhir: &Kepemilikan, gabungan: &mut Kepemilikan) {
-        for (i, lap) in akhir.lingkup.iter().enumerate() {
-            let Some(gab) = gabungan.lingkup.get_mut(i) else {
-                continue;
-            };
-            for (nama, a) in lap {
-                let Some(g) = gab.get_mut(nama) else {
-                    continue;
-                };
-                if g.id != a.id {
-                    continue;
-                }
-                if a.dipindah {
-                    g.dipindah = true;
-                    g.dipindah_medan.clear();
-                } else if !g.dipindah {
-                    for p in &a.dipindah_medan {
-                        if !g.dipindah_medan.contains(p) {
-                            g.dipindah_medan.push(p.clone());
-                        }
-                    }
-                }
-            }
+    /// Periksa satu cabang dari keadaan `dasar`, lalu kembali ke `dasar`.
+    /// Bila cabang dapat jatuh ke pernyataan berikutnya, keadaan akhirnya
+    /// digabung ke `gabungan`.
+    pub(super) fn cabang(
+        &mut self,
+        dasar: &Tanda,
+        b: &Block,
+        ikat: Option<(&str, Ty)>,
+        gabungan: &mut Option<Delta>,
+    ) {
+        self.blok_ikat(b, ikat);
+        let akhir = alur_blok(b).jatuh.then(|| self.ctx.kd.rekam(dasar));
+        self.ctx.kd.kembali(dasar);
+        if let Some(d) = akhir {
+            self.gabung_hasil(gabungan, d);
         }
     }
 
-    pub(super) fn gabung_hasil(hasil: &mut Option<Kepemilikan>, state: &Kepemilikan) {
-        if let Some(g) = hasil {
-            Self::gabung_pindah(state, g);
-        } else {
-            *hasil = Some(state.clone());
+    /// Gabungkan keadaan akhir satu jalan alur. Keadaan sekarang harus
+    /// keadaan dasar percabangan. Pinjaman diambil dari jalan pertama.
+    pub(super) fn gabung_hasil(&self, hasil: &mut Option<Delta>, d: Delta) {
+        match hasil {
+            Some(g) => g.gabung(d.var(), &self.ctx.kd),
+            None => *hasil = Some(d),
         }
     }
 
-    pub(super) fn cari_lingkup<'a>(k: &'a Kepemilikan, nama: &str) -> Option<&'a Var> {
-        k.lingkup.iter().rev().find_map(|l| l.get(nama))
+    pub(super) fn mulai_loop(&mut self) {
+        let tanda = self.ctx.kd.tanda();
+        let keluar = KeluarLoop {
+            tanda,
+            henti: self.ctx.kd.gabungan_baru(),
+            lanjut: self.ctx.kd.gabungan_baru(),
+        };
+        self.ctx.keluar_loop.push(keluar);
     }
 
-    /// Buang pengikatan yang cakupannya berakhir bersama iterasi. Hanya
-    /// pengikatan dengan id yang sama dengan keadaan masuk loop yang boleh
-    /// membawa status pindah ke iterasi berikutnya.
-    pub(super) fn proyeksi_loop(awal: &Kepemilikan, snap: &Kepemilikan) -> Kepemilikan {
-        let mut hasil = awal.clone();
-        for (i, lap) in awal.lingkup.iter().enumerate() {
-            let Some(lap_snap) = snap.lingkup.get(i) else {
-                continue;
-            };
-            for (nama, v) in lap {
-                let Some(sv) = lap_snap.get(nama) else {
-                    continue;
-                };
-                if sv.id != v.id {
-                    continue;
-                }
-                if let Some(h) = hasil.lingkup.get_mut(i).and_then(|l| l.get_mut(nama)) {
-                    h.dipindah = sv.dipindah;
-                    h.dipindah_medan = sv.dipindah_medan.clone();
-                }
-            }
-        }
-        let mut pinjaman = awal.pinjaman.clone();
-        for (id, daftar) in &snap.pinjaman {
-            for p in daftar {
-                let Some(oleh) = &p.oleh else {
-                    continue;
-                };
-                let (Some(v_hasil), Some(v_snap)) = (
-                    Self::cari_lingkup(&hasil, oleh),
-                    Self::cari_lingkup(snap, oleh),
-                ) else {
-                    continue;
-                };
-                if v_hasil.id != v_snap.id {
-                    continue;
-                }
-                let sudah = pinjaman.get(id).is_some_and(|d| {
-                    d.iter()
-                        .any(|q| q.ubah == p.ubah && q.oleh == p.oleh && q.kedalaman == p.kedalaman)
-                });
-                if !sudah {
-                    pinjaman.entry(*id).or_default().push(p.clone());
-                }
-            }
-        }
-        hasil.pinjaman = pinjaman;
-        hasil
-    }
-
-    pub(super) fn periksa_pindah_loop(&mut self, awal: &Kepemilikan, p: &ProbeLoop) {
+    pub(super) fn periksa_pindah_loop(&mut self, berikut: &Delta, p: &ProbeLoop) {
         if self.probe_pindah || !self.terjangkau {
             return;
         }
@@ -106,33 +55,23 @@ impl Pemeriksa<'_> {
         // Periksa badan sekali lagi dari keadaan akhir iterasi pertama. Ini
         // menangkap pemakaian nilai yang dipindahkan pada iterasi berikutnya,
         // tanpa menolak badan yang menginisialisasi ulang lebih dulu.
-        self.pulihkan_kepemilikan(awal);
+        let tanda = self.ctx.kd.tanda();
+        self.ctx.kd.terapkan(berikut);
         self.probe_pindah = true;
         self.probe_pesan = None;
         self.terjangkau = true;
         self.masuk();
         if let Some((nama, ty)) = p.binder.clone() {
-            let k = self.ctx.kedalaman;
-            let id = self.id_var();
-            self.ctx.lingkup.last_mut().unwrap().insert(
-                nama.to_string(),
-                Var {
-                    id,
-                    ty,
-                    ubah: false,
-                    dipindah: false,
-                    dipindah_medan: Vec::new(),
-                    kedalaman: k,
-                },
-            );
+            self.deklarasi_var(nama, ty, false);
         }
         if let Some((id, oleh)) = p.loan.clone() {
-            self.ctx.pinjaman.entry(id).or_default().push(Pinjaman {
+            let pinjaman = Pinjaman {
                 ubah: false,
-                oleh: Some(oleh),
+                oleh: Some(oleh.clone()),
                 jalur: String::new(),
-                kedalaman: self.ctx.kedalaman,
-            });
+                kedalaman: self.kedalaman(),
+            };
+            self.dorong_pinjaman(id, &oleh, pinjaman, p.span);
         }
         if let Some(k) = p.kond {
             self.eks(k, Some(&Ty::Log));
@@ -147,7 +86,7 @@ impl Pemeriksa<'_> {
         let pesan = self.probe_pesan.take();
         self.probe_pindah = false;
 
-        self.pulihkan_kepemilikan(awal);
+        self.ctx.kd.kembali(&tanda);
         self.ctx.id_berikut = simpan_id;
         self.ctx.jangan_pindah = simpan_jangan;
         self.ctx.sebagai_dasar = simpan_dasar;
@@ -169,43 +108,44 @@ impl Pemeriksa<'_> {
         }
     }
 
-    pub(super) fn selesaikan_loop(
-        &mut self,
-        awal: &Kepemilikan,
-        p: &ProbeLoop,
-        keluar: KeluarLoop,
-    ) {
-        let alur = alur_blok(p.badan);
-        let akhir_badan = self.rekam_kepemilikan();
-        let mut berikut = awal.clone();
-        let mut ada_berikut = false;
-        if alur.jatuh {
-            berikut = akhir_badan.clone();
-            ada_berikut = true;
-        }
-        for st in &keluar.lanjut {
-            let proyeksi = Self::proyeksi_loop(awal, st);
-            if ada_berikut {
-                Self::gabung_pindah(&proyeksi, &mut berikut);
-            } else {
-                berikut = proyeksi;
-                ada_berikut = true;
+    /// Dipanggil setelah badan loop diperiksa sekali (keadaan sekarang =
+    /// akhir badan). Keadaan sesudah loop adalah gabungan keadaan awal, akhir
+    /// badan, dan setiap `henti`/`lanjut`; awal iterasi kedua (untuk
+    /// pemeriksaan ulang) adalah gabungan akhir badan dan setiap `lanjut`.
+    pub(super) fn selesaikan_loop(&mut self, p: &ProbeLoop) {
+        let Some(keluar) = self.ctx.keluar_loop.pop() else {
+            return;
+        };
+        let tanda = keluar.tanda;
+        let badan = alur_blok(p.badan).jatuh.then(|| self.ctx.kd.rekam(&tanda));
+        self.ctx.kd.kembali(&tanda);
+        let henti = self.ctx.kd.tuntaskan(keluar.henti);
+        let lanjut = self.ctx.kd.tuntaskan(keluar.lanjut);
+
+        let mut berikut = badan.clone();
+        if let Some(l) = &lanjut {
+            match &mut berikut {
+                Some(b) => b.gabung(l, &self.ctx.kd),
+                None => berikut = Some(Delta::dari_var(l.clone())),
             }
         }
 
-        let mut keluar_state = awal.clone();
-        if alur.jatuh {
-            Self::gabung_pindah(&akhir_badan, &mut keluar_state);
-        }
-        for st in keluar.henti.iter().chain(keluar.lanjut.iter()) {
-            let proyeksi = Self::proyeksi_loop(awal, st);
-            Self::gabung_pindah(&proyeksi, &mut keluar_state);
+        let mut sesudah = Delta::default();
+        for v in [
+            badan.as_ref().map(|b| b.var()),
+            henti.as_ref(),
+            lanjut.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            sesudah.gabung(v, &self.ctx.kd);
         }
 
-        if ada_berikut {
-            self.periksa_pindah_loop(&berikut, p);
+        if let Some(b) = &berikut {
+            self.periksa_pindah_loop(b, p);
         }
-        self.pulihkan_kepemilikan(&keluar_state);
+        self.ctx.kd.terapkan(&sesudah);
     }
 
     pub(super) fn id_var(&mut self) -> u64 {
@@ -228,8 +168,8 @@ impl Pemeriksa<'_> {
         jalur: &str,
         ubah_saja: bool,
     ) -> Option<String> {
-        if let Some(d) = self.ctx.pinjaman.get(&id) {
-            for p in d {
+        {
+            for p in self.ctx.kd.pinjaman(id) {
                 if (!ubah_saja || p.ubah) && Self::jalur_bertumpuk(&p.jalur, jalur) {
                     return Some(match (&p.oleh, p.ubah) {
                         (Some(v), true) => format!("`&ubah {}` yang disimpan di `{}`", akar, v),
@@ -258,40 +198,37 @@ impl Pemeriksa<'_> {
         } else {
             None
         };
-        let posisi = penerima
-            .as_ref()
-            .map(|p| self.ctx.pinjaman.entry(p.id).or_default().len());
-        if let Some(p) = &penerima {
-            let kedalaman = self.ctx.kedalaman;
-            self.ctx.pinjaman.entry(p.id).or_default().push(Pinjaman {
-                ubah: false,
-                oleh: None,
-                jalur: p.jalur.clone(),
-                kedalaman,
-            });
-        }
+        let posisi = match &penerima {
+            Some(p) => {
+                let pinjaman = Pinjaman {
+                    ubah: false,
+                    oleh: None,
+                    jalur: p.jalur.clone(),
+                    kedalaman: self.kedalaman(),
+                };
+                self.dorong_pinjaman(p.id, &p.akar, pinjaman, e.span)
+            }
+            None => None,
+        };
         (penerima, posisi)
     }
 
     pub(super) fn lepas_pinjam_baca(&mut self, penerima: &Option<Tempat>, posisi: Option<usize>) {
         if let (Some(p), Some(pos)) = (penerima, posisi) {
-            if let Some(d) = self.ctx.pinjaman.get_mut(&p.id) {
-                if pos < d.len() {
-                    d.remove(pos);
-                }
-            }
+            self.ctx.kd.buang(p.id, pos);
         }
     }
 
     pub(super) fn tempat(&mut self, e: &Expr) -> Option<Tempat> {
         match &e.kind {
             ExprKind::Var(n) => {
-                let v = self.cari(n)?.clone();
-                self.catat_tipe(e.id, v.ty.clone());
+                let v = self.cari(n)?;
+                let (id, ty, ubah) = (v.id, v.ty.clone(), v.ubah);
+                self.catat_tipe(e.id, ty.clone());
                 Some(Tempat {
-                    id: v.id,
-                    ty: v.ty,
-                    ubah: v.ubah,
+                    id,
+                    ty,
+                    ubah,
                     akar: n.clone(),
                     jalur: String::new(),
                     lewat_ref: false,
@@ -478,28 +415,21 @@ impl Pemeriksa<'_> {
         None
     }
 
-    pub(super) fn tandai_pindah(&mut self, akar: &str, jalur: &str) {
-        if let Some(v) = self.cari_mut(akar) {
-            if jalur.is_empty() {
-                v.dipindah = true;
-                v.dipindah_medan.clear();
-            } else {
-                v.dipindah_medan
-                    .retain(|p| p != jalur && !p.starts_with(&format!("{}.", jalur)));
-                v.dipindah_medan.push(jalur.to_string());
-            }
+    pub(super) fn tandai_pindah(&mut self, akar: &str, jalur: &str, span: Span) {
+        if !self.ctx.kd.tandai_pindah(akar, jalur) {
+            self.galat(
+                span,
+                format!(
+                    "terlalu banyak medan `{}` yang dipindahkan satu per satu (batas {}); pindahkan seluruh nilainya",
+                    akar,
+                    keadaan::MAKS_MEDAN_PINDAH
+                ),
+                "E0393",
+            );
         }
     }
 
     pub(super) fn bersihkan_pindah(&mut self, akar: &str, jalur: &str) {
-        if let Some(v) = self.cari_mut(akar) {
-            if jalur.is_empty() {
-                v.dipindah = false;
-                v.dipindah_medan.clear();
-            } else {
-                v.dipindah_medan
-                    .retain(|p| p != jalur && !p.starts_with(&format!("{}.", jalur)));
-            }
-        }
+        self.ctx.kd.bersihkan_pindah(akar, jalur);
     }
 }

@@ -61,18 +61,17 @@ impl Pemeriksa<'_> {
         }
         // Penerima dipesan (dua fase) selama argumen dievaluasi: boleh
         // dibaca, tetapi tidak boleh dipindah (`d.tambah(g(d))`).
-        let kedalaman = self.ctx.kedalaman;
-        let daftar_pinjaman = self.ctx.pinjaman.entry(tempat.id).or_default();
-        daftar_pinjaman.push(Pinjaman {
+        let pinjaman = Pinjaman {
             ubah: false,
             oleh: None,
             jalur: String::new(),
-            kedalaman,
-        });
-        let pos = daftar_pinjaman.len() - 1;
-        self.ctx
-            .dua_fase
-            .push((tempat.id, pos, args[0].span, tempat.akar.clone()));
+            kedalaman: self.kedalaman(),
+        };
+        if let Some(pos) = self.dorong_pinjaman(tempat.id, &tempat.akar, pinjaman, args[0].span) {
+            self.ctx
+                .dua_fase
+                .push((tempat.id, pos, args[0].span, tempat.akar.clone()));
+        }
         let elemen = match &tempat.ty {
             Ty::Daftar(t) => (**t).clone(),
             Ty::Ref { ubah: true, dalam } => match &**dalam {
@@ -160,12 +159,7 @@ impl Pemeriksa<'_> {
         args: &[Expr],
         harap: Option<&Ty>,
     ) -> Ty {
-        let awal: HashMap<u64, usize> = self
-            .ctx
-            .pinjaman
-            .iter()
-            .map(|(id, d)| (*id, d.len()))
-            .collect();
+        let awal = self.ctx.kd.posisi_jurnal();
         let fase = self.ctx.dua_fase.len();
         let t = self.panggil_dalam(e, nama, args, harap);
         let pesanan: Vec<_> = self.ctx.dua_fase.drain(fase..).collect();
@@ -180,14 +174,7 @@ impl Pemeriksa<'_> {
             self.aktifkan_ubah(*id, *pos, *span, akar, &lain);
         }
         if !mengandung_pinjaman(&t) && !matches!(t, Ty::Irisan(_)) {
-            for (id, d) in self.ctx.pinjaman.iter_mut() {
-                let batas = awal.get(id).copied().unwrap_or(0);
-                let mut i = 0;
-                d.retain(|p| {
-                    i += 1;
-                    i <= batas || p.oleh.is_some()
-                });
-            }
+            self.ctx.kd.lepas_sementara_sejak(awal);
         }
         t
     }
@@ -201,12 +188,11 @@ impl Pemeriksa<'_> {
         let Some(t) = self.tempat(dasar) else {
             return;
         };
-        if let Some(d) = self.ctx.pinjaman.get_mut(&t.id) {
-            if let Some(pos) = d.len().checked_sub(1) {
-                if d[pos].ubah && d[pos].oleh.is_none() {
-                    d[pos].ubah = false;
-                    self.ctx.dua_fase.push((t.id, pos, a.span, t.akar));
-                }
+        let d = self.ctx.kd.pinjaman(t.id);
+        if let Some(pos) = d.len().checked_sub(1) {
+            if d[pos].ubah && d[pos].oleh.is_none() {
+                self.ctx.kd.ganti(t.id, pos, |p| p.ubah = false);
+                self.ctx.dua_fase.push((t.id, pos, a.span, t.akar));
             }
         }
     }
@@ -244,18 +230,16 @@ impl Pemeriksa<'_> {
                 kode,
             );
         }
-        let k = self.ctx.kedalaman;
-        let d = self.ctx.pinjaman.entry(tp.id).or_default();
-        d.push(Pinjaman {
+        let pinjaman = Pinjaman {
             ubah: false,
             oleh: None,
             jalur: tp.jalur.clone(),
-            kedalaman: k,
-        });
-        if eksklusif {
+            kedalaman: self.kedalaman(),
+        };
+        let pos = self.dorong_pinjaman(tp.id, &tp.akar, pinjaman, a.span);
+        if let (true, Some(pos)) = (eksklusif, pos) {
             // Dua fase, sama seperti `&ubah x`: argumen berikutnya masih
             // boleh membaca, tetapi tidak boleh menyimpan pinjaman lain.
-            let pos = d.len() - 1;
             self.ctx.dua_fase.push((tp.id, pos, a.span, tp.akar));
         }
     }
@@ -293,13 +277,11 @@ impl Pemeriksa<'_> {
         akar: &str,
         abaikan: &[usize],
     ) {
-        let Some(d) = self.ctx.pinjaman.get_mut(&id) else {
-            return;
-        };
-        if pos >= d.len() {
+        if pos >= self.ctx.kd.pinjaman(id).len() {
             return;
         }
-        d[pos].ubah = true;
+        self.ctx.kd.ganti(id, pos, |p| p.ubah = true);
+        let d = self.ctx.kd.pinjaman(id);
         // Pinjaman lain atas variabel yang sama dari argumen sesudahnya
         // masih hidup saat fungsi dipanggil: dua jalan ke data yang sama.
         let berikut = (pos + 1..d.len()).find(|i| !abaikan.contains(i));

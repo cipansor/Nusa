@@ -9,12 +9,14 @@ use std::collections::{HashMap, HashSet};
 mod alur;
 mod deklarasi;
 mod ekspresi;
+mod keadaan;
 mod kepemilikan;
 mod panggilan;
 mod pernyataan;
 
 use alur::{alur_blok, alur_stmt, selalu_kembali};
 use deklarasi::{mengandung_pinjaman, mengandung_ref_ubah, nama_tipe};
+use keadaan::{Delta, Gabungan, Keadaan, Tanda};
 
 #[derive(Clone, Debug)]
 pub struct Sig {
@@ -97,15 +99,14 @@ struct Tempat {
 
 struct FungsiCtx {
     hasil: Ty,
-    lingkup: Vec<HashMap<String, Var>>,
-    pinjaman: HashMap<u64, Vec<Pinjaman>>,
+    /// Lingkup, status pindah, dan pinjaman aktif (dengan jurnal undo).
+    kd: Keadaan,
     id_berikut: u64,
     jangan_pindah: u32,
     /// Sedang mengevaluasi dasar proyeksi (`a.b`, `a[i]`), sehingga pemeriksaan
     /// medan yang sudah dipindah dilakukan oleh simpul proyeksinya, bukan oleh
     /// pemeriksaan variabel di dasarnya.
     sebagai_dasar: u32,
-    kedalaman: usize,
     dalam_selama: u32,
     dalam_jamin: bool,
     keluar_loop: Vec<KeluarLoop>,
@@ -117,10 +118,12 @@ struct FungsiCtx {
     jumlah_param: u64,
 }
 
-#[derive(Default)]
+/// Titik keluar sebuah loop: tanda keadaan saat masuk loop, serta gabungan
+/// keadaan di setiap `henti` dan `lanjut`.
 struct KeluarLoop {
-    henti: Vec<Kepemilikan>,
-    lanjut: Vec<Kepemilikan>,
+    tanda: Tanda,
+    henti: Gabungan,
+    lanjut: Gabungan,
 }
 
 struct ProbeLoop<'a> {
@@ -130,12 +133,6 @@ struct ProbeLoop<'a> {
     invarian: &'a [Expr],
     binder: Option<(&'a str, Ty)>,
     loan: Option<(u64, String)>,
-}
-
-#[derive(Clone)]
-struct Kepemilikan {
-    lingkup: Vec<HashMap<String, Var>>,
-    pinjaman: HashMap<u64, Vec<Pinjaman>>,
 }
 
 pub const BAWAAN: &[&str] = &[
@@ -311,61 +308,61 @@ impl Pemeriksa<'_> {
     }
 
     fn masuk(&mut self) {
-        self.ctx.kedalaman += 1;
-        self.ctx.lingkup.push(HashMap::new());
+        self.ctx.kd.masuk();
     }
 
     fn keluar(&mut self) {
-        let k = self.ctx.kedalaman;
-        self.ctx.lingkup.pop();
-        self.ctx.kedalaman -= 1;
-        for p in self.ctx.pinjaman.values_mut() {
-            p.retain(|x| !(x.oleh.is_some() && x.kedalaman == k));
-        }
+        self.ctx.kd.keluar();
+    }
+
+    fn kedalaman(&self) -> usize {
+        self.ctx.kd.kedalaman()
     }
 
     fn cari(&self, nama: &str) -> Option<&Var> {
-        for l in self.ctx.lingkup.iter().rev() {
-            if let Some(v) = l.get(nama) {
-                return Some(v);
-            }
-        }
-        None
-    }
-
-    fn cari_mut(&mut self, nama: &str) -> Option<&mut Var> {
-        for l in self.ctx.lingkup.iter_mut().rev() {
-            if l.contains_key(nama) {
-                return l.get_mut(nama);
-            }
-        }
-        None
+        self.ctx.kd.cari(nama)
     }
 
     fn akhir_pernyataan(&mut self) {
-        for p in self.ctx.pinjaman.values_mut() {
-            p.retain(|x| x.oleh.is_some());
-        }
-    }
-
-    fn rekam_kepemilikan(&self) -> Kepemilikan {
-        Kepemilikan {
-            lingkup: self.ctx.lingkup.clone(),
-            pinjaman: self.ctx.pinjaman.clone(),
-        }
-    }
-
-    fn pulihkan_kepemilikan(&mut self, k: &Kepemilikan) {
-        self.ctx.lingkup = k.lingkup.clone();
-        self.ctx.pinjaman = k.pinjaman.clone();
+        self.ctx.kd.akhir_pernyataan();
     }
 
     fn pinjaman_dari_lain(&self, id: u64) -> bool {
-        self.ctx
-            .pinjaman
-            .get(&id)
-            .map(|d| d.iter().any(|p| p.oleh.is_some()))
-            .unwrap_or(false)
+        self.ctx.kd.pinjaman(id).iter().any(|p| p.oleh.is_some())
+    }
+
+    /// Catat pinjaman baru atas `id`; posisinya dikembalikan. Bila batas
+    /// pinjaman serentak terlampaui, galat dilaporkan dan `None` kembali.
+    fn dorong_pinjaman(&mut self, id: u64, akar: &str, p: Pinjaman, span: Span) -> Option<usize> {
+        let pos = self.ctx.kd.dorong(id, p);
+        if pos.is_none() {
+            self.galat(
+                span,
+                format!(
+                    "terlalu banyak pinjaman `{}` yang hidup bersamaan (batas {}); akhiri sebagian pinjaman lebih dulu",
+                    akar,
+                    keadaan::MAKS_PINJAMAN
+                ),
+                "E0392",
+            );
+        }
+        pos
+    }
+
+    fn deklarasi_var(&mut self, nama: &str, ty: Ty, ubah: bool) {
+        let id = self.id_var();
+        let kedalaman = self.kedalaman();
+        self.ctx.kd.deklarasi(
+            nama.to_string(),
+            Var {
+                id,
+                ty,
+                ubah,
+                dipindah: false,
+                dipindah_medan: Vec::new(),
+                kedalaman,
+            },
+        );
     }
 
     fn bulat(&self, t: &Ty) -> bool {

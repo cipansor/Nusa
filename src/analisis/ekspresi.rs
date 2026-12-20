@@ -58,12 +58,12 @@ impl Pemeriksa<'_> {
                     }
                     return self.ctx.hasil.clone();
                 }
-                match self.cari(n).cloned() {
-                    Some(v) => {
+                match self.cari(n).map(|v| (v.id, v.ty.clone(), v.dipindah)) {
+                    Some((v_id, v_ty, v_dipindah)) => {
                         let konflik = if self.ctx.jangan_pindah == 0 || self.ctx.sebagai_dasar == 0
                         {
                             self.cek_terpindah(n, "")
-                        } else if v.dipindah {
+                        } else if v_dipindah {
                             Some("seluruh nilai".to_string())
                         } else {
                             None
@@ -71,27 +71,27 @@ impl Pemeriksa<'_> {
                         if let Some(p) = konflik {
                             self.galat(e.span, format!("`{}` sudah dipindahkan (move): {}; nilai tidak boleh dipakai lagi", n, p), "E0320");
                         }
-                        if let Some(p) = self.pinjaman_aktif(v.id, n, "", true) {
+                        if let Some(p) = self.pinjaman_aktif(v_id, n, "", true) {
                             self.galat(
                                 e.span,
                                 format!("`{}` sedang dipinjam secara eksklusif oleh {}", n, p),
                                 "E0321",
                             );
                         }
-                        if !self.s.boleh_salin(&v.ty) && self.ctx.jangan_pindah == 0 {
-                            if let Some(p) = self.pinjaman_aktif(v.id, n, "", false) {
+                        if !self.s.boleh_salin(&v_ty) && self.ctx.jangan_pindah == 0 {
+                            if let Some(p) = self.pinjaman_aktif(v_id, n, "", false) {
                                 self.galat(
                                     e.span,
                                     format!("tidak dapat memindahkan `{}` selama ada {}", n, p),
                                     "E0331",
                                 );
                             }
-                            self.tandai_pindah(n, "");
+                            self.tandai_pindah(n, "", e.span);
                             if !self.probe_pindah {
                                 self.s.pindah.insert(e.id);
                             }
                         }
-                        v.ty
+                        v_ty
                     }
                     None => {
                         if self.s.sig.contains_key(n) {
@@ -101,13 +101,7 @@ impl Pemeriksa<'_> {
                                 "E0322",
                             );
                         } else {
-                            let kandidat: Vec<String> = self
-                                .ctx
-                                .lingkup
-                                .iter()
-                                .flat_map(|l| l.keys().cloned())
-                                .collect();
-                            match saran_terdekat(n, kandidat.iter().map(|s| s.as_str())) {
+                            match saran_terdekat(n, self.ctx.kd.semua_nama()) {
                                 Some(s) => self.galat_saran(
                                     e.span,
                                     format!("nama `{}` belum dideklarasikan", n),
@@ -298,13 +292,13 @@ impl Pemeriksa<'_> {
                         "E0334",
                     );
                 }
-                let k = self.ctx.kedalaman;
-                self.ctx.pinjaman.entry(t.id).or_default().push(Pinjaman {
+                let pinjaman = Pinjaman {
                     ubah: *ubah,
                     oleh: None,
                     jalur: String::new(),
-                    kedalaman: k,
-                });
+                    kedalaman: self.kedalaman(),
+                };
+                self.dorong_pinjaman(t.id, &t.akar, pinjaman, e.span);
                 let hasil = Ty::Ref {
                     ubah: *ubah,
                     dalam: Box::new(t.ty),
@@ -453,7 +447,7 @@ impl Pemeriksa<'_> {
                                 "E0331",
                             );
                         }
-                        self.tandai_pindah(&t.akar, jalur);
+                        self.tandai_pindah(&t.akar, jalur, e.span);
                     }
                     if !self.probe_pindah {
                         self.s.pindah.insert(e.id);

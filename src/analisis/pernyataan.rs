@@ -9,10 +9,11 @@ impl Pemeriksa<'_> {
 
     pub(super) fn badan_loop(&mut self, b: &Block) {
         let mut jatuh = self.terjangkau;
-        let mut mati: Option<Kepemilikan> = None;
+        // Efek pernyataan yang tidak terjangkau dibuang di akhir blok.
+        let mut mati: Option<Tanda> = None;
         for st in &b.stmts {
             if !jatuh && mati.is_none() {
-                mati = Some(self.rekam_kepemilikan());
+                mati = Some(self.ctx.kd.tanda());
             }
             let simpan = self.terjangkau;
             self.terjangkau = jatuh;
@@ -21,27 +22,15 @@ impl Pemeriksa<'_> {
             self.terjangkau = simpan;
             jatuh = jatuh && alur_stmt(st).jatuh;
         }
-        if let Some(k) = mati {
-            self.pulihkan_kepemilikan(&k);
+        if let Some(t) = mati {
+            self.ctx.kd.kembali(&t);
         }
     }
 
     pub(super) fn blok_ikat(&mut self, b: &Block, ikat: Option<(&str, Ty)>) {
         self.masuk();
         if let Some((nama, ty)) = ikat {
-            let k = self.ctx.kedalaman;
-            let id = self.id_var();
-            self.ctx.lingkup.last_mut().unwrap().insert(
-                nama.to_string(),
-                Var {
-                    id,
-                    ty,
-                    ubah: false,
-                    dipindah: false,
-                    dipindah_medan: Vec::new(),
-                    kedalaman: k,
-                },
-            );
+            self.deklarasi_var(nama, ty, false);
         }
         self.badan_loop(b);
         self.keluar();
@@ -75,11 +64,12 @@ impl Pemeriksa<'_> {
                     );
                 }
                 if let Some((id, _akar)) = akar_awal {
-                    if let Some(daftar) = self.ctx.pinjaman.get_mut(&id) {
-                        if let Some(last) = daftar.last_mut() {
-                            last.oleh = Some(nama.clone());
-                            last.kedalaman = self.ctx.kedalaman;
-                        }
+                    if let Some(pos) = self.ctx.kd.pinjaman(id).len().checked_sub(1) {
+                        let kedalaman = self.kedalaman();
+                        self.ctx.kd.ganti(id, pos, |p| {
+                            p.oleh = Some(nama.clone());
+                            p.kedalaman = kedalaman;
+                        });
                     }
                 }
                 let t_final = match ty {
@@ -109,26 +99,14 @@ impl Pemeriksa<'_> {
                         t_nilai.clone()
                     }
                 };
-                if self.ctx.lingkup.last().unwrap().contains_key(nama) {
+                if self.ctx.kd.ada_di_lingkup_ini(nama) {
                     self.galat(
                         *span,
                         format!("`{}` sudah dideklarasikan pada blok ini", nama),
                         "E0305",
                     );
                 }
-                let k = self.ctx.kedalaman;
-                let id = self.id_var();
-                self.ctx.lingkup.last_mut().unwrap().insert(
-                    nama.clone(),
-                    Var {
-                        id,
-                        ty: t_final.clone(),
-                        ubah: !*tetap,
-                        dipindah: false,
-                        dipindah_medan: Vec::new(),
-                        kedalaman: k,
-                    },
-                );
+                self.deklarasi_var(nama, t_final, !*tetap);
             }
             Stmt::Tugas {
                 target,
@@ -204,27 +182,15 @@ impl Pemeriksa<'_> {
                         "E0309",
                     );
                 }
-                let dasar = self.rekam_kepemilikan();
-                let mut gabungan: Option<Kepemilikan> = None;
-                self.pulihkan_kepemilikan(&dasar);
-                self.blok(maka);
-                if alur_blok(maka).jatuh {
-                    let akhir = self.rekam_kepemilikan();
-                    Self::gabung_hasil(&mut gabungan, &akhir);
+                let dasar = self.ctx.kd.tanda();
+                let mut gabungan: Option<Delta> = None;
+                self.cabang(&dasar, maka, None, &mut gabungan);
+                match lain {
+                    Some(l) => self.cabang(&dasar, l, None, &mut gabungan),
+                    None => self.gabung_hasil(&mut gabungan, Delta::default()),
                 }
-                if let Some(l) = lain {
-                    self.pulihkan_kepemilikan(&dasar);
-                    self.blok(l);
-                    if alur_blok(l).jatuh {
-                        let akhir = self.rekam_kepemilikan();
-                        Self::gabung_hasil(&mut gabungan, &akhir);
-                    }
-                } else {
-                    Self::gabung_hasil(&mut gabungan, &dasar);
-                }
-                match gabungan {
-                    Some(g) => self.pulihkan_kepemilikan(&g),
-                    None => self.pulihkan_kepemilikan(&dasar),
+                if let Some(g) = gabungan {
+                    self.ctx.kd.terapkan(&g);
                 }
             }
             Stmt::Selama {
@@ -251,12 +217,10 @@ impl Pemeriksa<'_> {
                         );
                     }
                 }
-                let awal = self.rekam_kepemilikan();
-                self.ctx.keluar_loop.push(KeluarLoop::default());
+                self.mulai_loop();
                 self.ctx.dalam_selama += 1;
                 self.blok(badan);
                 self.ctx.dalam_selama -= 1;
-                let keluar = self.ctx.keluar_loop.pop().unwrap_or_default();
                 let probe = ProbeLoop {
                     badan,
                     span: *span,
@@ -265,7 +229,7 @@ impl Pemeriksa<'_> {
                     binder: None,
                     loan: None,
                 };
-                self.selesaikan_loop(&awal, &probe, keluar);
+                self.selesaikan_loop(&probe);
             }
             Stmt::UntukRentang {
                 nama,
@@ -297,27 +261,13 @@ impl Pemeriksa<'_> {
                         "E0311",
                     );
                 }
-                let awal = self.rekam_kepemilikan();
-                self.ctx.keluar_loop.push(KeluarLoop::default());
+                self.mulai_loop();
                 self.masuk();
                 self.ctx.dalam_selama += 1;
-                let k = self.ctx.kedalaman;
-                let id = self.id_var();
-                self.ctx.lingkup.last_mut().unwrap().insert(
-                    nama.clone(),
-                    Var {
-                        id,
-                        ty: Ty::Bil,
-                        ubah: false,
-                        dipindah: false,
-                        dipindah_medan: Vec::new(),
-                        kedalaman: k,
-                    },
-                );
+                self.deklarasi_var(nama, Ty::Bil, false);
                 self.badan_loop(badan);
                 self.ctx.dalam_selama -= 1;
                 self.keluar();
-                let keluar = self.ctx.keluar_loop.pop().unwrap_or_default();
                 let probe = ProbeLoop {
                     badan,
                     span: *span,
@@ -326,7 +276,7 @@ impl Pemeriksa<'_> {
                     binder: Some((nama.as_str(), Ty::Bil)),
                     loan: None,
                 };
-                self.selesaikan_loop(&awal, &probe, keluar);
+                self.selesaikan_loop(&probe);
             }
             Stmt::UntukIsi {
                 nama,
@@ -371,35 +321,22 @@ impl Pemeriksa<'_> {
                 if !self.probe_pindah {
                     self.s.elemen_untuk.insert(wadah.id, elemen.clone());
                 }
-                let awal = self.rekam_kepemilikan();
-                self.ctx.keluar_loop.push(KeluarLoop::default());
+                self.mulai_loop();
                 self.masuk();
                 self.ctx.dalam_selama += 1;
                 if let Some(t) = wadah_tempat {
-                    self.ctx.pinjaman.entry(t.id).or_default().push(Pinjaman {
+                    let p = Pinjaman {
                         ubah: false,
                         oleh: Some(format!("iterasi `{}`", nama)),
                         jalur: String::new(),
-                        kedalaman: self.ctx.kedalaman,
-                    });
+                        kedalaman: self.kedalaman(),
+                    };
+                    self.dorong_pinjaman(t.id, &t.akar, p, wadah.span);
                 }
-                let k = self.ctx.kedalaman;
-                let id = self.id_var();
-                self.ctx.lingkup.last_mut().unwrap().insert(
-                    nama.clone(),
-                    Var {
-                        id,
-                        ty: elemen,
-                        ubah: false,
-                        dipindah: false,
-                        dipindah_medan: Vec::new(),
-                        kedalaman: k,
-                    },
-                );
+                self.deklarasi_var(nama, elemen, false);
                 self.badan_loop(badan);
                 self.ctx.dalam_selama -= 1;
                 self.keluar();
-                let keluar = self.ctx.keluar_loop.pop().unwrap_or_default();
                 let probe = ProbeLoop {
                     badan,
                     span: *span,
@@ -408,7 +345,7 @@ impl Pemeriksa<'_> {
                     binder: Some((nama.as_str(), elemen_probe)),
                     loan: loan_id.map(|id| (id, format!("iterasi `{}`", nama))),
                 };
-                self.selesaikan_loop(&awal, &probe, keluar);
+                self.selesaikan_loop(&probe);
             }
             Stmt::Kembali(nilai, span) => match nilai {
                 Some(e) => {
@@ -492,9 +429,8 @@ impl Pemeriksa<'_> {
                         "E0318",
                     );
                 } else if !self.probe_pindah && self.terjangkau {
-                    let snap = self.rekam_kepemilikan();
                     if let Some(k) = self.ctx.keluar_loop.last_mut() {
-                        k.henti.push(snap);
+                        self.ctx.kd.serap(&mut k.henti, &k.tanda);
                     }
                 }
             }
@@ -506,9 +442,8 @@ impl Pemeriksa<'_> {
                         "E0318",
                     );
                 } else if !self.probe_pindah && self.terjangkau {
-                    let snap = self.rekam_kepemilikan();
                     if let Some(k) = self.ctx.keluar_loop.last_mut() {
-                        k.lanjut.push(snap);
+                        self.ctx.kd.serap(&mut k.lanjut, &k.tanda);
                     }
                 }
             }
@@ -519,8 +454,8 @@ impl Pemeriksa<'_> {
                 span,
             } => {
                 let t = self.eks(nilai, None);
-                let dasar = self.rekam_kepemilikan();
-                let mut gabungan: Option<Kepemilikan> = None;
+                let dasar = self.ctx.kd.tanda();
+                let mut gabungan: Option<Delta> = None;
                 let info = match &t {
                     Ty::Nama(n) => match self.s.enumerasi.get(n).cloned() {
                         Some(i) => i,
@@ -590,12 +525,7 @@ impl Pemeriksa<'_> {
                         }
                         (None, _) => None,
                     };
-                    self.pulihkan_kepemilikan(&dasar);
-                    self.blok_ikat(&k.badan, ikat);
-                    if alur_blok(&k.badan).jatuh {
-                        let akhir = self.rekam_kepemilikan();
-                        Self::gabung_hasil(&mut gabungan, &akhir);
-                    }
+                    self.cabang(&dasar, &k.badan, ikat, &mut gabungan);
                 }
                 if lainnya.is_none() && terlihat.len() != info.varian.len() {
                     let kurang: Vec<String> = info
@@ -611,16 +541,10 @@ impl Pemeriksa<'_> {
                     );
                 }
                 if let Some(b) = lainnya {
-                    self.pulihkan_kepemilikan(&dasar);
-                    self.blok(b);
-                    if alur_blok(b).jatuh {
-                        let akhir = self.rekam_kepemilikan();
-                        Self::gabung_hasil(&mut gabungan, &akhir);
-                    }
+                    self.cabang(&dasar, b, None, &mut gabungan);
                 }
-                match gabungan {
-                    Some(g) => self.pulihkan_kepemilikan(&g),
-                    None => self.pulihkan_kepemilikan(&dasar),
+                if let Some(g) = gabungan {
+                    self.ctx.kd.terapkan(&g);
                 }
             }
             Stmt::Blok(b) => self.blok(b),
