@@ -281,6 +281,10 @@ tetap nama: teks = "Nusa";   // tidak boleh diubah (diperiksa kompilator)
 Inferensi tipe lokal: `ubah x = 5` (tipe `bil`). Deklarasi tanpa tipe untuk
 `daftar()` wajib anotasi.
 
+Penugasan majemuk `+= -= *= /= %= <<= >>=` tersedia untuk variabel, medan,
+dan elemen. Indeks tujuan dievaluasi **sekali**: `a[f()] += 1` memanggil `f`
+satu kali.
+
 ### 3.5 Kendali alur
 
 ```
@@ -418,7 +422,7 @@ cetak(tabel[2], panjang(tabel))
 
 fungsi jumlah(a: [bil]) -> bil {
     ubah s: bil = 0;
-    untuk x dalam a { s = s + x }
+    untuk x dalam a { s += x }
     kembali s
 }
 
@@ -428,7 +432,23 @@ ubah e: Daftar<bil> = daftar();
 e.tambah(7); e.tambah(8);       // bentuk metode (penerima harus `ubah`)
 e.hapus(0);                     // menghapus elemen; setara hapus(&ubah e, 0)
 cetak(ambil(d, 0), panjang(d), e.panjang())
+cetak(jumlah(tabel), jumlah(&tabel), jumlah(&e))  // larik atau pinjaman daftar
 ```
+
+Irisan `[T]` adalah pandangan hanya-baca ke elemen milik pihak lain:
+
+- Parameter `[T]` menerima larik sebagai nilai (disalin), atau pinjaman
+  `&a`/`&d` dari larik maupun `Daftar<T>` (tanpa salinan, langsung ke
+  elemennya). Meneruskan `d` tanpa `&` akan memindahkannya; galat E0355
+  menyarankan `&d`.
+- Irisan boleh disalin di dalam fungsi, tetapi tidak boleh hidup lebih lama
+  dari pemiliknya: tidak boleh disimpan di medan struk (E0372) atau di
+  `Daftar<T>` (E0203), dan hanya parameter irisan yang boleh dikembalikan
+  (E0371). Fungsi yang mengembalikan irisan tidak menerima pinjaman daftar
+  (E0355), karena isi daftar dapat berpindah saat ditumbuhkan.
+- Elemen dan medan dapat ditulis lewat pinjaman `&ubah`, misalnya
+  `d[0].x = 40` atau `l[i] += 1` dengan `d: &ubah Daftar<Titik>`; lewat
+  pinjaman baca `&` ditolak (E0306).
 
 ### 3.9 Teks
 
@@ -505,6 +525,14 @@ bahasa. Yang ada hanya nilai, pinjaman, dan aturan pemilikannya:
    f(&ubah d, &d)                       // ditolak: E0333, dua jalan ke `d`
    d.tambah(g(d))                       // ditolak: E0331, penerima dipindahkan
    ```
+
+   `&ubah` yang disimpan (`tetap r = &ubah d`, atau parameter `&ubah`) boleh
+   diteruskan langsung ke fungsi; itu dicatat sebagai *pinjaman ulang*, jadi
+   aturan yang sama berlaku: `f(r, r)`, `h(&r, r)`, dan `r[g(r)]` ditolak
+   (E0333). Menyalinnya ke tempat lain (`tetap q = r`, `[r]`) ditolak (E0370),
+   dan `Daftar<&ubah T>` tidak diizinkan. Dengan begitu tidak pernah ada dua
+   jalan tulis ke data yang sama, termasuk saat sebuah loop `untuk` sedang
+   membaca penyangga daftar.
 3. **Pemeriksaan batas.** Setiap `a[i]` punya kewajiban `0 <= i < panjang(a)`.
    Bila terbukti oleh Z3, penjaga dibuang. Bila tidak, penjaga tetap ada dan
    menghentikan program dengan pesan jelas (bukan *undefined behaviour*).
@@ -527,9 +555,12 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0306` | menulis ke variabel `tetap` |
 | `E0320` | memakai nilai yang sudah dipindahkan |
 | `E0327` | operasi pada tipe yang tidak cocok |
-| `E0333` | peminjaman eksklusif ganda |
+| `E0333` | peminjaman eksklusif ganda (termasuk pinjaman ulang `&ubah`) |
+| `E0355` | argumen tidak cocok dengan tipe parameter |
 | `E0358` | `daftar()` tanpa anotasi tipe |
-| `E0371` | mengembalikan pinjaman (referensi menggantung) |
+| `E0370` | menyalin atau memindahkan pinjaman `&ubah` ke tempat lain |
+| `E0371` | mengembalikan pinjaman atau irisan non-parameter (referensi menggantung) |
+| `E0372` | medan struk berisi pinjaman atau irisan |
 | `E0386` | tipe muatan varian belum didukung |
 | `E0387` | varian bermuatan dikonstruksi tanpa muatan |
 | `E0388` | varian tanpa muatan diberi muatan |

@@ -178,6 +178,14 @@ impl<'a> Penurun<'a> {
                         nilai,
                         baris: span.baris,
                     },
+                    // `l[i].x = v`: struk disalin saat dibaca dari wadah, jadi
+                    // tulis-balik lewat variabel tidak cukup; tulis menembus
+                    // tempatnya.
+                    ExprKind::Medan { dasar, .. } if lewat_indeks(dasar) => S::TugasTempat {
+                        tempat: self.tempat(target),
+                        nilai,
+                        baris: span.baris,
+                    },
                     ExprKind::Medan { dasar, nama } => S::TugasMedan {
                         tujuan: Box::new(self.tulis_medan(dasar, nama)),
                         nilai,
@@ -664,5 +672,14 @@ impl<'a> Penurun<'a> {
             _ => Bawaan::Gagal(self.eks(&args[0])),
         };
         E::Bawaan(Box::new(b))
+    }
+}
+
+/// Apakah rantai medan `e` melewati indeks (`a[i].b`, `a.b[i].c`).
+fn lewat_indeks(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Indeks { .. } => true,
+        ExprKind::Medan { dasar, .. } => lewat_indeks(dasar),
+        _ => false,
     }
 }

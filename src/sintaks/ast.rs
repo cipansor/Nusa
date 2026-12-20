@@ -68,7 +68,10 @@ impl Ty {
             | Ty::Huruf
             | Ty::Teks
             | Ty::Kosong
-            | Ty::Ref { .. } => true,
+            | Ty::Ref { .. }
+            // Irisan hanya-baca dan tidak memiliki memorinya, jadi menyalinnya
+            // aman; ia juga tidak dapat lolos dari bingkai pemiliknya.
+            | Ty::Irisan(_) => true,
             Ty::Array(dalam, _) => dalam.boleh_salin(),
             _ => false,
         }

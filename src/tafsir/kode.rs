@@ -357,6 +357,13 @@ pub(crate) enum S {
         tujuan: Box<TulisMedan>,
         nilai: E,
     },
+    /// Penugasan ke tempat yang melewati elemen wadah (`d[i].x = v`):
+    /// indeks dievaluasi sekali, lalu ditulis menembus proyeksinya.
+    TugasTempat {
+        tempat: P,
+        nilai: E,
+        baris: u32,
+    },
     Jika {
         kond: E,
         maka: Blok,

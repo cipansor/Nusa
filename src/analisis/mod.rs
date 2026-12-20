@@ -80,6 +80,9 @@ struct Tempat {
     akar: String,
     /// Jalur medan relatif terhadap `akar` (kosong = seluruh variabel).
     jalur: String,
+    /// Tempat ini dicapai lewat pinjaman, jadi `ubah` berasal dari jenis
+    /// pinjamannya (`&` atau `&ubah`), bukan dari deklarasi variabelnya.
+    lewat_ref: bool,
 }
 
 struct FungsiCtx {
@@ -99,6 +102,9 @@ struct FungsiCtx {
     /// Pinjaman `&ubah` argumen yang masih "dipesan" (dua fase): bertindak
     /// sebagai pinjaman baca sampai semua argumen panggilan dievaluasi.
     dua_fase: Vec<(u64, usize, Span, String)>,
+    /// Parameter mendapat id `1..=jumlah_param`; dipakai untuk memastikan
+    /// irisan yang dikembalikan memang parameter, bukan memori lokal.
+    jumlah_param: u64,
 }
 
 #[derive(Default)]
@@ -209,7 +215,37 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
         let longgar = izinkan_ekspresi && f.nama == "utama";
         s.periksa_fungsi(f, asal(&f.berkas, berkas), boleh_takaman, longgar);
     }
+    // Beberapa pemeriksaan (mis. tujuan penugasan, badan loop yang ditelusuri
+    // ulang, atau variabel dan medannya) dapat melaporkan pesan yang sama di
+    // posisi yang sama; tampilkan sekali saja.
+    let mut dilihat = HashSet::new();
+    s.diag
+        .retain(|d| dilihat.insert((d.berkas.clone(), d.span.baris, d.span.kol, d.pesan.clone())));
     s
+}
+
+/// Argumen `&d` / `&a` (pinjaman `Daftar<T>`, larik, atau irisan) boleh
+/// diteruskan ke parameter irisan `[T]`: irisan hanya-baca itu menunjuk
+/// langsung ke elemen pemiliknya selama pemanggilan, tanpa salinan.
+pub(crate) fn pinjaman_jadi_irisan(harap: &Ty, dapat: &Ty) -> bool {
+    let (Ty::Irisan(x), Ty::Ref { dalam, .. }) = (harap, dapat) else {
+        return false;
+    };
+    // `&d` dengan `d: &Daftar<T>` juga boleh: pinjaman bertumpuk diikuti.
+    let mut t = &**dalam;
+    while let Ty::Ref { dalam, .. } = t {
+        t = dalam;
+    }
+    matches!(t, Ty::Daftar(y) | Ty::Irisan(y) | Ty::Array(y, _) if x == y)
+}
+
+/// `&d` / `&&d` yang menunjuk ke `Daftar<T>`.
+fn pinjaman_daftar(t: &Ty) -> bool {
+    let mut t = t;
+    while let Ty::Ref { dalam, .. } = t {
+        t = dalam;
+    }
+    matches!(t, Ty::Daftar(_))
 }
 
 /// Berkas asal deklarasi; `cadangan` dipakai bila AST dibuat tanpa berkas.
@@ -255,7 +291,7 @@ impl Sema {
                         berkas,
                         m.span,
                         format!(
-                            "medan `{}` tidak boleh menyimpan pinjaman pada Nusa v0.1",
+                            "medan `{}` tidak boleh menyimpan pinjaman atau irisan pada Nusa v0.1",
                             m.nama
                         ),
                         "E0372",
@@ -302,12 +338,7 @@ impl Sema {
                     continue;
                 }
                 if !self.tipe_sah(t) {
-                    self.galat(
-                        berkas,
-                        e.span,
-                        format!("tipe muatan `{}` belum dikenal", t.sebutan()),
-                        "E0203",
-                    );
+                    self.galat(berkas, e.span, self.pesan_tipe("muatan varian", t), "E0203");
                 } else if !Self::muatan_sah(t) {
                     self.galat(
                         berkas,
@@ -338,11 +369,7 @@ impl Sema {
                     self.galat(
                         berkas,
                         m.span,
-                        format!(
-                            "tipe medan `{}` belum dikenal: `{}`",
-                            m.nama,
-                            m.ty.sebutan()
-                        ),
+                        self.pesan_tipe(&format!("medan `{}`", m.nama), &m.ty),
                         "E0203",
                     );
                 }
@@ -413,11 +440,7 @@ impl Sema {
                     self.galat(
                         berkas,
                         p.span,
-                        format!(
-                            "tipe parameter `{}` belum dikenal: `{}`",
-                            p.nama,
-                            p.ty.sebutan()
-                        ),
+                        self.pesan_tipe(&format!("parameter `{}`", p.nama), &p.ty),
                         "E0203",
                     );
                 }
@@ -430,14 +453,19 @@ impl Sema {
                     );
                 }
             }
-            if matches!(f.hasil, Ty::Ref { .. }) {
-                self.galat(berkas, f.span, format!("fungsi `{}` tidak boleh mengembalikan pinjaman pada Nusa v0.1 (hindari referensi menggantung)", f.nama), "E0371");
+            // Irisan boleh dikembalikan hanya bila fungsi menerima irisan
+            // bertipe sama: yang dikembalikan harus parameter itu sendiri
+            // (diperiksa di `kembali`), jadi menunjuk ke memori pemanggil.
+            let irisan_param =
+                matches!(f.hasil, Ty::Irisan(_)) && f.params.iter().any(|p| p.ty == f.hasil);
+            if mengandung_pinjaman(&f.hasil) && !irisan_param {
+                self.galat(berkas, f.span, format!("fungsi `{}` tidak boleh mengembalikan pinjaman atau irisan pada Nusa v0.1 (hindari referensi menggantung); kembalikan larik, `Daftar<T>`, atau nilai salinan", f.nama), "E0371");
             }
             if !self.tipe_sah(&f.hasil) {
                 self.galat(
                     berkas,
                     f.span,
-                    format!("tipe hasil belum dikenal: `{}`", f.hasil.sebutan()),
+                    self.pesan_tipe("hasil fungsi", &f.hasil),
                     "E0203",
                 );
             }
@@ -480,18 +508,72 @@ impl Sema {
     }
 
     fn tipe_sah(&self, t: &Ty) -> bool {
+        self.alasan_tipe(t).is_none()
+    }
+
+    /// Mengapa sebuah tipe tidak dapat dipakai (`None` = sah). Satu sumber
+    /// kebenaran untuk `tipe_sah` dan pesan galat E0203.
+    fn alasan_tipe(&self, t: &Ty) -> Option<String> {
         match t {
-            Ty::Array(d, _) => self.tipe_sah(d) && self.boleh_salin(d) && !self.memuat_heap(d),
-            Ty::Irisan(d) => self.tipe_sah(d) && !self.memuat_heap(d),
-            Ty::Ref { dalam, .. } => self.tipe_sah(dalam),
-            Ty::Daftar(d) => self.tipe_sah(d) && !self.memuat_heap(d),
+            Ty::Array(d, _) => self.alasan_tipe(d).or_else(|| {
+                (!self.boleh_salin(d) || self.memuat_heap(d)).then(|| {
+                    format!(
+                        "larik tidak boleh berisi `{}` yang memiliki memori heap atau tidak dapat disalin",
+                        d.sebutan()
+                    )
+                })
+            }),
+            Ty::Irisan(d) => self.alasan_tipe(d).or_else(|| {
+                self.memuat_heap(d).then(|| {
+                    format!(
+                        "irisan tidak boleh berisi `{}` yang memiliki memori heap",
+                        d.sebutan()
+                    )
+                })
+            }),
+            Ty::Ref { dalam, .. } => self.alasan_tipe(dalam),
+            Ty::Daftar(d) => self.alasan_tipe(d).or_else(|| {
+                if self.memuat_heap(d) {
+                    Some(format!(
+                        "`Daftar<T>` tidak boleh berisi `{}` yang memiliki memori heap (daftar bersarang belum didukung)",
+                        d.sebutan()
+                    ))
+                } else if mengandung_irisan(d) {
+                    Some("`Daftar<T>` tidak boleh berisi irisan: irisan tidak boleh hidup lebih lama dari pemiliknya".into())
+                } else if mengandung_ref_ubah(d) {
+                    // Isi daftar tidak punya nama tempat, jadi pinjaman
+                    // `&ubah` di dalamnya tidak dapat dilacak keeksklusifannya.
+                    Some("`Daftar<T>` tidak boleh berisi pinjaman `&ubah`: keeksklusifannya tidak dapat dilacak".into())
+                } else {
+                    None
+                }
+            }),
             Ty::Nama(n) => {
-                self.struk.contains_key(n)
+                let dikenal = self.struk.contains_key(n)
                     || self.enumerasi.contains_key(n)
                     || self.enum_dikenal.contains(n)
-                    || self.struk_dikenal.contains(n)
+                    || self.struk_dikenal.contains(n);
+                (!dikenal).then(|| format!("tipe `{}` belum dideklarasikan", n))
             }
-            _ => true,
+            _ => None,
+        }
+    }
+
+    /// Pesan E0203 untuk tipe yang tidak sah; `untuk` menyebut letaknya,
+    /// mis. "parameter `x`" (kosong bila jelas dari posisi galat).
+    fn pesan_tipe(&self, untuk: &str, t: &Ty) -> String {
+        let alasan = self
+            .alasan_tipe(t)
+            .unwrap_or_else(|| "tipe belum dikenal".into());
+        if untuk.is_empty() {
+            format!("tipe `{}` tidak dapat dipakai: {}", t.sebutan(), alasan)
+        } else {
+            format!(
+                "tipe `{}` untuk {} tidak dapat dipakai: {}",
+                t.sebutan(),
+                untuk,
+                alasan
+            )
         }
     }
 
@@ -619,6 +701,7 @@ impl Sema {
             dalam_jamin: false,
             keluar_loop: Vec::new(),
             dua_fase: Vec::new(),
+            jumlah_param: f.params.len() as u64,
         };
         for p in &f.params {
             ctx.id_berikut += 1;
@@ -751,10 +834,30 @@ fn dfs_siklus<'a>(
     warna.insert(n, 2);
 }
 
+fn mengandung_ref_ubah(t: &Ty) -> bool {
+    match t {
+        Ty::Ref { ubah: true, .. } => true,
+        Ty::Array(d, _) => mengandung_ref_ubah(d),
+        _ => false,
+    }
+}
+
+fn mengandung_irisan(t: &Ty) -> bool {
+    match t {
+        Ty::Irisan(_) => true,
+        Ty::Array(d, _) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => mengandung_irisan(d),
+        _ => false,
+    }
+}
+
+/// Nilai yang menunjuk ke memori milik pihak lain: pinjaman `&`/`&ubah`
+/// dan irisan `[T]`. Nilai seperti ini tidak boleh hidup lebih lama dari
+/// pemiliknya, jadi tidak boleh disimpan di medan struk atau dikembalikan
+/// (kecuali parameter irisan yang diteruskan kembali).
 fn mengandung_pinjaman(t: &Ty) -> bool {
     match t {
-        Ty::Ref { .. } => true,
-        Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => mengandung_pinjaman(d),
+        Ty::Ref { .. } | Ty::Irisan(_) => true,
+        Ty::Array(d, _) | Ty::Daftar(d) => mengandung_pinjaman(d),
         _ => false,
     }
 }
@@ -1236,13 +1339,14 @@ impl Pemeriksa<'_> {
                     ubah: v.ubah,
                     akar: n.clone(),
                     jalur: String::new(),
+                    lewat_ref: false,
                 })
             }
             ExprKind::Medan { dasar, nama } => {
                 let d = self.tempat(dasar)?;
-                let ty_dasar = match &d.ty {
-                    Ty::Ref { dalam, .. } => (**dalam).clone(),
-                    lain => lain.clone(),
+                let (ty_dasar, ubah, lewat_ref) = match &d.ty {
+                    Ty::Ref { dalam, ubah } => ((**dalam).clone(), *ubah, true),
+                    lain => (lain.clone(), d.ubah, d.lewat_ref),
                 };
                 let nama_struk = nama_tipe(&ty_dasar)?;
                 let info = self.s.struk.get(nama_struk)?;
@@ -1257,17 +1361,20 @@ impl Pemeriksa<'_> {
                 Some(Tempat {
                     id: d.id,
                     ty,
-                    ubah: d.ubah,
+                    ubah,
                     akar: d.akar,
                     jalur,
+                    lewat_ref,
                 })
             }
             ExprKind::Indeks { dasar, .. } => {
                 let d = self.tempat(dasar)?;
-                let ty = match &d.ty {
-                    Ty::Array(t, _) => (**t).clone(),
-                    Ty::Irisan(t) => (**t).clone(),
-                    Ty::Daftar(t) => (**t).clone(),
+                let (wadah, ubah, lewat_ref) = match &d.ty {
+                    Ty::Ref { dalam, ubah } => (&**dalam, *ubah, true),
+                    lain => (lain, d.ubah, d.lewat_ref),
+                };
+                let ty = match wadah {
+                    Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t) => (**t).clone(),
                     _ => return None,
                 };
                 self.catat_tipe(e.id, ty.clone());
@@ -1275,9 +1382,10 @@ impl Pemeriksa<'_> {
                 Some(Tempat {
                     id: d.id,
                     ty,
-                    ubah: d.ubah,
+                    ubah,
                     akar: d.akar,
                     jalur,
+                    lewat_ref,
                 })
             }
             _ => None,
@@ -1495,11 +1603,7 @@ impl Pemeriksa<'_> {
             } => {
                 if let Some(t) = ty {
                     if !self.s.tipe_sah(t) {
-                        self.galat(
-                            *span,
-                            format!("tipe `{}` belum dikenal", t.sebutan()),
-                            "E0203",
-                        );
+                        self.galat(*span, self.s.pesan_tipe("", t), "E0203");
                     }
                 }
                 let akar_awal = match &nilai.kind {
@@ -1507,6 +1611,7 @@ impl Pemeriksa<'_> {
                     _ => None,
                 };
                 let t_nilai = self.eks(nilai, ty.as_ref());
+                self.larang_salin_ubah(nilai, &t_nilai);
                 if matches!(t_nilai, Ty::Ref { .. }) && !*tetap {
                     self.galat(
                         *span,
@@ -1581,14 +1686,18 @@ impl Pemeriksa<'_> {
                 let tempat = self.tempat_tugas(target, "penugasan");
                 if let Some(t) = &tempat {
                     if !t.ubah && self.takaman == 0 {
-                        self.galat(
-                            *span,
+                        let pesan = if t.lewat_ref {
+                            format!(
+                                "tidak dapat menulis lewat pinjaman baca `{}`; pinjam dengan `&ubah` bila perlu diubah",
+                                t.akar
+                            )
+                        } else {
                             format!(
                                 "`{}` bersifat tetap; deklarasikan dengan `ubah` bila perlu diubah",
                                 t.akar
-                            ),
-                            "E0306",
-                        );
+                            )
+                        };
+                        self.galat(*span, pesan, "E0306");
                     }
                     if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
                         if self.pinjaman_dari_lain(t.id) {
@@ -1856,6 +1965,13 @@ impl Pemeriksa<'_> {
                         );
                     }
                     let harap = self.ctx.hasil.clone();
+                    if matches!(harap, Ty::Irisan(_)) && !self.parameter_irisan(e) {
+                        self.galat(
+                            e.span,
+                            "irisan yang dikembalikan harus salah satu parameter irisan fungsi ini; irisan lain dapat menunjuk ke memori lokal yang hilang saat fungsi selesai".into(),
+                            "E0371",
+                        );
+                    }
                     let t = self.eks(e, Some(&harap));
                     if !self.cocok(&self.ctx.hasil, &t) {
                         self.galat(
@@ -2562,11 +2678,7 @@ impl Pemeriksa<'_> {
             ExprKind::Sebagai { nilai, ty } => {
                 let asal = self.eks(nilai, None);
                 if !self.s.tipe_sah(ty) {
-                    self.galat(
-                        e.span,
-                        format!("tipe `{}` belum dikenal", ty.sebutan()),
-                        "E0203",
-                    );
+                    self.galat(e.span, self.s.pesan_tipe("", ty), "E0203");
                 }
                 let sah =
                     self.angka(&asal) && self.angka(ty) && asal != Ty::Pecah && *ty != Ty::Pecah;
@@ -2753,6 +2865,7 @@ impl Pemeriksa<'_> {
                     return Ty::Array(Box::new(Ty::Bil), 0);
                 }
                 let t0 = self.eks(&isi[0], harap_elemen.as_ref());
+                self.larang_salin_ubah(&isi[0], &t0);
                 if self.s.memuat_heap(&t0) || !self.s.boleh_salin(&t0) {
                     self.galat(
                         e.span,
@@ -2765,6 +2878,7 @@ impl Pemeriksa<'_> {
                 }
                 for x in &isi[1..] {
                     let tx = self.eks(x, Some(&t0));
+                    self.larang_salin_ubah(x, &tx);
                     if !self.cocok(&t0, &tx) {
                         self.galat(
                             x.span,
@@ -2997,6 +3111,80 @@ impl Pemeriksa<'_> {
         }
     }
 
+    /// Meneruskan pinjaman `&ubah` yang tersimpan (`f(r)` dengan
+    /// `r: &ubah T`) adalah pinjaman ulang. Ia dicatat sebagai pinjaman
+    /// sementara atas `r` selama pemanggilan, supaya `f(r, r)` atau
+    /// `h(&r, r)` tidak membuat dua jalan ke data yang sama, terutama irisan
+    /// yang menunjuk ke isi daftar yang sedang dapat ditumbuhkan.
+    fn pinjam_ulang_argumen(&mut self, a: &Expr, t: &Ty, p: &Ty) {
+        if !mengandung_ref_ubah(t) || matches!(a.kind, ExprKind::Alamat { .. }) {
+            return;
+        }
+        let Some(tp) = self.tempat(a) else {
+            self.galat(
+                a.span,
+                "pinjaman `&ubah` dari ekspresi ini tidak dapat dilacak; tulis tempatnya langsung, mis. `rs[0]` alih-alih `ambil(rs, 0)`".into(),
+                "E0370",
+            );
+            return;
+        };
+        let eksklusif = mengandung_ref_ubah(p);
+        if let Some(lain) = self.pinjaman_aktif(tp.id, &tp.akar, &tp.jalur, !eksklusif) {
+            let (bentuk, kode) = if eksklusif {
+                ("&ubah", "E0333")
+            } else {
+                ("&", "E0334")
+            };
+            self.galat(
+                a.span,
+                format!(
+                    "tidak dapat meneruskan `{}` sebagai `{}` karena sudah ada {}",
+                    tp.akar, bentuk, lain
+                ),
+                kode,
+            );
+        }
+        let k = self.ctx.kedalaman;
+        let d = self.ctx.pinjaman.entry(tp.id).or_default();
+        d.push(Pinjaman {
+            ubah: false,
+            oleh: None,
+            jalur: tp.jalur.clone(),
+            kedalaman: k,
+        });
+        if eksklusif {
+            // Dua fase, sama seperti `&ubah x`: argumen berikutnya masih
+            // boleh membaca, tetapi tidak boleh menyimpan pinjaman lain.
+            let pos = d.len() - 1;
+            self.ctx.dua_fase.push((tp.id, pos, a.span, tp.akar));
+        }
+    }
+
+    /// `&ubah` bersifat eksklusif: menyalinnya ke variabel atau elemen larik
+    /// lain membuat dua jalan tulis yang tidak terlacak (mis. `g(r1, r2)`
+    /// dengan `r2 = r1`). Meneruskannya langsung sebagai argumen tetap boleh
+    /// karena dicatat sebagai pinjaman ulang.
+    fn larang_salin_ubah(&mut self, e: &Expr, t: &Ty) {
+        if !mengandung_ref_ubah(t)
+            || matches!(e.kind, ExprKind::Alamat { .. } | ExprKind::ArrayLit(_))
+        {
+            return;
+        }
+        self.galat(
+            e.span,
+            "pinjaman `&ubah` tidak dapat disalin ke tempat lain; pakai langsung, atau buat pinjaman baru dari pemiliknya dengan `&ubah`".into(),
+            "E0370",
+        );
+    }
+
+    fn parameter_irisan(&self, e: &Expr) -> bool {
+        let ExprKind::Var(n) = &e.kind else {
+            return false;
+        };
+        self.cari(n)
+            .is_some_and(|v| v.id <= self.ctx.jumlah_param && matches!(v.ty, Ty::Irisan(_)))
+    }
+
     fn aktifkan_ubah(&mut self, id: u64, pos: usize, span: Span, akar: &str, abaikan: &[usize]) {
         let Some(d) = self.ctx.pinjaman.get_mut(&id) else {
             return;
@@ -3095,18 +3283,37 @@ impl Pemeriksa<'_> {
                         let t = self.eks(a, Some(p));
                         self.ctx.jangan_pindah = simpan;
                         self.tunda_ubah(a);
-                        if !self.cocok(p, &t) {
+                        self.pinjam_ulang_argumen(a, &t, p);
+                        if matches!(sig.hasil, Ty::Irisan(_))
+                            && pinjaman_jadi_irisan(p, &t)
+                            && pinjaman_daftar(&t)
+                        {
                             self.galat(
                                 a.span,
                                 format!(
-                                    "argumen ke-{} `{}` bertipe `{}`, diharapkan `{}`",
-                                    i + 1,
-                                    nama,
-                                    t.sebutan(),
-                                    p.sebutan()
+                                    "`{}` mengembalikan irisan, jadi argumen irisannya tidak boleh berasal dari `Daftar<T>`: isi daftar dapat berpindah saat ditumbuhkan",
+                                    nama
                                 ),
                                 "E0355",
                             );
+                        }
+                        if !self.cocok(p, &t) && !pinjaman_jadi_irisan(p, &t) {
+                            let pesan = format!(
+                                "argumen ke-{} `{}` bertipe `{}`, diharapkan `{}`",
+                                i + 1,
+                                nama,
+                                t.sebutan(),
+                                p.sebutan()
+                            );
+                            match (p, &t) {
+                                (Ty::Irisan(x), Ty::Daftar(y)) if x == y => self.galat_saran(
+                                    a.span,
+                                    pesan,
+                                    "E0355",
+                                    "pinjam daftarnya sebagai irisan dengan `&`, mis. `f(&d)`; tanpa `&` daftar akan dipindahkan".into(),
+                                ),
+                                _ => self.galat(a.span, pesan, "E0355"),
+                            }
                         }
                     }
                     None => {

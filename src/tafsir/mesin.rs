@@ -1051,7 +1051,18 @@ impl<'a> Mesin<'a> {
     /// Uraikan tempat stabil menjadi akar dan proyeksi yang sudah
     /// dievaluasi, sehingga pembacaan ulang tidak menjalankan indeks lagi.
     fn urai_tempat(&mut self, p: &P) -> Hasil<Option<Terurai>> {
-        if !p.stabil {
+        self.urai(p, false)
+    }
+
+    /// Seperti `urai_tempat`, tetapi juga untuk tempat tak stabil (elemen
+    /// `Daftar`): aman untuk penulisan seketika karena tidak ada rujukan
+    /// yang disimpan melewati pernyataan.
+    fn urai_tulis(&mut self, p: &P) -> Hasil<Option<Terurai>> {
+        self.urai(p, true)
+    }
+
+    fn urai(&mut self, p: &P, tulis: bool) -> Hasil<Option<Terurai>> {
+        if !p.stabil && !tulis {
             return Ok(None);
         }
         match &p.jenis {
@@ -1060,7 +1071,7 @@ impl<'a> Mesin<'a> {
                 proyeksi: Vec::new(),
             })),
             JenisP::Medan { dasar, idx, .. } => {
-                let Some(mut t) = self.urai_tempat(dasar)? else {
+                let Some(mut t) = self.urai(dasar, tulis)? else {
                     return Ok(None);
                 };
                 let Some(i) = idx else {
@@ -1069,14 +1080,14 @@ impl<'a> Mesin<'a> {
                 t.proyeksi.push(Proyeksi::Medan(*i));
                 Ok(Some(t))
             }
-            JenisP::Alamat(dasar) => self.urai_tempat(dasar),
+            JenisP::Alamat(dasar) => self.urai(dasar, tulis),
             JenisP::Indeks {
                 dasar,
                 indeks,
                 baris_indeks,
                 ..
             } => {
-                let Some(mut t) = self.urai_tempat(dasar)? else {
+                let Some(mut t) = self.urai(dasar, tulis)? else {
                     return Ok(None);
                 };
                 let i = self.eks_i(indeks)?;
@@ -1412,8 +1423,15 @@ impl<'a> Mesin<'a> {
                 Arg::Nilai { e, irisan } => {
                     let v = self.eks(e)?;
                     if *irisan {
+                        // Larik yang diteruskan sebagai nilai disalin, sama
+                        // seperti kode terkompilasi; `&d` / `&a` berbagi
+                        // wadah pemiliknya tanpa salinan.
+                        let v = match v {
+                            Nilai::Larik(_) => salin(&v),
+                            lain => self.ikut_ref(lain)?,
+                        };
                         match v {
-                            Nilai::Larik(d) => {
+                            Nilai::Larik(d) | Nilai::Daftar(d) => {
                                 let panjang = self.isi(&d)?.len();
                                 Nilai::Irisan {
                                     data: d,
@@ -1587,6 +1605,22 @@ impl<'a> Mesin<'a> {
                 let v = self.eks(nilai)?;
                 let v = salin(&v);
                 self.tulis_medan(tujuan, v, true)?;
+            }
+            S::TugasTempat {
+                tempat,
+                nilai,
+                baris,
+            } => {
+                let v = self.eks(nilai)?;
+                let v = salin(&v);
+                let Some(t) = self.urai_tulis(tempat)? else {
+                    return Err(self.mati("tempat ini tidak dapat ditulis"));
+                };
+                let t = TempatRef {
+                    akar: t.akar,
+                    proyeksi: t.proyeksi,
+                };
+                self.tulis_ref(&t, v, *baris)?;
             }
             S::Jika { kond, maka, lain } => {
                 if self.eks_l(kond)? {

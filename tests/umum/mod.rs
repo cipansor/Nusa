@@ -140,6 +140,10 @@ pub struct Generator<'a> {
     /// Sedang di dalam blok `takaman`: penjaga mati, jadi indeks harus sah
     /// (akses di luar batas di sana memang tidak aman menurut kontrak).
     takaman: bool,
+    /// Jumlah loop yang melingkupi pernyataan saat ini (untuk `henti`/`lanjut`).
+    dalam_loop: usize,
+    /// Tipe hasil fungsi yang sedang dibangkitkan (untuk `kembali` dini).
+    hasil: T,
 }
 
 /// Hasilkan satu program acak lengkap.
@@ -154,9 +158,12 @@ pub fn program(r: &mut Acak) -> String {
         anggaran: 0,
         jebakan: 0,
         takaman: false,
+        dalam_loop: 0,
+        hasil: T::Bil,
     };
     g.jebakan = *g.r.pilih(&[0, 1, 2, 4, 8, 15]);
-    g.keluar.push_str("struk Titik { x: bil, y: bil8 }\n\n");
+    g.keluar
+        .push_str("struk Titik { x: bil, y: bil8 }\n\nenumerasi Bentuk { Kosong, Angka(bil), Kecil(bil8), Kata(teks) }\n\n");
     let n_fungsi = g.r.bawah(4);
     for _ in 0..n_fungsi {
         g.fungsi_acak();
@@ -429,6 +436,13 @@ impl Generator<'_> {
                         }
                         self.literal_bulat(ty)
                     }
+                    4 if self.r.peluang(50) => format!("panjang({})", self.eks(T::Teks, d + 1)),
+                    4 if !self.takaman => {
+                        // Huruf ke-i (bisa di luar batas: galat yang sama).
+                        let t = self.eks(T::Teks, d + 1);
+                        let i = self.r.bawah(3);
+                        format!("({}[{}] sebagai bil)", t, i)
+                    }
                     _ => format!("({} sebagai bil)", self.eks(T::Pecah, d + 1)),
                 }
             }
@@ -490,7 +504,12 @@ impl Generator<'_> {
             }
             6 => {
                 let t = *self.r.pilih(&[T::Teks, T::Struk, T::Larik]);
-                let op = *self.r.pilih(&["==", "!="]);
+                // Teks juga berurutan leksikografis.
+                let op = if t == T::Teks {
+                    *self.r.pilih(&["==", "!=", "<", "<=", ">", ">="])
+                } else {
+                    *self.r.pilih(&["==", "!="])
+                };
                 format!("({} {} {})", self.eks(t, d + 1), op, self.eks(t, d + 1))
             }
             _ => {
@@ -612,6 +631,88 @@ impl Generator<'_> {
         self.lingkup.pop();
     }
 
+    /// `x op= e` pada variabel, medan, atau elemen bilangan bulat.
+    fn tugas_majemuk(&mut self) {
+        let ty = *self.r.pilih(&BULAT);
+        let v = self.var_tulis(ty);
+        let medan: Vec<Var> = self
+            .vars(T::Struk)
+            .into_iter()
+            .filter(|v| v.medan)
+            .collect();
+        let larik = self.var_tulis(T::Larik);
+        let (target, ty) = match self.r.bawah(3) {
+            1 if !medan.is_empty() => (format!("{}.x", self.r.pilih(&medan).nama), T::Bil),
+            2 if !larik.is_empty() => {
+                let n = self.r.pilih(&larik).nama.clone();
+                let i = self.indeks(0);
+                (format!("{}[{}]", n, i), T::Bil)
+            }
+            _ if !v.is_empty() => (self.r.pilih(&v).nama.clone(), ty),
+            _ => return self.deklarasi(),
+        };
+        let liar = self.r.peluang(self.jebakan * 4);
+        let op = *self.r.pilih(&["+=", "-=", "*=", "/=", "%=", "<<=", ">>="]);
+        let nilai = if liar {
+            self.eks(ty, 1)
+        } else {
+            match op {
+                "<<=" | ">>=" => self.r.bawah(2).to_string(),
+                "/=" | "%=" => (1 + self.r.bawah(5)).to_string(),
+                "-=" if !ty.bertanda() => "0".into(),
+                _ => self.r.bawah(3).to_string(),
+            }
+        };
+        self.baris(&format!("{} {} {}", target, op, nilai));
+    }
+
+    /// `cocok` lengkap atas `Bentuk` yang baru dibangun.
+    fn cocok(&mut self, d: usize) {
+        let nilai = match self.r.bawah(4) {
+            0 => "Bentuk::Kosong".to_string(),
+            1 => format!("Bentuk::Angka({})", self.eks(T::Bil, 1)),
+            2 => format!("Bentuk::Kecil({})", self.eks(T::Bil8, 1)),
+            _ => format!("Bentuk::Kata({})", self.eks(T::Teks, 1)),
+        };
+        let v = self.baru("b");
+        self.baris(&format!("ubah {}: Bentuk = {};", v, nilai));
+        if self.r.peluang(40) {
+            // Cetak hanya membaca: nilai tetap boleh dicocokkan sesudahnya.
+            self.baris(&format!("cetak({})", v));
+        }
+        self.baris(&format!("cocok {} {{", v));
+        self.indent += 1;
+        for (varian, ty) in [
+            ("Kosong", None),
+            ("Angka", Some(T::Bil)),
+            ("Kecil", Some(T::Bil8)),
+            ("Kata", Some(T::Teks)),
+        ] {
+            match ty {
+                None => self.baris(&format!("kasus {} {{", varian)),
+                Some(t) => {
+                    let n = self.baru("m");
+                    self.baris(&format!("kasus {}({}) {{", varian, n));
+                    self.lingkup.push(vec![Var {
+                        nama: n,
+                        ty: t,
+                        tulis: false,
+                        medan: false,
+                        rujuk: false,
+                    }]);
+                }
+            }
+            let n = self.r.bawah(3);
+            self.blok(n, d + 1);
+            if ty.is_some() {
+                self.lingkup.pop();
+            }
+            self.baris("}");
+        }
+        self.indent -= 1;
+        self.baris("}");
+    }
+
     fn deklarasi(&mut self) {
         let ty = *self.r.pilih(&[
             T::Bil,
@@ -634,7 +735,7 @@ impl Generator<'_> {
     }
 
     fn stmt(&mut self, d: usize) {
-        match self.r.bawah(15) {
+        match self.r.bawah(21) {
             0..=2 => self.deklarasi(),
             3 | 4 => {
                 // Penugasan ke variabel, medan, atau elemen.
@@ -728,11 +829,14 @@ impl Generator<'_> {
                 self.baris(&format!("ubah {}: bil = 0;", i));
                 self.ikat(i.clone(), T::Bil, false);
                 self.baris(&format!("selama {} < {} {{", i, batas));
-                let n = 1 + self.r.bawah(3);
-                self.blok(n, d + 1);
+                // Penghitung naik di awal badan agar `lanjut` tetap berhenti.
                 self.indent += 1;
                 self.baris(&format!("{} = {} + 1", i, i));
                 self.indent -= 1;
+                let n = 1 + self.r.bawah(3);
+                self.dalam_loop += 1;
+                self.blok(n, d + 1);
+                self.dalam_loop -= 1;
                 self.baris("}");
             }
             9 if d < 3 => {
@@ -749,7 +853,9 @@ impl Generator<'_> {
                     rujuk: false,
                 }]);
                 let n = 1 + self.r.bawah(3);
+                self.dalam_loop += 1;
                 self.blok(n, d + 1);
+                self.dalam_loop -= 1;
                 self.lingkup.pop();
                 self.baris("}");
             }
@@ -775,7 +881,9 @@ impl Generator<'_> {
                     rujuk: false,
                 }]);
                 let n = 1 + self.r.bawah(2);
+                self.dalam_loop += 1;
                 self.blok(n, d + 1);
+                self.dalam_loop -= 1;
                 self.lingkup.pop();
                 self.buka(&w, lama);
                 self.baris("}");
@@ -818,6 +926,62 @@ impl Generator<'_> {
             13 if self.r.peluang(20) => {
                 let k = self.eks(T::Log, 0);
                 self.baris(&format!("tegas {}, \"cek acak\"", k));
+            }
+            15 if self.dalam_loop > 0 => {
+                let k = self.eks(T::Log, 0);
+                let lompat = if self.r.peluang(50) {
+                    "henti"
+                } else {
+                    "lanjut"
+                };
+                self.baris(&format!("jika {} {{ {} }}", k, lompat));
+            }
+            16 if d > 0 => {
+                // `kembali` dini dari dalam percabangan/loop.
+                let k = self.eks(T::Log, 0);
+                let e = self.eks(self.hasil, 0);
+                self.baris(&format!("jika {} {{", k));
+                self.indent += 1;
+                self.baris(&format!("kembali {}", e));
+                self.indent -= 1;
+                self.baris("}");
+            }
+            17 if d < 3 => {
+                let i = self.baru("i");
+                let batas = 1 + self.r.bawah(4);
+                self.baris(&format!("ubah {}: bil = 0;", i));
+                self.ikat(i.clone(), T::Bil, false);
+                self.baris("ulang {");
+                self.indent += 1;
+                self.baris(&format!("{} += 1;", i));
+                self.baris(&format!("jika {} > {} {{ henti }}", i, batas));
+                self.indent -= 1;
+                let n = 1 + self.r.bawah(3);
+                self.dalam_loop += 1;
+                self.blok(n, d + 1);
+                self.dalam_loop -= 1;
+                self.baris("}");
+            }
+            18 => self.tugas_majemuk(),
+            19 if d < 3 => self.cocok(d),
+            20 => {
+                // Interpolasi teks di `cetak`/`tulis`.
+                let skalar: Vec<Var> = self
+                    .lingkup
+                    .iter()
+                    .flatten()
+                    .filter(|v| SKALAR.contains(&v.ty) || v.ty == T::Teks)
+                    .cloned()
+                    .collect();
+                if skalar.is_empty() {
+                    return self.deklarasi();
+                }
+                let a = self.r.pilih(&skalar).nama.clone();
+                let b = self.r.pilih(&skalar).nama.clone();
+                self.baris(&format!(
+                    "cetak(\"<{{{}}}|{{{} + 0 == 0}}|{{{}}}>\")",
+                    a, "1", b
+                ));
             }
             14 if !self.takaman && d < 3 && self.r.peluang(30) => {
                 // Luber membungkus, geser ekstrem terdefinisi, bagi nol
@@ -872,6 +1036,7 @@ impl Generator<'_> {
             hasil.nama()
         ));
         self.anggaran = 8;
+        self.hasil = hasil;
         let n = 1 + self.r.bawah(4);
         self.blok(n, 1);
         self.indent += 1;
@@ -891,6 +1056,7 @@ impl Generator<'_> {
     fn utama(&mut self) {
         self.baris("fungsi utama() -> bil {");
         self.anggaran = 30;
+        self.hasil = T::Bil;
         let n = 4 + self.r.bawah(12);
         self.blok(n, 0);
         self.indent += 1;

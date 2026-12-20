@@ -13,6 +13,8 @@ pub struct Pengurai<'a> {
     id: u32,
     larang_struk_lit: u32,
     larang_compound: u32,
+    /// Penomoran variabel tersembunyi hasil `tugas_majemuk`.
+    nomor_angkat: u32,
     kedalaman: u32,
     /// Panjang rantai `selain jika` yang sedang diurai. Rantai bersarang di
     /// AST, jadi panjangnya dibatasi tersendiri.
@@ -67,6 +69,7 @@ fn urai_dengan(
         id: id_awal,
         larang_struk_lit: 0,
         larang_compound: 0,
+        nomor_angkat: 0,
         kedalaman: 0,
         rantai_jika: 0,
         abaikan_titik_koma,
@@ -76,6 +79,31 @@ fn urai_dengan(
         prog,
         diag: p.diag,
         id_berikut: p.id,
+    }
+}
+
+/// Apakah evaluasi `e` bisa berefek samping (memanggil fungsi). Kedalaman
+/// ekspresi sudah dibatasi pengurai, jadi rekursi aman.
+fn mengandung_panggilan(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Panggil { .. } => true,
+        ExprKind::Biner(_, a, b) => mengandung_panggilan(a) || mengandung_panggilan(b),
+        ExprKind::Uner(_, x)
+        | ExprKind::Alamat { dasar: x, .. }
+        | ExprKind::Medan { dasar: x, .. }
+        | ExprKind::Sebagai { nilai: x, .. } => mengandung_panggilan(x),
+        ExprKind::Indeks { dasar, indeks } => {
+            mengandung_panggilan(dasar) || mengandung_panggilan(indeks)
+        }
+        ExprKind::StrukLit { medan, .. } => medan.iter().any(|(_, x)| mengandung_panggilan(x)),
+        ExprKind::Varian { muatan, .. } => muatan.as_deref().is_some_and(mengandung_panggilan),
+        ExprKind::ArrayLit(isi) => isi.iter().any(mengandung_panggilan),
+        ExprKind::Bil(_)
+        | ExprKind::Huruf(_)
+        | ExprKind::Pecah(_)
+        | ExprKind::Teks(_)
+        | ExprKind::Log(_)
+        | ExprKind::Var(_) => false,
     }
 }
 
@@ -847,11 +875,16 @@ impl Pengurai<'_> {
                 self.larang_compound += 1;
                 let e = self.ekspresi();
                 self.larang_compound -= 1;
+                // `<<=` dilex sebagai `<` `<=` (dua token); bentuk lama
+                // `<` `<` `=` tetap diterima.
+                let geser_dua = self.geser_tugas();
                 let op_tugas = if self.dua_token(&Tok::Kecil, &Tok::Kecil)
                     && self.intip_n(2) == &Tok::Sama
+                    || self.dua_token(&Tok::Kecil, &Tok::KecilSama)
                 {
                     Some(BinOp::GeserKiri)
                 } else if self.dua_token(&Tok::Besar, &Tok::Besar) && self.intip_n(2) == &Tok::Sama
+                    || self.dua_token(&Tok::Besar, &Tok::BesarSama)
                 {
                     Some(BinOp::GeserKanan)
                 } else if self.dua_token(&Tok::Plus, &Tok::Sama) {
@@ -870,21 +903,12 @@ impl Pengurai<'_> {
                 if let Some(op) = op_tugas {
                     self.maju();
                     self.maju();
-                    if matches!(op, BinOp::GeserKiri | BinOp::GeserKanan) {
+                    if matches!(op, BinOp::GeserKiri | BinOp::GeserKanan) && !geser_dua {
                         self.maju();
                     }
                     let nilai = self.ekspresi();
                     self.makan(&Tok::TitikKoma);
-                    let bin = Expr {
-                        id: self.id_baru(),
-                        span: e.span.gabung(&nilai.span).gabung(&sp),
-                        kind: ExprKind::Biner(op, Box::new(e.clone()), Box::new(nilai)),
-                    };
-                    Some(Stmt::Tugas {
-                        target: e,
-                        nilai: bin,
-                        span: sp,
-                    })
+                    Some(self.tugas_majemuk(op, e, nilai, sp))
                 } else if self.makan(&Tok::Sama) {
                     let nilai = self.ekspresi();
                     self.makan(&Tok::TitikKoma);
@@ -898,6 +922,82 @@ impl Pengurai<'_> {
                     Some(Stmt::Ekspresi(e))
                 }
             }
+        }
+    }
+
+    /// `t op= v` menjadi `t = t op v`. Target dipakai dua kali, jadi indeks
+    /// yang memanggil fungsi diangkat dulu ke variabel tersembunyi agar
+    /// dievaluasi tepat sekali (`a[f()] += 1` memanggil `f` sekali):
+    /// `{ tetap #indeksN = f(); a[#indeksN] = a[#indeksN] + 1 }`.
+    fn tugas_majemuk(&mut self, op: BinOp, target: Expr, nilai: Expr, sp: Span) -> Stmt {
+        let span_bin = target.span.gabung(&nilai.span).gabung(&sp);
+        let mut awal = Vec::new();
+        let target = self.angkat_panggilan(target, &mut awal);
+        let bin = Expr {
+            id: self.id_baru(),
+            span: span_bin,
+            kind: ExprKind::Biner(op, Box::new(target.clone()), Box::new(nilai)),
+        };
+        let tugas = Stmt::Tugas {
+            target,
+            nilai: bin,
+            span: sp,
+        };
+        if awal.is_empty() {
+            return tugas;
+        }
+        awal.push(tugas);
+        Stmt::Blok(Block {
+            stmts: awal,
+            span: sp,
+        })
+    }
+
+    fn angkat_panggilan(&mut self, e: Expr, awal: &mut Vec<Stmt>) -> Expr {
+        match e.kind {
+            ExprKind::Indeks { dasar, indeks } => {
+                let dasar = self.angkat_panggilan(*dasar, awal);
+                let indeks = if mengandung_panggilan(&indeks) {
+                    self.nomor_angkat += 1;
+                    // `#` tidak sah dalam pengenal, jadi tidak bisa bentrok.
+                    let nama = format!("#indeks{}", self.nomor_angkat);
+                    let span = indeks.span;
+                    awal.push(Stmt::Ikat {
+                        tetap: true,
+                        nama: nama.clone(),
+                        ty: None,
+                        nilai: *indeks,
+                        span,
+                    });
+                    Expr {
+                        id: self.id_baru(),
+                        span,
+                        kind: ExprKind::Var(nama),
+                    }
+                } else {
+                    *indeks
+                };
+                Expr {
+                    id: e.id,
+                    span: e.span,
+                    kind: ExprKind::Indeks {
+                        dasar: Box::new(dasar),
+                        indeks: Box::new(indeks),
+                    },
+                }
+            }
+            ExprKind::Medan { dasar, nama } => {
+                let dasar = self.angkat_panggilan(*dasar, awal);
+                Expr {
+                    id: e.id,
+                    span: e.span,
+                    kind: ExprKind::Medan {
+                        dasar: Box::new(dasar),
+                        nama,
+                    },
+                }
+            }
+            kind => Expr { kind, ..e },
         }
     }
 
@@ -975,6 +1075,9 @@ impl Pengurai<'_> {
     fn banding(&mut self) -> Expr {
         let mut kiri = self.geser();
         loop {
+            if self.larang_compound > 0 && self.geser_tugas() {
+                return kiri;
+            }
             let op = match self.intip() {
                 Tok::SamaSama => BinOp::Sama,
                 Tok::TidakSama => BinOp::TidakSama,
@@ -1008,10 +1111,15 @@ impl Pengurai<'_> {
         }
     }
 
+    /// `<<=`/`>>=` di depan. Lexer membaca `<<=` sebagai `<` lalu `<=`.
+    fn geser_tugas(&self) -> bool {
+        self.dua_token(&Tok::Kecil, &Tok::KecilSama) || self.dua_token(&Tok::Besar, &Tok::BesarSama)
+    }
+
     fn geser(&mut self) -> Expr {
         let mut kiri = self.tambah();
         loop {
-            if self.larang_compound > 0 && self.intip_n(2) == &Tok::Sama {
+            if self.larang_compound > 0 && (self.intip_n(2) == &Tok::Sama || self.geser_tugas()) {
                 return kiri;
             }
             let op = if self.dua_token(&Tok::Kecil, &Tok::Kecil) {
@@ -1483,6 +1591,7 @@ impl Pengurai<'_> {
             id: self.id,
             larang_struk_lit: self.larang_struk_lit,
             larang_compound: self.larang_compound,
+            nomor_angkat: self.nomor_angkat,
             kedalaman: self.kedalaman,
             rantai_jika: self.rantai_jika,
             abaikan_titik_koma: false,

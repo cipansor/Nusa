@@ -1373,6 +1373,43 @@ impl<'a> Codegen<'a> {
         if v.ty == *t {
             return v;
         }
+        let mut v = v;
+        while let (Ty::Ref { dalam, .. }, Ty::Irisan(_)) = (&v.ty, t) {
+            if !matches!(**dalam, Ty::Ref { .. }) {
+                break;
+            }
+            v = self.nilai_ref(v);
+        }
+        if let (Ty::Ref { dalam, .. }, Ty::Irisan(td)) = (&v.ty, t) {
+            let dalam = (**dalam).clone();
+            match &dalam {
+                Ty::Array(d, n) if **d == **td => {
+                    // Irisan langsung menunjuk ke larik pemilik: tanpa salinan.
+                    let at = self.llty(&dalam);
+                    let et = self.llty(d);
+                    let ep = self.tmp();
+                    self.emit(&format!(
+                        "{} = getelementptr inbounds {}, {}* {}, i64 0, i64 0",
+                        ep, at, at, v.reg
+                    ));
+                    return self.buat_irisan(t, &et, &ep, &n.to_string());
+                }
+                Ty::Irisan(d) if **d == **td => {
+                    return self.nilai_ref(v);
+                }
+                Ty::Daftar(d) if **d == **td => {
+                    let w = self.nilai_ref(v);
+                    let wt = self.llty(&w.ty);
+                    let et = self.llty(d);
+                    let ep = self.tmp();
+                    let n = self.tmp();
+                    self.emit(&format!("{} = extractvalue {} {}, 0", ep, wt, w.reg));
+                    self.emit(&format!("{} = extractvalue {} {}, 1", n, wt, w.reg));
+                    return self.buat_irisan(t, &et, &ep, &n);
+                }
+                _ => {}
+            }
+        }
         if let (Ty::Array(d, n), Ty::Irisan(td)) = (&v.ty, t) {
             if **d == **td {
                 let at = self.llty(&v.ty);
@@ -1399,6 +1436,24 @@ impl<'a> Codegen<'a> {
             }
         }
         v
+    }
+
+    fn buat_irisan(&mut self, t: &Ty, et: &str, ptr: &str, panjang: &str) -> Val {
+        let it = self.llty(t);
+        let r1 = self.tmp();
+        let r2 = self.tmp();
+        self.emit(&format!(
+            "{} = insertvalue {} undef, {}* {}, 0",
+            r1, it, et, ptr
+        ));
+        self.emit(&format!(
+            "{} = insertvalue {} {}, i64 {}, 1",
+            r2, it, r1, panjang
+        ));
+        Val {
+            reg: r2,
+            ty: t.clone(),
+        }
     }
 
     fn ekspresi(&mut self, e: &Expr) -> Val {
