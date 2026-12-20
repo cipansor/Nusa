@@ -1,0 +1,423 @@
+//! Deklarasi tingkat atas (fungsi, struk, enumerasi, alias, impor) dan tipe.
+
+use super::*;
+
+impl Pengurai<'_> {
+    pub(super) fn program(&mut self) -> Prog {
+        let mut prog = Prog::default();
+        loop {
+            match self.intip() {
+                Tok::Selesai => break,
+                Tok::Impor => {
+                    self.maju();
+                    if let Tok::Teks(nama) = self.intip().clone() {
+                        let sp = self.maju().1;
+                        prog.impor.push(Impor { nama, span: sp });
+                    } else {
+                        let sp = self.intip_span();
+                        self.diag.push(Diagnostik::galat(
+                            self.berkas,
+                            sp,
+                            "`impor` memerlukan teks nama modul, mis. `impor \"matematika\"`"
+                                .into(),
+                            "E0103",
+                        ));
+                        self.lompat_ke_batas();
+                    }
+                    self.makan(&Tok::TitikKoma);
+                }
+                Tok::Jenis => {
+                    if let Some(a) = self.alias() {
+                        prog.alias.push(a);
+                    }
+                }
+                Tok::Struk => {
+                    if let Some(s) = self.struk() {
+                        prog.struk.push(s);
+                    }
+                }
+                Tok::Enumerasi => {
+                    if let Some(e) = self.enumerasi() {
+                        prog.enumerasi.push(e);
+                    }
+                }
+                Tok::Luar | Tok::Fungsi => {
+                    if let Some(f) = self.fungsi() {
+                        prog.fungsi.push(f);
+                    }
+                }
+                _ => {
+                    let sp = self.intip_span();
+                    self.diag.push(Diagnostik::galat(
+                        self.berkas,
+                        sp,
+                        format!(
+                            "hanya `fungsi`, `struk`, `enumerasi`, atau `impor` yang boleh di tingkat teratas, bukan {}",
+                            self.intip().sebutan()
+                        ),
+                        "E0104",
+                    ));
+                    let sebelum = self.pos;
+                    self.lompat_ke_batas();
+                    if self.pos == sebelum {
+                        self.maju();
+                    }
+                    if self.intip() == &Tok::Selesai {
+                        break;
+                    }
+                }
+            }
+        }
+        substitusi_alias(&mut prog);
+        prog
+    }
+
+    pub(super) fn alias(&mut self) -> Option<Alias> {
+        let mulai = self.maju().1;
+        let (nama, _) = self.harap_ident("nama jenis")?;
+        self.harap(Tok::Sama, "deklarasi `jenis`")?;
+        let ty = self.tipe();
+        self.makan(&Tok::TitikKoma);
+        Some(Alias {
+            berkas: self.berkas.to_string(),
+            nama,
+            ty,
+            span: mulai,
+        })
+    }
+
+    pub(super) fn struk(&mut self) -> Option<Struk> {
+        let mulai = self.maju().1;
+        let (nama, _) = self.harap_ident("`struk`")?;
+        self.harap(Tok::LBrace, "badan struk")?;
+        let mut medan = Vec::new();
+        loop {
+            if self.makan(&Tok::RBrace) {
+                break;
+            }
+            if self.intip() == &Tok::Selesai {
+                self.diag.push(Diagnostik::galat(
+                    self.berkas,
+                    mulai,
+                    format!("struk `{}` tidak ditutup dengan `}}`", nama),
+                    "E0105",
+                ));
+                return None;
+            }
+            let Some((mn, msp)) = self.harap_ident("nama medan") else {
+                self.lompat_medan();
+                if self.makan(&Tok::Koma) {
+                    continue;
+                }
+                if self.intip() == &Tok::Selesai {
+                    return None;
+                }
+                self.makan(&Tok::RBrace);
+                break;
+            };
+            self.harap(Tok::TitikDua, "medan struk");
+            let ty = self.tipe();
+            medan.push(Param {
+                nama: mn,
+                ty,
+                span: msp,
+            });
+            if !self.makan(&Tok::Koma) {
+                self.harap(Tok::RBrace, "akhir daftar medan")?;
+                break;
+            }
+        }
+        self.makan(&Tok::TitikKoma);
+        Some(Struk {
+            berkas: self.berkas.to_string(),
+            nama,
+            medan,
+            span: mulai,
+        })
+    }
+
+    pub(super) fn enumerasi(&mut self) -> Option<Enumerasi> {
+        let mulai = self.maju().1;
+        let (nama, _) = self.harap_ident("`enumerasi`")?;
+        self.harap(Tok::LBrace, "badan enumerasi")?;
+        let mut varian = Vec::new();
+        let mut muatan = HashMap::new();
+        loop {
+            if self.makan(&Tok::RBrace) {
+                break;
+            }
+            if self.intip() == &Tok::Selesai {
+                return None;
+            }
+            let Some((v, vsp)) = self.harap_ident("nama varian") else {
+                self.lompat_medan();
+                if self.makan(&Tok::Koma) {
+                    continue;
+                }
+                if self.intip() == &Tok::Selesai {
+                    return None;
+                }
+                self.makan(&Tok::RBrace);
+                break;
+            };
+            if self.makan(&Tok::LPar) {
+                let t = self.tipe();
+                if self.makan(&Tok::Koma) {
+                    self.diag.push(Diagnostik::galat(
+                        self.berkas,
+                        vsp,
+                        "varian hanya boleh punya satu muatan; bungkus beberapa nilai dalam `struk`"
+                            .into(),
+                        "E0391",
+                    ));
+                    while !self.makan(&Tok::RPar) && self.intip() != &Tok::Selesai {
+                        self.maju();
+                    }
+                } else if self.harap(Tok::RPar, "akhir muatan varian").is_none() {
+                    return None;
+                }
+                muatan.insert(v.clone(), t);
+            }
+            varian.push(v);
+            if !self.makan(&Tok::Koma) {
+                self.harap(Tok::RBrace, "akhir daftar varian")?;
+                break;
+            }
+        }
+        self.makan(&Tok::TitikKoma);
+        Some(Enumerasi {
+            berkas: self.berkas.to_string(),
+            nama,
+            varian,
+            muatan,
+            span: mulai,
+        })
+    }
+
+    pub(super) fn fungsi(&mut self) -> Option<Fungsi> {
+        let mulai = self.intip_span();
+        let luar = self.makan(&Tok::Luar);
+        self.harap(Tok::Fungsi, "awal fungsi")?;
+        let (nama, _) = self.harap_ident("nama fungsi")?;
+        self.harap(Tok::LPar, "daftar parameter")?;
+        let mut params = Vec::new();
+        if !self.makan(&Tok::RPar) {
+            loop {
+                let Some((pn, psp)) = self.harap_ident("nama parameter") else {
+                    self.lompat_ke_batas();
+                    return None;
+                };
+                let ty = if self.makan(&Tok::TitikDua) {
+                    self.tipe()
+                } else {
+                    let sp = self.intip_span();
+                    self.diag.push(
+                        Diagnostik::galat(
+                            self.berkas,
+                            sp,
+                            format!(
+                                "parameter `{}` memerlukan anotasi tipe, mis. `{}: bil`",
+                                pn, pn
+                            ),
+                            "E0106",
+                        )
+                        .saran("NUSA selalu menuntut tipe pada batas fungsi agar aman tipe."),
+                    );
+                    Ty::Bil
+                };
+                params.push(Param {
+                    nama: pn,
+                    ty,
+                    span: psp,
+                });
+                if !self.makan(&Tok::Koma) {
+                    break;
+                }
+            }
+            self.harap(Tok::RPar, "akhir parameter")?;
+        }
+        let hasil = if self.makan(&Tok::Panah) {
+            self.tipe()
+        } else {
+            Ty::Kosong
+        };
+        let mut perlu = Vec::new();
+        let mut jamin = Vec::new();
+        loop {
+            match self.intip() {
+                Tok::Perlu => {
+                    self.maju();
+                    let e = self.kondisi();
+                    perlu.push(e);
+                }
+                Tok::Jamin => {
+                    self.maju();
+                    let e = self.kondisi();
+                    jamin.push(e);
+                }
+                _ => break,
+            }
+        }
+        let badan = if luar {
+            if let Some(sp) = self.harap(Tok::TitikKoma, "akhir deklarasi `luar fungsi`") {
+                Block {
+                    stmts: Vec::new(),
+                    span: sp,
+                }
+            } else {
+                Block {
+                    stmts: Vec::new(),
+                    span: mulai,
+                }
+            }
+        } else {
+            self.blok()
+        };
+        Some(Fungsi {
+            berkas: self.berkas.to_string(),
+            nama,
+            params,
+            hasil,
+            perlu,
+            jamin,
+            badan,
+            span: mulai,
+            luar,
+        })
+    }
+
+    pub(super) fn tipe(&mut self) -> Ty {
+        let sp = self.intip_span();
+        if self.kedalaman >= KEDALAMAN_MAKS {
+            self.diag.push(Diagnostik::galat(
+                self.berkas,
+                sp,
+                format!("tipe terlalu dalam (batas {} tingkat)", KEDALAMAN_MAKS),
+                "E0115",
+            ));
+            self.maju();
+            return Ty::Bil;
+        }
+        self.kedalaman += 1;
+        let t = self.tipe_dalam();
+        self.kedalaman -= 1;
+        t
+    }
+
+    pub(super) fn tipe_dalam(&mut self) -> Ty {
+        let sp = self.intip_span();
+        match self.intip().clone() {
+            Tok::Amp => {
+                self.maju();
+                let ubah = self.makan(&Tok::Ubah);
+                let dalam = self.tipe();
+                Ty::Ref {
+                    ubah,
+                    dalam: Box::new(dalam),
+                }
+            }
+            Tok::LBracket => {
+                self.maju();
+                let dalam = self.tipe();
+                if self.makan(&Tok::TitikKoma) {
+                    let n = match self.intip().clone() {
+                        Tok::Bil(v) if v >= 0 => {
+                            self.maju();
+                            v as usize
+                        }
+                        _ => {
+                            let s2 = self.intip_span();
+                            self.diag.push(Diagnostik::galat(
+                                self.berkas,
+                                s2,
+                                "panjang larik haruslah angka bulat positif".into(),
+                                "E0113",
+                            ));
+                            self.maju();
+                            1
+                        }
+                    };
+                    self.harap(Tok::RBracket, "akhir tipe larik");
+                    Ty::Array(Box::new(dalam), n)
+                } else {
+                    self.harap(Tok::RBracket, "akhir tipe irisan");
+                    Ty::Irisan(Box::new(dalam))
+                }
+            }
+            Tok::Ident(nama) => {
+                self.maju();
+                let dasar = match nama.as_str() {
+                    "bil" | "bl" | "bulat" | "bulat64" | "bilangan" => Ty::Bil,
+                    "bil32" | "bl32" | "bulat32" => Ty::Bil32,
+                    "bil8" | "bl8" | "bulat8" => Ty::Bil8,
+                    "nat" | "nt" | "cacah" | "cacah64" | "cacah32" => Ty::Nat,
+                    "nat8" | "nt8" | "cacah8" => Ty::Nat8,
+                    "pecah" | "pc" | "pecahan" | "des" | "desimal" | "f64" => Ty::Pecah,
+                    "log" | "lg" | "logika" | "bool" => Ty::Log,
+                    "huruf" | "hr" => Ty::Huruf,
+                    "teks" | "tk" | "str" => Ty::Teks,
+                    "kosong" | "ks" | "ksg" | "void" => Ty::Kosong,
+                    "deret" | "Deret" => {
+                        if self.makan(&Tok::Kecil) {
+                            let dalam = self.tipe();
+                            if self.harap(Tok::Koma, "panjang deret").is_none() {
+                                return Ty::Bil;
+                            }
+                            let n = match self.intip().clone() {
+                                Tok::Bil(v) if v >= 0 => {
+                                    self.maju();
+                                    v as usize
+                                }
+                                _ => {
+                                    let s2 = self.intip_span();
+                                    self.diag.push(Diagnostik::galat(
+                                        self.berkas,
+                                        s2,
+                                        "panjang deret haruslah angka bulat positif".into(),
+                                        "E0113",
+                                    ));
+                                    self.maju();
+                                    1
+                                }
+                            };
+                            self.harap(Tok::Besar, "akhir argumen tipe deret");
+                            Ty::Array(Box::new(dalam), n)
+                        } else {
+                            Ty::Nama(nama.clone())
+                        }
+                    }
+                    "irisan" | "Irisan" => {
+                        if self.makan(&Tok::Kecil) {
+                            let dalam = self.tipe();
+                            self.harap(Tok::Besar, "akhir argumen tipe irisan");
+                            Ty::Irisan(Box::new(dalam))
+                        } else {
+                            Ty::Nama(nama.clone())
+                        }
+                    }
+                    "Daftar" | "Dft" | "daftar" | "dft" => {
+                        if self.makan(&Tok::Kecil) {
+                            let dalam = self.tipe();
+                            self.harap(Tok::Besar, "akhir argumen tipe Daftar");
+                            Ty::Daftar(Box::new(dalam))
+                        } else {
+                            Ty::Nama(nama.clone())
+                        }
+                    }
+                    _ => Ty::Nama(nama.clone()),
+                };
+                dasar
+            }
+            lain => {
+                self.diag.push(Diagnostik::galat(
+                    self.berkas,
+                    sp,
+                    format!("mengharapkan tipe, tetapi menemukan {}", lain.sebutan()),
+                    "E0114",
+                ));
+                self.maju();
+                Ty::Bil
+            }
+        }
+    }
+}

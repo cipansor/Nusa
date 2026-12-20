@@ -1,0 +1,731 @@
+//! Pemeriksaan ekspresi: tipe, operator, literal, proyeksi, dan pinjaman.
+
+use super::*;
+
+impl Pemeriksa<'_> {
+    /// Tipe dua operan biner yang harus bertipe sama. Bila konteks tidak
+    /// menentukan tipe dan operand kiri hanya literal (`0 - x`, `1 < n`),
+    /// operand kanan dianalisis lebih dulu sehingga literal mengikuti
+    /// tipenya (aman: literal tidak memindah atau meminjam apa pun).
+    pub(super) fn dua_operan(&mut self, a: &Expr, b: &Expr, harap: Option<&Ty>) -> (Ty, Ty) {
+        if harap.is_none() && literal_bulat(a) && !literal_bulat(b) {
+            let tb = self.eks(b, None);
+            let ta = self.eks(a, Some(&tb));
+            (ta, tb)
+        } else {
+            let ta = self.eks(a, harap);
+            let tb = self.eks(b, Some(&ta));
+            (ta, tb)
+        }
+    }
+
+    pub(super) fn eks(&mut self, e: &Expr, harap: Option<&Ty>) -> Ty {
+        let t = self.eks_dalam(e, harap);
+        self.catat_tipe(e.id, t.clone());
+        t
+    }
+
+    pub(super) fn eks_dalam(&mut self, e: &Expr, harap: Option<&Ty>) -> Ty {
+        match &e.kind {
+            ExprKind::Bil(v) => {
+                let t = match harap {
+                    Some(t @ (Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Nat | Ty::Nat8 | Ty::Huruf)) => {
+                        t.clone()
+                    }
+                    _ => Ty::Bil,
+                };
+                if !nilai_muat(&t, *v) {
+                    self.galat(
+                        e.span,
+                        format!("nilai {} tidak muat dalam tipe `{}`", v, t.sebutan()),
+                        "E0319",
+                    );
+                }
+                t
+            }
+            ExprKind::Huruf(_) => Ty::Huruf,
+            ExprKind::Pecah(_) => Ty::Pecah,
+            ExprKind::Teks(_) => Ty::Teks,
+            ExprKind::Log(_) => Ty::Log,
+            ExprKind::Var(n) => {
+                if n == "hasil" && self.cari("hasil").is_none() {
+                    if !self.ctx.dalam_jamin {
+                        self.galat(
+                            e.span,
+                            "`hasil` hanya boleh dipakai pada klausa `jamin`".into(),
+                            "E0374",
+                        );
+                    }
+                    return self.ctx.hasil.clone();
+                }
+                match self.cari(n).cloned() {
+                    Some(v) => {
+                        let konflik = if self.ctx.jangan_pindah == 0 || self.ctx.sebagai_dasar == 0
+                        {
+                            self.cek_terpindah(n, "")
+                        } else if v.dipindah {
+                            Some("seluruh nilai".to_string())
+                        } else {
+                            None
+                        };
+                        if let Some(p) = konflik {
+                            self.galat(e.span, format!("`{}` sudah dipindahkan (move): {}; nilai tidak boleh dipakai lagi", n, p), "E0320");
+                        }
+                        if let Some(p) = self.pinjaman_aktif(v.id, n, "", true) {
+                            self.galat(
+                                e.span,
+                                format!("`{}` sedang dipinjam secara eksklusif oleh {}", n, p),
+                                "E0321",
+                            );
+                        }
+                        if !self.s.boleh_salin(&v.ty) && self.ctx.jangan_pindah == 0 {
+                            if let Some(p) = self.pinjaman_aktif(v.id, n, "", false) {
+                                self.galat(
+                                    e.span,
+                                    format!("tidak dapat memindahkan `{}` selama ada {}", n, p),
+                                    "E0331",
+                                );
+                            }
+                            self.tandai_pindah(n, "");
+                            if !self.probe_pindah {
+                                self.s.pindah.insert(e.id);
+                            }
+                        }
+                        v.ty
+                    }
+                    None => {
+                        if self.s.sig.contains_key(n) {
+                            self.galat(
+                                e.span,
+                                format!("`{}` adalah fungsi; panggil dengan `{}()`", n, n),
+                                "E0322",
+                            );
+                        } else {
+                            let kandidat: Vec<String> = self
+                                .ctx
+                                .lingkup
+                                .iter()
+                                .flat_map(|l| l.keys().cloned())
+                                .collect();
+                            match saran_terdekat(n, kandidat.iter().map(|s| s.as_str())) {
+                                Some(s) => self.galat_saran(
+                                    e.span,
+                                    format!("nama `{}` belum dideklarasikan", n),
+                                    "E0323",
+                                    format!("mungkin maksud Anda `{}`?", s),
+                                ),
+                                None => self.galat(
+                                    e.span,
+                                    format!("nama `{}` belum dideklarasikan", n),
+                                    "E0323",
+                                ),
+                            }
+                        }
+                        Ty::Bil
+                    }
+                }
+            }
+            ExprKind::Biner(op, a, b) => {
+                match op {
+                    BinOp::Dan | BinOp::Atau => {
+                        let ta = self.eks(a, Some(&Ty::Log));
+                        let tb = self.eks(b, Some(&Ty::Log));
+                        if ta != Ty::Log || tb != Ty::Log {
+                            self.galat(
+                                e.span,
+                                format!("operator `{}` memerlukan dua `log`", op.simbol()),
+                                "E0324",
+                            );
+                        }
+                        Ty::Log
+                    }
+                    BinOp::Sama | BinOp::TidakSama => {
+                        let (ta, tb) = self.dua_operan(a, b, None);
+                        let setara = ta == tb;
+                        if !setara {
+                            self.galat(
+                                e.span,
+                                format!(
+                                    "tidak dapat membandingkan `{}` dengan `{}`",
+                                    ta.sebutan(),
+                                    tb.sebutan()
+                                ),
+                                "E0325",
+                            );
+                        }
+                        if self.s.mengandung_enum_bermuatan(&ta) {
+                            self.galat(
+                                e.span,
+                                "perbandingan `==`/`!=` untuk tipe yang mengandung enumerasi bermuatan belum didukung; gunakan `cocok` atau bandingkan medannya".into(),
+                                "E0389",
+                            );
+                        }
+                        Ty::Log
+                    }
+                    BinOp::Kecil | BinOp::KecilSama | BinOp::Besar | BinOp::BesarSama => {
+                        let (ta, tb) = self.dua_operan(a, b, None);
+                        if ta != tb || !(self.angka(&ta) || ta == Ty::Teks) {
+                            self.galat(e.span, format!("operator `{}` memerlukan dua nilai bertipe sama (angka atau teks)", op.simbol()), "E0326");
+                        }
+                        Ty::Log
+                    }
+                    BinOp::GeserKiri | BinOp::GeserKanan => {
+                        // Seperti `+`: operan kiri literal mengikuti tipe
+                        // yang diharapkan konteks (`ubah a: nat8 = 1 << 3`).
+                        let h = harap.filter(|t| self.bulat(t)).cloned();
+                        let ta = self.eks(a, h.as_ref());
+                        let tb = self.eks(b, Some(&ta));
+                        if !self.bulat(&ta) || !self.bulat(&tb) {
+                            self.galat(
+                                e.span,
+                                format!(
+                                    "operator `{}` hanya untuk bilangan bulat, bukan `{}` dan `{}`",
+                                    op.simbol(),
+                                    ta.sebutan(),
+                                    tb.sebutan()
+                                ),
+                                "E0326",
+                            );
+                        } else if ta != tb {
+                            self.galat(e.span, format!("operator `{}` memerlukan dua nilai bertipe sama, bukan `{}` dan `{}`", op.simbol(), ta.sebutan(), tb.sebutan()), "E0327");
+                        }
+                        ta
+                    }
+                    _ => {
+                        let (ta, tb) = self.dua_operan(a, b, harap);
+                        if ta != tb {
+                            self.galat(
+                                b.span,
+                                format!(
+                                    "`{}` memerlukan dua nilai bertipe sama, bukan `{}` dan `{}`",
+                                    op.simbol(),
+                                    ta.sebutan(),
+                                    tb.sebutan()
+                                ),
+                                "E0327",
+                            );
+                        }
+                        if !self.angka(&ta) {
+                            self.galat(
+                                e.span,
+                                format!(
+                                    "operator `{}` hanya untuk angka, bukan `{}`",
+                                    op.simbol(),
+                                    ta.sebutan()
+                                ),
+                                "E0328",
+                            );
+                        }
+                        ta
+                    }
+                }
+            }
+            ExprKind::Uner(op, a) => match op {
+                UnOp::Neg => {
+                    let t = self.eks(a, harap);
+                    if !matches!(t, Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Pecah) {
+                        self.galat(
+                            a.span,
+                            format!("`-` hanya untuk bilangan bertanda, bukan `{}`", t.sebutan()),
+                            "E0329",
+                        );
+                    }
+                    t
+                }
+                UnOp::Bukan => {
+                    let t = self.eks(a, Some(&Ty::Log));
+                    if t != Ty::Log {
+                        self.galat(
+                            a.span,
+                            format!("`bukan` memerlukan `log`, bukan `{}`", t.sebutan()),
+                            "E0330",
+                        );
+                    }
+                    Ty::Log
+                }
+            },
+            ExprKind::Alamat { ubah, dasar } => {
+                if *ubah && matches!(dasar.kind, ExprKind::Medan { .. } | ExprKind::Indeks { .. }) {
+                    self.galat(
+                        e.span,
+                        "peminjaman `&ubah` pada medan atau elemen belum didukung; salin ke variabel lokal lebih dulu".into(),
+                        "E0375",
+                    );
+                    let ty = self.tempat(dasar).map(|t| t.ty).unwrap_or(Ty::Bil);
+                    let hasil = Ty::Ref {
+                        ubah: *ubah,
+                        dalam: Box::new(ty),
+                    };
+                    self.catat_tipe(e.id, hasil.clone());
+                    return hasil;
+                }
+                let t = match self.perlu_tempat(dasar, "peminjaman") {
+                    Some(t) => t,
+                    None => return Ty::Kosong,
+                };
+                if let Some(p) = self.cek_terpindah(&t.akar, &t.jalur) {
+                    self.galat(
+                        e.span,
+                        format!(
+                            "tidak dapat meminjam `{}` yang sudah dipindahkan: {}",
+                            t.akar, p
+                        ),
+                        "E0331",
+                    );
+                }
+                if *ubah {
+                    if !t.ubah {
+                        self.galat(
+                            e.span,
+                            format!("`&ubah {}` memerlukan variabel `ubah`", t.akar),
+                            "E0332",
+                        );
+                    }
+                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
+                        self.galat(
+                            e.span,
+                            format!(
+                                "tidak dapat meminjam `&ubah {}` karena sudah ada {}",
+                                t.akar, p
+                            ),
+                            "E0333",
+                        );
+                    }
+                } else if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, true) {
+                    self.galat(
+                        e.span,
+                        format!("tidak dapat meminjam `&{}` karena sudah ada {}", t.akar, p),
+                        "E0334",
+                    );
+                }
+                let k = self.ctx.kedalaman;
+                self.ctx.pinjaman.entry(t.id).or_default().push(Pinjaman {
+                    ubah: *ubah,
+                    oleh: None,
+                    jalur: String::new(),
+                    kedalaman: k,
+                });
+                let hasil = Ty::Ref {
+                    ubah: *ubah,
+                    dalam: Box::new(t.ty),
+                };
+                self.catat_tipe(e.id, hasil.clone());
+                hasil
+            }
+            ExprKind::Indeks { dasar, indeks } => {
+                self.ctx.jangan_pindah += 1;
+                self.ctx.sebagai_dasar += 1;
+                let td = self.eks(dasar, None);
+                self.ctx.sebagai_dasar -= 1;
+                self.ctx.jangan_pindah -= 1;
+                let t_dalam = match &td {
+                    Ty::Ref { dalam, .. } => &**dalam,
+                    lain => lain,
+                };
+                let (penerima, posisi_pinjaman) = self.pinjam_baca_indeks(t_dalam, dasar);
+                let ti = self.eks(indeks, Some(&Ty::Bil));
+                self.lepas_pinjam_baca(&penerima, posisi_pinjaman);
+                if !self.bulat(&ti) {
+                    self.galat(
+                        indeks.span,
+                        format!("indeks harus bilangan bulat, bukan `{}`", ti.sebutan()),
+                        "E0335",
+                    );
+                }
+                if let Some(t) = self.tempat(dasar) {
+                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, true) {
+                        self.galat(
+                            e.span,
+                            format!("`{}` sedang dipinjam secara eksklusif oleh {}", t.akar, p),
+                            "E0336",
+                        );
+                    }
+                }
+                match td.clone() {
+                    Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t) => *t,
+                    Ty::Teks => Ty::Huruf,
+                    Ty::Ref { dalam, .. } => match (*dalam).clone() {
+                        Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t) => *t,
+                        _ => {
+                            self.galat(
+                                dasar.span,
+                                format!("tipe `{}` tidak dapat diindeks", td.sebutan()),
+                                "E0337",
+                            );
+                            Ty::Bil
+                        }
+                    },
+                    lain => {
+                        self.galat(
+                            dasar.span,
+                            format!("tipe `{}` tidak dapat diindeks", lain.sebutan()),
+                            "E0337",
+                        );
+                        Ty::Bil
+                    }
+                }
+            }
+            ExprKind::Medan { dasar, nama } => {
+                self.ctx.jangan_pindah += 1;
+                self.ctx.sebagai_dasar += 1;
+                let td = self.eks(dasar, None);
+                self.ctx.sebagai_dasar -= 1;
+                self.ctx.jangan_pindah -= 1;
+                let tempat_dasar = self.tempat(dasar);
+                let jalur_medan = tempat_dasar.as_ref().map(|t| {
+                    if t.jalur.is_empty() {
+                        nama.clone()
+                    } else {
+                        format!("{}.{}", t.jalur, nama)
+                    }
+                });
+                if let Some(t) = &tempat_dasar {
+                    if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, true) {
+                        self.galat(
+                            e.span,
+                            format!("`{}` sedang dipinjam secara eksklusif oleh {}", t.akar, p),
+                            "E0336",
+                        );
+                    }
+                    if let Some(jalur) = &jalur_medan {
+                        if let Some(p) = self.cek_terpindah(&t.akar, jalur) {
+                            let nama_penuh = format!("{}.{}", t.akar, jalur);
+                            self.galat(
+                                e.span,
+                                format!("`{}` tidak boleh dipakai: {}", nama_penuh, p),
+                                "E0320",
+                            );
+                        }
+                    }
+                }
+                let nama_struk = match &td {
+                    Ty::Nama(n) => Some(n.clone()),
+                    Ty::Ref { dalam, .. } => match &**dalam {
+                        Ty::Nama(n) => Some(n.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let ty_medan =
+                    match nama_struk.and_then(|n| self.s.struk.get(&n).cloned().map(|s| (n, s))) {
+                        Some((n, info)) => match info.indeks.get(nama) {
+                            Some(i) => info.medan[*i].1.clone(),
+                            None => {
+                                let daftar: Vec<String> =
+                                    info.medan.iter().map(|(m, _)| m.clone()).collect();
+                                self.galat(
+                                    e.span,
+                                    format!(
+                                        "struk `{}` tidak punya medan `{}` (medan: {})",
+                                        n,
+                                        nama,
+                                        daftar.join(", ")
+                                    ),
+                                    "E0338",
+                                );
+                                Ty::Bil
+                            }
+                        },
+                        None => {
+                            self.galat(
+                                e.span,
+                                format!(
+                                    "`{}` bukan struk, jadi tidak punya medan `{}`",
+                                    td.sebutan(),
+                                    nama
+                                ),
+                                "E0339",
+                            );
+                            Ty::Bil
+                        }
+                    };
+                if !self.s.boleh_salin(&ty_medan) && self.ctx.jangan_pindah == 0 {
+                    if matches!(td, Ty::Ref { .. }) {
+                        self.galat(e.span, "tidak dapat memindahkan medan keluar dari pinjaman; salin dulu ke variabel lokal".into(), "E0377");
+                    } else if let (Some(t), Some(jalur)) = (&tempat_dasar, &jalur_medan) {
+                        if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, jalur, false) {
+                            self.galat(
+                                e.span,
+                                format!(
+                                    "tidak dapat memindahkan `{}.{}` selama ada {}",
+                                    t.akar, jalur, p
+                                ),
+                                "E0331",
+                            );
+                        }
+                        self.tandai_pindah(&t.akar, jalur);
+                    }
+                    if !self.probe_pindah {
+                        self.s.pindah.insert(e.id);
+                    }
+                }
+                ty_medan
+            }
+            ExprKind::Sebagai { nilai, ty } => {
+                let asal = self.eks(nilai, None);
+                if !self.s.tipe_sah(ty) {
+                    self.galat(e.span, self.s.pesan_tipe("", ty), "E0203");
+                }
+                let sah =
+                    self.angka(&asal) && self.angka(ty) && asal != Ty::Pecah && *ty != Ty::Pecah;
+                let sah = sah
+                    || (asal == Ty::Pecah && self.bulat(ty))
+                    || (self.bulat(&asal) && *ty == Ty::Pecah)
+                    || (asal == Ty::Huruf && self.bulat(ty))
+                    || (self.bulat(&asal) && *ty == Ty::Huruf)
+                    || asal == *ty;
+                if !sah {
+                    self.galat(
+                        e.span,
+                        format!(
+                            "konversi `sebagai` dari `{}` ke `{}` tidak diizinkan",
+                            asal.sebutan(),
+                            ty.sebutan()
+                        ),
+                        "E0340",
+                    );
+                }
+                ty.clone()
+            }
+            ExprKind::StrukLit { nama, medan } => {
+                let info = match self.s.struk.get(nama).cloned() {
+                    Some(i) => i,
+                    None => {
+                        if self.s.enumerasi.contains_key(nama) {
+                            self.galat(
+                                e.span,
+                                format!("`{}` adalah enumerasi; gunakan `{}::Varian`", nama, nama),
+                                "E0341",
+                            );
+                        } else {
+                            self.galat(
+                                e.span,
+                                format!("struk `{}` belum dideklarasikan", nama),
+                                "E0342",
+                            );
+                        }
+                        for (_, mv) in medan {
+                            self.eks(mv, None);
+                        }
+                        return Ty::Kosong;
+                    }
+                };
+                let mut dilihat = vec![false; info.medan.len()];
+                for (mn, mv) in medan {
+                    match info.indeks.get(mn) {
+                        Some(i) => {
+                            if dilihat[*i] {
+                                self.galat(
+                                    mv.span,
+                                    format!("medan `{}` diisi dua kali", mn),
+                                    "E0343",
+                                );
+                            }
+                            dilihat[*i] = true;
+                            let harap_m = info.medan[*i].1.clone();
+                            let tm = self.eks(mv, Some(&harap_m));
+                            if !self.cocok(&harap_m, &tm) {
+                                self.galat(
+                                    mv.span,
+                                    format!(
+                                        "medan `{}` bertipe `{}`, tetapi diisi `{}`",
+                                        mn,
+                                        harap_m.sebutan(),
+                                        tm.sebutan()
+                                    ),
+                                    "E0344",
+                                );
+                            }
+                        }
+                        None => {
+                            let daftar: Vec<String> =
+                                info.medan.iter().map(|(m, _)| m.clone()).collect();
+                            self.galat(
+                                mv.span,
+                                format!(
+                                    "struk `{}` tidak punya medan `{}` (medan: {})",
+                                    nama,
+                                    mn,
+                                    daftar.join(", ")
+                                ),
+                                "E0345",
+                            );
+                            self.eks(mv, None);
+                        }
+                    }
+                }
+                for (i, (mn, _)) in info.medan.iter().enumerate() {
+                    if !dilihat[i] {
+                        self.galat(
+                            e.span,
+                            format!("medan `{}` belum diisi pada literal `{}`", mn, nama),
+                            "E0346",
+                        );
+                    }
+                }
+                Ty::Nama(nama.clone())
+            }
+            ExprKind::Varian {
+                enumerasi,
+                varian,
+                muatan,
+            } => match self.s.enumerasi.get(enumerasi).cloned() {
+                Some(info) => {
+                    if !info.varian.contains(varian) {
+                        self.galat(
+                            e.span,
+                            format!(
+                                "enumerasi `{}` tidak punya varian `{}` (varian: {})",
+                                enumerasi,
+                                varian,
+                                info.varian.join(", ")
+                            ),
+                            "E0347",
+                        );
+                        if let Some(m) = muatan {
+                            self.eks(m, None);
+                        }
+                    } else {
+                        match (info.muatan.get(varian), muatan) {
+                            (Some(pt), Some(m)) => {
+                                let t = self.eks(m, Some(pt));
+                                if t != *pt {
+                                    self.galat(
+                                        m.span,
+                                        format!(
+                                            "muatan varian `{}` harus `{}`, bukan `{}`",
+                                            varian,
+                                            pt.sebutan(),
+                                            t.sebutan()
+                                        ),
+                                        "E0303",
+                                    );
+                                }
+                            }
+                            (Some(pt), None) => self.galat(
+                                e.span,
+                                format!(
+                                    "varian `{}` memerlukan muatan bertipe `{}`",
+                                    varian,
+                                    pt.sebutan()
+                                ),
+                                "E0387",
+                            ),
+                            (None, Some(m)) => {
+                                self.eks(m, None);
+                                self.galat(
+                                    m.span,
+                                    format!("varian `{}` tidak punya muatan", varian),
+                                    "E0388",
+                                );
+                            }
+                            (None, None) => {}
+                        }
+                    }
+                    Ty::Nama(enumerasi.clone())
+                }
+                None => {
+                    if let Some(m) = muatan {
+                        self.eks(m, None);
+                    }
+                    self.galat(
+                        e.span,
+                        format!("enumerasi `{}` belum dideklarasikan", enumerasi),
+                        "E0348",
+                    );
+                    Ty::Kosong
+                }
+            },
+            ExprKind::ArrayLit(isi) => {
+                let harap_elemen = match harap {
+                    Some(Ty::Array(t, _)) => Some((**t).clone()),
+                    Some(Ty::Irisan(t)) => Some((**t).clone()),
+                    _ => None,
+                };
+                if isi.is_empty() {
+                    self.galat(
+                        e.span,
+                        "larik kosong `[]` tidak dapat disimpulkan tipenya".into(),
+                        "E0349",
+                    );
+                    return Ty::Array(Box::new(Ty::Bil), 0);
+                }
+                let t0 = self.eks(&isi[0], harap_elemen.as_ref());
+                self.larang_salin_ubah(&isi[0], &t0);
+                if self.s.memuat_heap(&t0) || !self.s.boleh_salin(&t0) {
+                    self.galat(
+                        e.span,
+                        format!(
+                            "larik tidak boleh berisi tipe `{}` yang memiliki memori heap atau tidak dapat disalin",
+                            t0.sebutan()
+                        ),
+                        "E0203",
+                    );
+                }
+                for x in &isi[1..] {
+                    let tx = self.eks(x, Some(&t0));
+                    self.larang_salin_ubah(x, &tx);
+                    if !self.cocok(&t0, &tx) {
+                        self.galat(
+                            x.span,
+                            format!(
+                                "elemen larik bertipe `{}`, sebelumnya `{}`",
+                                tx.sebutan(),
+                                t0.sebutan()
+                            ),
+                            "E0350",
+                        );
+                    }
+                }
+                if let Some(h) = harap_elemen {
+                    if !self.cocok(&h, &t0) {
+                        self.galat(
+                            e.span,
+                            format!(
+                                "larik `{}` tidak cocok dengan `{}`",
+                                t0.sebutan(),
+                                h.sebutan()
+                            ),
+                            "E0351",
+                        );
+                    }
+                }
+                Ty::Array(Box::new(t0), isi.len())
+            }
+            ExprKind::Panggil { nama, args } => self.panggil(e, nama, args, harap),
+        }
+    }
+}
+
+/// Ekspresi yang hanya berisi literal bilangan bulat (`3`, `-1`, `2 * 8`):
+/// tipenya bebas mengikuti operand lain.
+pub(super) fn literal_bulat(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Bil(_) => true,
+        ExprKind::Uner(UnOp::Neg, x) => literal_bulat(x),
+        ExprKind::Biner(
+            BinOp::Tambah
+            | BinOp::Kurang
+            | BinOp::Kali
+            | BinOp::Bagi
+            | BinOp::Sisa
+            | BinOp::GeserKiri
+            | BinOp::GeserKanan,
+            a,
+            b,
+        ) => literal_bulat(a) && literal_bulat(b),
+        _ => false,
+    }
+}
+
+pub(super) fn nilai_muat(t: &Ty, v: i64) -> bool {
+    match t {
+        Ty::Bil => true,
+        Ty::Bil32 => v >= i32::MIN as i64 && v <= i32::MAX as i64,
+        Ty::Bil8 => v >= i8::MIN as i64 && v <= i8::MAX as i64,
+        Ty::Nat => v >= 0,
+        Ty::Nat8 => v >= 0 && v <= u8::MAX as i64,
+        Ty::Huruf => v >= 0 && v <= u8::MAX as i64,
+        _ => false,
+    }
+}

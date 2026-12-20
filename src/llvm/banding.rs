@@ -1,0 +1,322 @@
+//! Perbandingan: kesetaraan struktural (struk, larik, irisan, daftar, teks)
+//! dan urutan bilangan/teks.
+
+use super::*;
+
+impl<'a> Codegen<'a> {
+    /// `x == y` untuk dua nilai bertipe `ty`: per medan dan per elemen,
+    /// persis seperti penafsir (teks dibandingkan isinya, bukan alamatnya;
+    /// byte padding tidak ikut). Hasilnya register `i1`.
+    pub(super) fn sama_nilai(&mut self, x: &str, y: &str, ty: &Ty) -> String {
+        match ty {
+            Ty::Kosong => "true".into(),
+            Ty::Teks => {
+                let vx = Val {
+                    reg: x.into(),
+                    ty: Ty::Teks,
+                };
+                let vy = Val {
+                    reg: y.into(),
+                    ty: Ty::Teks,
+                };
+                self.banding_teks(BinOp::Sama, &vx, &vy).reg
+            }
+            Ty::Pecah => {
+                let r = self.tmp();
+                self.emit(&format!("{} = fcmp oeq double {}, {}", r, x, y));
+                r
+            }
+            Ty::Ref { dalam, .. } => {
+                let px = self.muat(x, dalam);
+                let py = self.muat(y, dalam);
+                self.sama_nilai(&px, &py, dalam)
+            }
+            Ty::Nama(n) if self.sema.enumerasi.contains_key(n) => {
+                let (tx, ty_) = if self.enum_bermuatan(n) {
+                    // Sema menolak `==` untuk enumerasi bermuatan; ini jaring
+                    // pengaman agar IR tetap sah.
+                    let vx = Val {
+                        reg: x.into(),
+                        ty: ty.clone(),
+                    };
+                    let vy = Val {
+                        reg: y.into(),
+                        ty: ty.clone(),
+                    };
+                    (self.tag_varian(&vx, n), self.tag_varian(&vy, n))
+                } else {
+                    (x.to_string(), y.to_string())
+                };
+                let r = self.tmp();
+                self.emit(&format!("{} = icmp eq i32 {}, {}", r, tx, ty_));
+                r
+            }
+            Ty::Nama(n) => {
+                let medan: Vec<Ty> = self
+                    .sema
+                    .struk
+                    .get(n)
+                    .map(|s| s.medan.iter().map(|(_, t)| t.clone()).collect())
+                    .unwrap_or_default();
+                let st = self.llty(ty);
+                let mut hasil = "true".to_string();
+                for (i, mt) in medan.iter().enumerate() {
+                    let ex = self.tmp();
+                    let ey = self.tmp();
+                    self.emit(&format!("{} = extractvalue {} {}, {}", ex, st, x, i));
+                    self.emit(&format!("{} = extractvalue {} {}, {}", ey, st, y, i));
+                    let r = self.sama_nilai(&ex, &ey, mt);
+                    let gabung = self.tmp();
+                    self.emit(&format!("{} = and i1 {}, {}", gabung, hasil, r));
+                    hasil = gabung;
+                }
+                hasil
+            }
+            Ty::Array(d, n) => {
+                let at = self.llty(ty);
+                let mut ptr = Vec::with_capacity(2);
+                for v in [x, y] {
+                    let a = self.alloca(&at);
+                    self.emit(&format!("store {} {}, {}* {}", at, v, at, a));
+                    let p = self.tmp();
+                    self.emit(&format!(
+                        "{} = getelementptr inbounds {}, {}* {}, i64 0, i64 0",
+                        p, at, at, a
+                    ));
+                    ptr.push(p);
+                }
+                let n = n.to_string();
+                self.sama_urutan(&ptr[0], &n, &ptr[1], &n, d)
+            }
+            Ty::Irisan(d) | Ty::Daftar(d) => {
+                let wt = self.llty(ty);
+                let (px, lx, py, ly) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.emit(&format!("{} = extractvalue {} {}, 0", px, wt, x));
+                self.emit(&format!("{} = extractvalue {} {}, 1", lx, wt, x));
+                self.emit(&format!("{} = extractvalue {} {}, 0", py, wt, y));
+                self.emit(&format!("{} = extractvalue {} {}, 1", ly, wt, y));
+                self.sama_urutan(&px, &lx, &py, &ly, d)
+            }
+            _ => {
+                let t = if *ty == Ty::Log {
+                    "i1".to_string()
+                } else {
+                    self.llty(ty)
+                };
+                let r = self.tmp();
+                self.emit(&format!("{} = icmp eq {} {}, {}", r, t, x, y));
+                r
+            }
+        }
+    }
+
+    /// Bandingkan dua deret elemen bertipe `el` (`px[0..lx]` dan
+    /// `py[0..ly]`) dengan sebuah loop.
+    pub(super) fn sama_urutan(
+        &mut self,
+        px: &str,
+        lx: &str,
+        py: &str,
+        ly: &str,
+        el: &Ty,
+    ) -> String {
+        let et = self.llty(el);
+        let hasil = self.alloca("i1");
+        let idx = self.alloca("i64");
+        let c0 = self.tmp();
+        self.emit(&format!("{} = icmp eq i64 {}, {}", c0, lx, ly));
+        self.emit(&format!("store i1 {}, i1* {}", c0, hasil));
+        self.emit(&format!("store i64 0, i64* {}", idx));
+        let (lc, lb, le) = (
+            self.lbl("sama.cek"),
+            self.lbl("sama.badan"),
+            self.lbl("sama.tamat"),
+        );
+        self.emit(&format!("br i1 {}, label %{}, label %{}", c0, lc, le));
+        self.label_mulai(&lc);
+        let i = self.tmp();
+        let c = self.tmp();
+        self.emit(&format!("{} = load i64, i64* {}", i, idx));
+        self.emit(&format!("{} = icmp ult i64 {}, {}", c, i, lx));
+        self.emit(&format!("br i1 {}, label %{}, label %{}", c, lb, le));
+        self.label_mulai(&lb);
+        let i2 = self.tmp();
+        self.emit(&format!("{} = load i64, i64* {}", i2, idx));
+        let (ex, ey) = (self.tmp(), self.tmp());
+        self.emit(&format!(
+            "{} = getelementptr inbounds {}, {}* {}, i64 {}",
+            ex, et, et, px, i2
+        ));
+        self.emit(&format!(
+            "{} = getelementptr inbounds {}, {}* {}, i64 {}",
+            ey, et, et, py, i2
+        ));
+        let vx = self.muat(&ex, el);
+        let vy = self.muat(&ey, el);
+        let r = self.sama_nilai(&vx, &vy, el);
+        self.emit(&format!("store i1 {}, i1* {}", r, hasil));
+        let i3 = self.tmp();
+        self.emit(&format!("{} = add nuw i64 {}, 1", i3, i2));
+        self.emit(&format!("store i64 {}, i64* {}", i3, idx));
+        self.emit(&format!("br i1 {}, label %{}, label %{}", r, lc, le));
+        self.label_mulai(&le);
+        let akhir = self.tmp();
+        self.emit(&format!("{} = load i1, i1* {}", akhir, hasil));
+        akhir
+    }
+
+    pub(super) fn bandingkan(&mut self, op: BinOp, a: &Expr, b: &Expr, _baris: u32) -> Val {
+        // Membandingkan tidak memindahkan kepemilikan operan.
+        let x = self.nilai_tanpa_pindah(a);
+        let y = self.nilai_tanpa_pindah(b);
+        let ty = x.ty.clone();
+        let struktural = matches!(
+            ty,
+            Ty::Ref { .. } | Ty::Array(..) | Ty::Irisan(_) | Ty::Daftar(_)
+        ) || matches!(&ty, Ty::Nama(n) if !self.sema.enumerasi.contains_key(n));
+        if struktural && matches!(op, BinOp::Sama | BinOp::TidakSama) {
+            let mut r = self.sama_nilai(&x.reg, &y.reg, &ty);
+            if op == BinOp::TidakSama {
+                let n = self.tmp();
+                self.emit(&format!("{} = xor i1 {}, true", n, r));
+                r = n;
+            }
+            return Val {
+                reg: r,
+                ty: Ty::Log,
+            };
+        }
+        if ty == Ty::Teks {
+            return self.banding_teks(op, &x, &y);
+        }
+        if ty == Ty::Pecah {
+            let ins = match op {
+                BinOp::Sama => "oeq",
+                BinOp::TidakSama => "une",
+                BinOp::Kecil => "olt",
+                BinOp::KecilSama => "ole",
+                BinOp::Besar => "ogt",
+                BinOp::BesarSama => "oge",
+                _ => "oeq",
+            };
+            let r = self.tmp();
+            self.emit(&format!("{} = fcmp {} double {}, {}", r, ins, x.reg, y.reg));
+            return Val {
+                reg: r,
+                ty: Ty::Log,
+            };
+        }
+        if let Ty::Nama(n) = &ty {
+            if self.enum_bermuatan(n) {
+                // Sema menolak `==`/`!=` untuk enumerasi bermuatan; ini hanya
+                // jaring pengaman agar IR tetap sah bila jalur itu terlewat.
+                let tx = self.tag_varian(&x, n);
+                let tyy = self.tag_varian(&y, n);
+                let r = self.tmp();
+                let ins = if op == BinOp::Sama { "eq" } else { "ne" };
+                self.emit(&format!("{} = icmp {} i32 {}, {}", r, ins, tx, tyy));
+                return Val {
+                    reg: r,
+                    ty: Ty::Log,
+                };
+            }
+        }
+        let tanda = if self.bertanda(&ty) || matches!(ty, Ty::Nama(_)) {
+            "s"
+        } else {
+            "u"
+        };
+        let t = if ty == Ty::Log {
+            "i1".to_string()
+        } else {
+            self.llty(&ty)
+        };
+        let ins = match op {
+            BinOp::Sama => "eq",
+            BinOp::TidakSama => "ne",
+            BinOp::Kecil => {
+                if tanda == "s" {
+                    "slt"
+                } else {
+                    "ult"
+                }
+            }
+            BinOp::KecilSama => {
+                if tanda == "s" {
+                    "sle"
+                } else {
+                    "ule"
+                }
+            }
+            BinOp::Besar => {
+                if tanda == "s" {
+                    "sgt"
+                } else {
+                    "ugt"
+                }
+            }
+            BinOp::BesarSama => {
+                if tanda == "s" {
+                    "sge"
+                } else {
+                    "uge"
+                }
+            }
+            _ => "eq",
+        };
+        let r = self.tmp();
+        self.emit(&format!("{} = icmp {} {} {}, {}", r, ins, t, x.reg, y.reg));
+        Val {
+            reg: r,
+            ty: Ty::Log,
+        }
+    }
+
+    pub(super) fn banding_teks(&mut self, op: BinOp, x: &Val, y: &Val) -> Val {
+        let px = self.tmp();
+        let lx = self.tmp();
+        let py = self.tmp();
+        let ly = self.tmp();
+        self.emit(&format!("{} = extractvalue %teks {}, 0", px, x.reg));
+        self.emit(&format!("{} = extractvalue %teks {}, 1", lx, x.reg));
+        self.emit(&format!("{} = extractvalue %teks {}, 0", py, y.reg));
+        self.emit(&format!("{} = extractvalue %teks {}, 1", ly, y.reg));
+        if op == BinOp::Sama || op == BinOp::TidakSama {
+            let r = self.tmp();
+            self.emit(&format!(
+                "{} = call i1 @nusa_teks_sama(i8* {}, i64 {}, i8* {}, i64 {})",
+                r, px, lx, py, ly
+            ));
+            if op == BinOp::TidakSama {
+                let n = self.tmp();
+                self.emit(&format!("{} = xor i1 {}, true", n, r));
+                return Val {
+                    reg: n,
+                    ty: Ty::Log,
+                };
+            }
+            return Val {
+                reg: r,
+                ty: Ty::Log,
+            };
+        }
+        let r = self.tmp();
+        self.emit(&format!(
+            "{} = call i32 @nusa_teks_banding(i8* {}, i64 {}, i8* {}, i64 {})",
+            r, px, lx, py, ly
+        ));
+        let c = self.tmp();
+        let ins = match op {
+            BinOp::Kecil => "slt",
+            BinOp::KecilSama => "sle",
+            BinOp::Besar => "sgt",
+            BinOp::BesarSama => "sge",
+            _ => "eq",
+        };
+        self.emit(&format!("{} = icmp {} i32 {}, 0", c, ins, r));
+        Val {
+            reg: c,
+            ty: Ty::Log,
+        }
+    }
+}

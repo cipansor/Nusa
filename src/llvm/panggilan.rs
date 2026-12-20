@@ -1,0 +1,340 @@
+//! Panggilan fungsi pengguna dan bawaan (`cetak`, `panjang`, `tambah`, ...).
+
+use super::*;
+use crate::analisis::Panggilan;
+
+impl<'a> Codegen<'a> {
+    pub(super) fn panggilan(&mut self, e: &Expr, _nama: &str, args: &[Expr]) -> Val {
+        let jenis = self.sema.panggil.get(&e.id).cloned();
+        match jenis {
+            Some(Panggilan::Fungsi(n)) => {
+                let sig = self.sema.sig.get(&n).cloned();
+                let (params, hasil) = match sig {
+                    Some(s) => (s.params, s.hasil),
+                    None => (vec![], Ty::Kosong),
+                };
+                let mut argv = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    let simpan = self.ctx.jangan_pindah;
+                    self.ctx.jangan_pindah = 0;
+                    let v = self.ekspresi(a);
+                    self.ctx.jangan_pindah = simpan;
+                    let harap = params.get(i).cloned().unwrap_or(v.ty.clone());
+                    let v = self.ubah_tipe(v, &harap);
+                    let t = self.llty(&v.ty);
+                    argv.push(format!("{} {}", t, v.reg));
+                }
+                let ret = self.llty(&hasil);
+                let r = self.tmp();
+                if hasil == Ty::Kosong {
+                    self.emit(&format!("call void @nusa_{}({})", n, argv.join(", ")));
+                    let _ = r;
+                    Val {
+                        reg: "0".into(),
+                        ty: Ty::Kosong,
+                    }
+                } else {
+                    self.emit(&format!(
+                        "{} = call {} @nusa_{}({})",
+                        r,
+                        ret,
+                        n,
+                        argv.join(", ")
+                    ));
+                    Val { reg: r, ty: hasil }
+                }
+            }
+            Some(Panggilan::Bawaan(n)) => self.bawaan(e, &n, args),
+            None => Val {
+                reg: "0".into(),
+                ty: Ty::Kosong,
+            },
+        }
+    }
+
+    pub(super) fn cetak_satu(&mut self, etiket: &str, v: &Val) {
+        match &v.ty {
+            Ty::Bil => self.emit(&format!("call void @nusa_{}_bil(i64 {})", etiket, v.reg)),
+            Ty::Nat => self.emit(&format!("call void @nusa_{}_nat(i64 {})", etiket, v.reg)),
+            Ty::Bil32 => {
+                let r = self.tmp();
+                self.emit(&format!("{} = sext i32 {} to i64", r, v.reg));
+                self.emit(&format!("call void @nusa_{}_bil(i64 {})", etiket, r));
+            }
+            Ty::Bil8 => {
+                let r = self.tmp();
+                self.emit(&format!("{} = sext i8 {} to i64", r, v.reg));
+                self.emit(&format!("call void @nusa_{}_bil(i64 {})", etiket, r));
+            }
+            Ty::Nat8 => {
+                let r = self.tmp();
+                self.emit(&format!("{} = zext i8 {} to i64", r, v.reg));
+                self.emit(&format!("call void @nusa_{}_nat(i64 {})", etiket, r));
+            }
+            Ty::Huruf => self.emit(&format!("call void @nusa_{}_huruf(i8 {})", etiket, v.reg)),
+            Ty::Pecah => self.emit(&format!(
+                "call void @nusa_{}_pecah(double {})",
+                etiket, v.reg
+            )),
+            Ty::Log => {
+                let r = self.tmp();
+                self.emit(&format!("{} = zext i1 {} to i32", r, v.reg));
+                self.emit(&format!("call void @nusa_{}_log(i32 {})", etiket, r));
+            }
+            Ty::Teks => {
+                let p = self.tmp();
+                let l = self.tmp();
+                self.emit(&format!("{} = extractvalue %teks {}, 0", p, v.reg));
+                self.emit(&format!("{} = extractvalue %teks {}, 1", l, v.reg));
+                self.emit(&format!(
+                    "call void @nusa_{}_teks(i8* {}, i64 {})",
+                    etiket, p, l
+                ));
+            }
+            Ty::Nama(n) => {
+                let tabel = match self.varian.get(n) {
+                    Some(t) => t.clone(),
+                    None => String::new(),
+                };
+                let tag = self.tag_varian(v, n);
+                if tabel.is_empty() {
+                    let r = self.tmp();
+                    self.emit(&format!("{} = sext i32 {} to i64", r, tag));
+                    self.emit(&format!("call void @nusa_{}_bil(i64 {})", etiket, r));
+                } else {
+                    let jml = self
+                        .sema
+                        .enumerasi
+                        .get(n)
+                        .map(|e| e.varian.len())
+                        .unwrap_or(0);
+                    let p = self.tmp();
+                    self.emit(&format!(
+                        "{} = getelementptr inbounds [{} x %teks], [{} x %teks]* {}, i64 0, i64 0",
+                        p, jml, jml, tabel,
+                    ));
+                    self.emit(&format!(
+                        "call void @nusa_{}_varian(i32 {}, %teks* {}, i32 {})",
+                        etiket, tag, p, jml
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn bawaan(&mut self, e: &Expr, nama: &str, args: &[Expr]) -> Val {
+        match nama {
+            "cetak" | "tulis" => {
+                let simpan = self.ctx.jangan_pindah;
+                self.ctx.jangan_pindah += 1;
+                for a in args {
+                    let v = self.ekspresi(a);
+                    self.cetak_satu("tulis", &v);
+                }
+                self.ctx.jangan_pindah = simpan;
+                if nama == "cetak" {
+                    self.emit("call void @nusa_baris()");
+                }
+                Val {
+                    reg: "0".into(),
+                    ty: Ty::Kosong,
+                }
+            }
+            "daftar" => {
+                let t = self
+                    .sema
+                    .tipe
+                    .get(&e.id)
+                    .cloned()
+                    .unwrap_or(Ty::Daftar(Box::new(Ty::Bil)));
+                let dt = self.llty(&t);
+                let r1 = self.tmp();
+                let r2 = self.tmp();
+                let r3 = self.tmp();
+                self.emit(&format!("{} = insertvalue {} undef, i8* null, 0", r1, dt));
+                self.emit(&format!("{} = insertvalue {} {}, i64 0, 1", r2, dt, r1));
+                self.emit(&format!("{} = insertvalue {} {}, i64 0, 2", r3, dt, r2));
+                Val { reg: r3, ty: t }
+            }
+            "tambah" | "sisip" => {
+                let t0 = self.sema.tipe.get(&args[0].id).cloned().unwrap_or(Ty::Bil);
+                let elemen = match &t0 {
+                    Ty::Ref { dalam, .. } => match &**dalam {
+                        Ty::Daftar(t) => (**t).clone(),
+                        _ => Ty::Bil,
+                    },
+                    Ty::Daftar(t) => (**t).clone(),
+                    _ => Ty::Bil,
+                };
+                let d = if self.sema.metode.contains(&e.id) && !matches!(&t0, Ty::Ref { .. }) {
+                    Val {
+                        reg: self.tempat_ptr(&args[0]),
+                        ty: t0.clone(),
+                    }
+                } else {
+                    self.ekspresi(&args[0])
+                };
+                let dt = self.llty(&Ty::Daftar(Box::new(elemen.clone())));
+                let dp = self.tmp();
+                let lp = self.tmp();
+                let cp = self.tmp();
+                self.emit(&format!(
+                    "{} = getelementptr {}, {}* {}, i32 0, i32 0",
+                    dp, dt, dt, d.reg
+                ));
+                self.emit(&format!(
+                    "{} = getelementptr {}, {}* {}, i32 0, i32 1",
+                    lp, dt, dt, d.reg
+                ));
+                self.emit(&format!(
+                    "{} = getelementptr {}, {}* {}, i32 0, i32 2",
+                    cp, dt, dt, d.reg
+                ));
+                let idx = if nama == "sisip" {
+                    Some(self.ekspresi(&args[1]))
+                } else {
+                    None
+                };
+                let nilai_idx = if nama == "sisip" { 2 } else { 1 };
+                let v = self.ekspresi(&args[nilai_idx]);
+                let v = self.ubah_tipe(v, &elemen);
+                let et = self.llty(&elemen);
+                let tmp = self.alloca(&et);
+                self.simpan(&tmp, &elemen, &v.reg);
+                let uk = self.ukuran(&elemen);
+                let bc = self.tmp();
+                self.emit(&format!("{} = bitcast {}* {} to i8*", bc, et, tmp));
+                if let Some(iv) = idx {
+                    let idx64 = self.ke_i64(&iv);
+                    let lv = self.muat(&lp, &Ty::Bil);
+                    let c = self.tmp();
+                    self.emit(&format!("{} = icmp ule i64 {}, {}", c, idx64, lv));
+                    self.jaga(&c, 2, e.span.baris);
+                    self.emit(&format!(
+                        "call void @nusa_daftar_sisip(i8** {}, i64* {}, i64* {}, i64 {}, i8* {}, i64 {})",
+                        dp, lp, cp, idx64, bc, uk
+                    ));
+                } else {
+                    self.emit(&format!(
+                        "call void @nusa_daftar_tambah(i8** {}, i64* {}, i64* {}, i8* {}, i64 {})",
+                        dp, lp, cp, bc, uk
+                    ));
+                }
+                Val {
+                    reg: "0".into(),
+                    ty: Ty::Kosong,
+                }
+            }
+            "hapus" => {
+                let t0 = self.sema.tipe.get(&args[0].id).cloned().unwrap_or(Ty::Bil);
+                let elemen = match &t0 {
+                    Ty::Ref { dalam, .. } => match &**dalam {
+                        Ty::Daftar(t) => (**t).clone(),
+                        _ => Ty::Bil,
+                    },
+                    Ty::Daftar(t) => (**t).clone(),
+                    _ => Ty::Bil,
+                };
+                let d = if self.sema.metode.contains(&e.id) && !matches!(&t0, Ty::Ref { .. }) {
+                    Val {
+                        reg: self.tempat_ptr(&args[0]),
+                        ty: t0.clone(),
+                    }
+                } else {
+                    self.ekspresi(&args[0])
+                };
+                let dt = self.llty(&Ty::Daftar(Box::new(elemen.clone())));
+                let dp = self.tmp();
+                let lp = self.tmp();
+                self.emit(&format!(
+                    "{} = getelementptr {}, {}* {}, i32 0, i32 0",
+                    dp, dt, dt, d.reg
+                ));
+                self.emit(&format!(
+                    "{} = getelementptr {}, {}* {}, i32 0, i32 1",
+                    lp, dt, dt, d.reg
+                ));
+                let idx = self.ekspresi(&args[1]);
+                let idx64 = self.ke_i64(&idx);
+                let lv = self.muat(&lp, &Ty::Bil);
+                self.jaga_batas(&idx64, &lv, e.span.baris);
+                let uk = self.ukuran(&elemen);
+                self.emit(&format!(
+                    "call void @nusa_daftar_hapus(i8** {}, i64* {}, i64 {}, i64 {})",
+                    dp, lp, idx64, uk
+                ));
+                Val {
+                    reg: "0".into(),
+                    ty: Ty::Kosong,
+                }
+            }
+            "panjang" => {
+                let a = &args[0];
+                let t = self.sema.tipe.get(&a.id).cloned().unwrap_or(Ty::Bil);
+                let t = match t {
+                    Ty::Ref { dalam, .. } => *dalam,
+                    lain => lain,
+                };
+                if let Ty::Array(_, n) = t {
+                    return Val {
+                        reg: n.to_string(),
+                        ty: Ty::Bil,
+                    };
+                }
+                let v = self.nilai_tanpa_pindah(a);
+                let v = self.nilai_ref(v);
+                let at = self.llty(&v.ty);
+                let r = self.tmp();
+                self.emit(&format!("{} = extractvalue {} {}, 1", r, at, v.reg));
+                Val {
+                    reg: r,
+                    ty: Ty::Bil,
+                }
+            }
+            "ambil" => {
+                let (base_awal, len_awal, elemen, alamat_ulang) =
+                    match self.daftar_awal_dan_alamat(&args[0]) {
+                        Some((base, len, elemen, alamat)) => (base, len, elemen, Some(alamat)),
+                        None => {
+                            let (base, len, elemen) = self.ptr_wadah(&args[0]);
+                            (base, len, elemen, None)
+                        }
+                    };
+                let idx = self.ekspresi(&args[1]);
+                let (base_ptr, len) = match alamat_ulang {
+                    Some(alamat) => self.daftar_dari_alamat(&alamat, &elemen),
+                    None => (base_awal, len_awal),
+                };
+                let i64i = self.ke_i64(&idx);
+                self.jaga_batas(&i64i, &len, e.span.baris);
+                let et = self.llty(&elemen);
+                let p = self.tmp();
+                self.emit(&format!(
+                    "{} = getelementptr inbounds {}, {}* {}, i64 {}",
+                    p, et, et, base_ptr, i64i
+                ));
+                let v = self.muat(&p, &elemen);
+                Val { reg: v, ty: elemen }
+            }
+            "gagal" => {
+                let v = self.ekspresi(&args[0]);
+                let p = self.tmp();
+                let l = self.tmp();
+                self.emit(&format!("{} = extractvalue %teks {}, 0", p, v.reg));
+                self.emit(&format!("{} = extractvalue %teks {}, 1", l, v.reg));
+                self.emit(&format!("call void @nusa_panic(i8* {}, i64 {})", p, l));
+                self.emit("unreachable");
+                self.ctx.buntu = true;
+                Val {
+                    reg: "0".into(),
+                    ty: Ty::Kosong,
+                }
+            }
+            _ => Val {
+                reg: "0".into(),
+                ty: Ty::Kosong,
+            },
+        }
+    }
+}

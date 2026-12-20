@@ -748,11 +748,11 @@ setiap tahap bisa dipakai dan diuji langsung dari Rust.
 
 | Modul | Isi | Baris |
 |---|---|---|
-| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `urai.rs` (pengurai Pratt dengan batas kedalaman), `ast.rs` | ±2.950 |
-| `src/analisis/` | tipe, mutabilitas, kepemilikan, peminjaman dua fase, kontrak | ±3.460 |
-| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `mesin.rs` (mesin penafsir), `nilai.rs`, `sajian.rs` (keluaran bertampung) | ±3.360 |
-| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca), penjaga | ±2.680 |
-| `src/bukti/` | pembangkit VC + SMT-LIB2 + panggilan Z3 (dengan batas waktu) | ±2.000 |
+| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `ekspresi`, `interpolasi`) | ±3.100 |
+| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `panggilan` (dua fase, pinjaman ulang) | ±3.740 |
+| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`) | ±3.470 |
+| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `ekspresi`, `tempat` (penjaga, irisan), `banding`, `enumerasi`, `panggilan` | ±2.790 |
+| `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `z3` (batas waktu keras) | ±2.040 |
 | `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±790 |
 | `src/cli/` | pengurai argumen ketat dengan saran, perintah | ±840 |
 | `src/repl.rs` | REPL interaktif: sesi, riwayat senyap, pemetaan galat lokal | ±630 |

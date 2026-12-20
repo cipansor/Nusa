@@ -1,0 +1,561 @@
+//! Penurunan ekspresi ke IR: literal, operator aritmetika dengan penjaga,
+//! logika hubung-singkat, dan konversi `sebagai`.
+
+use super::*;
+
+impl<'a> Codegen<'a> {
+    pub(super) fn ekspresi(&mut self, e: &Expr) -> Val {
+        let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
+        match &e.kind {
+            ExprKind::Bil(v) => Val {
+                reg: v.to_string(),
+                ty: t,
+            },
+            ExprKind::Huruf(v) => Val {
+                reg: v.to_string(),
+                ty: Ty::Huruf,
+            },
+            ExprKind::Pecah(v) => {
+                let mut s = format!("{:e}", v);
+                if !s.contains('.') {
+                    if let Some(i) = s.find('e') {
+                        s.insert_str(i, ".0");
+                    } else {
+                        s.push_str(".0e0");
+                    }
+                }
+                Val {
+                    reg: s,
+                    ty: Ty::Pecah,
+                }
+            }
+            ExprKind::Teks(s) => {
+                let nama = self.teks_konst(s);
+                let len = s.len();
+                let r1 = self.tmp();
+                let r2 = self.tmp();
+                self.emit(&format!(
+                    "{} = insertvalue %teks undef, i8* {}, 0",
+                    r1, nama
+                ));
+                self.emit(&format!(
+                    "{} = insertvalue %teks {}, i64 {}, 1",
+                    r2, r1, len
+                ));
+                Val {
+                    reg: r2,
+                    ty: Ty::Teks,
+                }
+            }
+            ExprKind::Log(b) => Val {
+                reg: b.to_string(),
+                ty: Ty::Log,
+            },
+            ExprKind::Var(n) => match self.cari(n) {
+                Some(l) => {
+                    let v = self.muat(&l.ptr, &l.ty);
+                    if l.daftar && self.ctx.jangan_pindah == 0 {
+                        self.simpan(&l.ptr, &l.ty, "zeroinitializer");
+                    }
+                    Val { reg: v, ty: l.ty }
+                }
+                None => Val {
+                    reg: "0".into(),
+                    ty: t,
+                },
+            },
+            ExprKind::Biner(op, a, b) => match op {
+                BinOp::Dan | BinOp::Atau => self.dan_atau(*op, a, b),
+                BinOp::Sama
+                | BinOp::TidakSama
+                | BinOp::Kecil
+                | BinOp::KecilSama
+                | BinOp::Besar
+                | BinOp::BesarSama => self.bandingkan(*op, a, b, e.span.baris),
+                _ => {
+                    let x = self.ekspresi(a);
+                    let y = self.ekspresi(b);
+                    self.arits(*op, &x, &y, e.span.baris)
+                }
+            },
+            ExprKind::Uner(op, a) => {
+                let v = self.ekspresi(a);
+                match op {
+                    UnOp::Bukan => {
+                        let r = self.tmp();
+                        self.emit(&format!("{} = xor i1 {}, true", r, v.reg));
+                        Val {
+                            reg: r,
+                            ty: Ty::Log,
+                        }
+                    }
+                    UnOp::Neg if v.ty == Ty::Pecah => {
+                        // `fneg` (bukan `0 - x`): tanda nol ikut terbalik,
+                        // sama dengan penafsir.
+                        let r = self.tmp();
+                        self.emit(&format!("{} = fneg double {}", r, v.reg));
+                        Val {
+                            reg: r,
+                            ty: Ty::Pecah,
+                        }
+                    }
+                    UnOp::Neg => self.arits(
+                        BinOp::Kurang,
+                        &Val {
+                            reg: "0".into(),
+                            ty: v.ty.clone(),
+                        },
+                        &v,
+                        e.span.baris,
+                    ),
+                }
+            }
+            ExprKind::Alamat { dasar, .. } => {
+                let p = self.tempat_ptr(dasar);
+                Val { reg: p, ty: t }
+            }
+            ExprKind::Indeks { dasar, indeks } => {
+                let (base_awal, len_awal, elemen, alamat_ulang) =
+                    match self.daftar_awal_dan_alamat(dasar) {
+                        Some((base, len, elemen, alamat)) => (base, len, elemen, Some(alamat)),
+                        None => {
+                            let (base, len, elemen) = self.ptr_wadah(dasar);
+                            (base, len, elemen, None)
+                        }
+                    };
+                let ti = self.ekspresi(indeks);
+                let idx = self.ke_i64(&ti);
+                let (base_ptr, len) = match alamat_ulang {
+                    Some(alamat) => self.daftar_dari_alamat(&alamat, &elemen),
+                    None => (base_awal, len_awal),
+                };
+                self.jaga_batas(&idx, &len, e.span.baris);
+                let et = self.llty(&elemen);
+                let p = self.tmp();
+                self.emit(&format!(
+                    "{} = getelementptr inbounds {}, {}* {}, i64 {}",
+                    p, et, et, base_ptr, idx
+                ));
+                let v = self.muat(&p, &elemen);
+                Val { reg: v, ty: elemen }
+            }
+            ExprKind::Medan { dasar, nama } => {
+                let dt = self.sema.tipe.get(&dasar.id).cloned().unwrap_or(Ty::Bil);
+                match dt {
+                    Ty::Ref { dalam, .. } => {
+                        let (nama_struk, ty_medan) = match &*dalam {
+                            Ty::Nama(n) => {
+                                let info = self.sema.struk.get(n).cloned();
+                                let idx = info
+                                    .as_ref()
+                                    .and_then(|s| s.indeks.get(nama).copied())
+                                    .unwrap_or(0);
+                                let tm = info.map(|s| s.medan[idx].1.clone()).unwrap_or(Ty::Bil);
+                                (n.clone(), tm)
+                            }
+                            _ => (String::new(), Ty::Bil),
+                        };
+                        let _ = nama_struk;
+                        let p = self.tempat_ptr(e);
+                        let v = self.muat(&p, &ty_medan);
+                        Val {
+                            reg: v,
+                            ty: ty_medan,
+                        }
+                    }
+                    Ty::Nama(_) => {
+                        let p = self.tempat_ptr(e);
+                        let v = self.muat(&p, &t);
+                        if self.ctx.jangan_pindah == 0 && self.sema.pindah.contains(&e.id) {
+                            self.simpan(&p, &t, "zeroinitializer");
+                        }
+                        Val { reg: v, ty: t }
+                    }
+                    _ => Val {
+                        reg: "0".into(),
+                        ty: t,
+                    },
+                }
+            }
+            ExprKind::Sebagai { nilai, ty } => {
+                let v = self.ekspresi(nilai);
+                self.konversi(v, ty, e.span.baris)
+            }
+            ExprKind::StrukLit { nama, medan } => {
+                let info = self.sema.struk.get(nama).cloned();
+                let st = format!("%struk.{}", nama);
+                let mut reg = "undef".to_string();
+                if let Some(info) = info {
+                    for (i, (mn, mty)) in info.medan.iter().enumerate() {
+                        let nil = medan.iter().find(|(n, _)| n == mn).map(|(_, v)| v);
+                        if let Some(v) = nil {
+                            let mut vv = self.ekspresi(v);
+                            vv = self.ubah_tipe(vv, mty);
+                            let mt = self.llty(mty);
+                            let r = self.tmp();
+                            self.emit(&format!(
+                                "{} = insertvalue {} {}, {} {}, {}",
+                                r, st, reg, mt, vv.reg, i
+                            ));
+                            reg = r;
+                        }
+                    }
+                }
+                Val {
+                    reg,
+                    ty: Ty::Nama(nama.clone()),
+                }
+            }
+            ExprKind::Varian {
+                enumerasi,
+                varian,
+                muatan,
+            } => {
+                let muatan = muatan.as_ref().map(|m| self.ekspresi(m));
+                self.buat_varian(enumerasi, varian, muatan)
+            }
+            ExprKind::ArrayLit(isi) => {
+                let at = self.llty(&t);
+                let et = match &t {
+                    Ty::Array(d, _) => self.llty(d),
+                    _ => "i64".into(),
+                };
+                let p = self.alloca(&at);
+                for (i, x) in isi.iter().enumerate() {
+                    let v = self.ekspresi(x);
+                    let ep = self.tmp();
+                    self.emit(&format!(
+                        "{} = getelementptr inbounds {}, {}* {}, i64 0, i64 {}",
+                        ep, at, at, p, i
+                    ));
+                    self.emit(&format!("store {} {}, {}* {}", et, v.reg, et, ep));
+                }
+                let r = self.tmp();
+                self.emit(&format!("{} = load {}, {}* {}", r, at, at, p));
+                Val { reg: r, ty: t }
+            }
+            ExprKind::Panggil { nama, args } => self.panggilan(e, nama, args),
+        }
+    }
+
+    pub(super) fn dan_atau(&mut self, op: BinOp, a: &Expr, b: &Expr) -> Val {
+        let l = self.ekspresi(a);
+        let p = self.alloca("i1");
+        let awal = if op == BinOp::Dan { "false" } else { "true" };
+        self.simpan(&p, &Ty::Log, awal);
+        let lk = self.lbl("logika.kanan");
+        let lt = self.lbl("logika.tamat");
+        if op == BinOp::Dan {
+            self.emit(&format!("br i1 {}, label %{}, label %{}", l.reg, lk, lt));
+        } else {
+            self.emit(&format!("br i1 {}, label %{}, label %{}", l.reg, lt, lk));
+        }
+        self.ctx.badan.push_str(&format!("{}:\n", lk));
+        self.ctx.buntu = false;
+        let r = self.ekspresi(b);
+        self.simpan(&p, &Ty::Log, &r.reg);
+        self.emit(&format!("br label %{}", lt));
+        self.ctx.badan.push_str(&format!("{}:\n", lt));
+        self.ctx.buntu = false;
+        let v = self.muat(&p, &Ty::Log);
+        Val {
+            reg: v,
+            ty: Ty::Log,
+        }
+    }
+
+    pub(super) fn lebar(&self, t: &Ty) -> u32 {
+        match t {
+            Ty::Bil | Ty::Nat => 64,
+            Ty::Bil32 => 32,
+            Ty::Bil8 | Ty::Nat8 | Ty::Huruf => 8,
+            Ty::Log => 1,
+            _ => 64,
+        }
+    }
+
+    pub(super) fn bertanda(&self, t: &Ty) -> bool {
+        matches!(t, Ty::Bil | Ty::Bil32 | Ty::Bil8)
+    }
+
+    pub(super) fn arits(&mut self, op: BinOp, a: &Val, b: &Val, baris: u32) -> Val {
+        let ty = a.ty.clone();
+        if ty == Ty::Pecah {
+            let ins = match op {
+                BinOp::Tambah => "fadd",
+                BinOp::Kurang => "fsub",
+                BinOp::Kali => "fmul",
+                BinOp::Bagi => "fdiv",
+                BinOp::Sisa => "frem",
+                _ => "fadd",
+            };
+            let r = self.tmp();
+            self.emit(&format!("{} = {} double {}, {}", r, ins, a.reg, b.reg));
+            return Val { reg: r, ty };
+        }
+        let w = self.lebar(&ty);
+        let t = self.llty(&ty);
+        let tanda = if self.bertanda(&ty) { "s" } else { "u" };
+        match op {
+            BinOp::Tambah | BinOp::Kurang | BinOp::Kali => {
+                let nm = match op {
+                    BinOp::Tambah => "add",
+                    BinOp::Kurang => "sub",
+                    _ => "mul",
+                };
+                if self.jaga_aktif() {
+                    let intr = format!("@llvm.{}{}.with.overflow.i{}", tanda, nm, w);
+                    let pr = self.tmp();
+                    self.emit(&format!(
+                        "{} = call {{ {}, i1 }} {}({} {}, {} {})",
+                        pr, t, intr, t, a.reg, t, b.reg
+                    ));
+                    let v = self.tmp();
+                    let ov = self.tmp();
+                    self.emit(&format!("{} = extractvalue {{ {}, i1 }} {}, 0", v, t, pr));
+                    self.emit(&format!("{} = extractvalue {{ {}, i1 }} {}, 1", ov, t, pr));
+                    let aman = self.tmp();
+                    self.emit(&format!("{} = xor i1 {}, true", aman, ov));
+                    self.jaga(&aman, 1, baris);
+                    Val { reg: v, ty }
+                } else {
+                    // `--bebas-jaga`: luber sudah dibuktikan mustahil, jadi
+                    // `nsw`/`nuw` sah dan membantu optimasi. Di `takaman`
+                    // luber tidak terbukti: bungkus (seperti penafsir),
+                    // jangan jadikan poison.
+                    let flag = if self.takaman > 0 {
+                        String::new()
+                    } else {
+                        format!(" n{}w", tanda)
+                    };
+                    let r = self.tmp();
+                    self.emit(&format!(
+                        "{} = {}{} {} {}, {}",
+                        r, nm, flag, t, a.reg, b.reg
+                    ));
+                    Val { reg: r, ty }
+                }
+            }
+            BinOp::Bagi | BinOp::Sisa => {
+                let nol = self.tmp();
+                self.emit(&format!("{} = icmp ne {} {}, 0", nol, t, b.reg));
+                self.jaga_selalu(&nol, 3, baris);
+                if self.bertanda(&ty) {
+                    let mn = format!(
+                        "{}",
+                        if w == 64 {
+                            i64::MIN
+                        } else if w == 32 {
+                            i32::MIN as i64
+                        } else {
+                            i8::MIN as i64
+                        }
+                    );
+                    let c1 = self.tmp();
+                    let c2 = self.tmp();
+                    let c3 = self.tmp();
+                    self.emit(&format!("{} = icmp eq {} {}, {}", c1, t, a.reg, mn));
+                    self.emit(&format!("{} = icmp eq {} {}, -1", c2, t, b.reg));
+                    self.emit(&format!("{} = and i1 {}, {}", c3, c1, c2));
+                    let aman = self.tmp();
+                    self.emit(&format!("{} = xor i1 {}, true", aman, c3));
+                    self.jaga_selalu(&aman, 1, baris);
+                }
+                let ins = if op == BinOp::Bagi {
+                    if self.bertanda(&ty) {
+                        "sdiv"
+                    } else {
+                        "udiv"
+                    }
+                } else if self.bertanda(&ty) {
+                    "srem"
+                } else {
+                    "urem"
+                };
+                let r = self.tmp();
+                self.emit(&format!("{} = {} {} {}, {}", r, ins, t, a.reg, b.reg));
+                Val { reg: r, ty }
+            }
+            BinOp::GeserKiri | BinOp::GeserKanan => {
+                let ins = match op {
+                    BinOp::GeserKiri => "shl",
+                    _ if self.bertanda(&ty) => "ashr",
+                    _ => "lshr",
+                };
+                if self.jaga_aktif() {
+                    let c = self.tmp();
+                    self.emit(&format!("{} = icmp ult {} {}, {}", c, t, b.reg, w));
+                    self.jaga(&c, 4, baris);
+                    let r = self.tmp();
+                    self.emit(&format!("{} = {} {} {}, {}", r, ins, t, a.reg, b.reg));
+                    return Val { reg: r, ty };
+                }
+                // Tanpa penjaga, geser >= lebar adalah poison di LLVM. Hitung
+                // di domain i64 seperti penafsir: jumlah geser di luar 0..64
+                // menghasilkan 0, sisanya dipotong ke lebar tipe.
+                let perluas = if self.bertanda(&ty) { "sext" } else { "zext" };
+                let (a64, b64) = if w == 64 {
+                    (a.reg.clone(), b.reg.clone())
+                } else {
+                    let x = self.tmp();
+                    let y = self.tmp();
+                    self.emit(&format!("{} = {} {} {} to i64", x, perluas, t, a.reg));
+                    self.emit(&format!("{} = {} {} {} to i64", y, perluas, t, b.reg));
+                    (x, y)
+                };
+                let sah = self.tmp();
+                let q = self.tmp();
+                let r64 = self.tmp();
+                let hasil64 = self.tmp();
+                self.emit(&format!("{} = icmp ult i64 {}, 64", sah, b64));
+                self.emit(&format!("{} = select i1 {}, i64 {}, i64 0", q, sah, b64));
+                self.emit(&format!("{} = {} i64 {}, {}", r64, ins, a64, q));
+                self.emit(&format!(
+                    "{} = select i1 {}, i64 {}, i64 0",
+                    hasil64, sah, r64
+                ));
+                if w == 64 {
+                    return Val { reg: hasil64, ty };
+                }
+                let r = self.tmp();
+                self.emit(&format!("{} = trunc i64 {} to {}", r, hasil64, t));
+                Val { reg: r, ty }
+            }
+            _ => Val {
+                reg: "0".into(),
+                ty,
+            },
+        }
+    }
+
+    pub(super) fn konversi(&mut self, v: Val, ty: &Ty, baris: u32) -> Val {
+        let asal = v.ty.clone();
+        if asal == *ty {
+            return v;
+        }
+        if asal == Ty::Pecah || *ty == Ty::Pecah {
+            let r = self.tmp();
+            if asal == Ty::Pecah {
+                let t = self.llty(ty);
+                let tanda = if self.bertanda(ty) {
+                    "fptosi"
+                } else {
+                    "fptoui"
+                };
+                if self.jaga_aktif() {
+                    let (lo, atas) = match ty {
+                        Ty::Bil => (i64::MIN as f64, 9223372036854775808.0),
+                        Ty::Bil32 => (i32::MIN as f64, 2147483648.0),
+                        Ty::Bil8 => (-128.0, 128.0),
+                        Ty::Nat => (0.0, 18446744073709551616.0),
+                        Ty::Nat8 | Ty::Huruf => (0.0, 256.0),
+                        Ty::Log => (0.0, 2.0),
+                        _ => (i64::MIN as f64, 9223372036854775808.0),
+                    };
+                    let ord = self.tmp();
+                    let bawah = self.tmp();
+                    let atasr = self.tmp();
+                    let a = self.tmp();
+                    let b = self.tmp();
+                    self.emit(&format!("{} = fcmp ord double {}, {}", ord, v.reg, v.reg));
+                    self.emit(&format!("{} = fcmp oge double {}, {:.1}", bawah, v.reg, lo));
+                    self.emit(&format!(
+                        "{} = fcmp olt double {}, {:.1}",
+                        atasr, v.reg, atas
+                    ));
+                    self.emit(&format!("{} = and i1 {}, {}", a, ord, bawah));
+                    self.emit(&format!("{} = and i1 {}, {}", b, a, atasr));
+                    self.jaga(&b, 1, baris);
+                    self.emit(&format!("{} = {} double {} to {}", r, tanda, v.reg, t));
+                } else if self.takaman > 0 {
+                    // `fptosi` di luar jangkauan adalah poison. Seperti
+                    // penafsir: jenuh ke i128 (NaN -> 0), lalu potong.
+                    let x = self.tmp();
+                    self.emit(&format!(
+                        "{} = call i128 @llvm.fptosi.sat.i128.f64(double {})",
+                        x, v.reg
+                    ));
+                    self.emit(&format!("{} = trunc i128 {} to {}", r, x, t));
+                } else {
+                    self.emit(&format!("{} = {} double {} to {}", r, tanda, v.reg, t));
+                }
+            } else {
+                let t = self.llty(&asal);
+                let tanda = if self.bertanda(&asal) {
+                    "sitofp"
+                } else {
+                    "uitofp"
+                };
+                self.emit(&format!("{} = {} {} {} to double", r, tanda, t, v.reg));
+            }
+            return Val {
+                reg: r,
+                ty: ty.clone(),
+            };
+        }
+        let wa = self.lebar(&asal);
+        let wt = self.lebar(ty);
+        let ta = self.llty(&asal);
+        let tt = self.llty(ty);
+        // Bertanda <-> tak bertanda pada lebar sama, atau pelebaran dari
+        // bertanda ke tak bertanda: nilai sah hanya bila bit tandanya nol.
+        let beda_tanda = self.bertanda(&asal) != self.bertanda(ty);
+        if self.jaga_aktif() && beda_tanda && (wt == wa || (wt > wa && self.bertanda(&asal))) {
+            let c = self.tmp();
+            self.emit(&format!("{} = icmp sge {} {}, 0", c, ta, v.reg));
+            self.jaga(&c, 1, baris);
+        }
+        let r = self.tmp();
+        match wt.cmp(&wa) {
+            std::cmp::Ordering::Greater => {
+                let op = if self.bertanda(&asal) { "sext" } else { "zext" };
+                self.emit(&format!("{} = {} {} {} to {}", r, op, ta, v.reg, tt));
+            }
+            std::cmp::Ordering::Less => {
+                if self.jaga_aktif() {
+                    let extended = if wa >= 64 {
+                        v.reg.clone()
+                    } else {
+                        let t = self.tmp();
+                        let op = if self.bertanda(&asal) { "sext" } else { "zext" };
+                        self.emit(&format!("{} = {} {} {} to i64", t, op, ta, v.reg));
+                        t
+                    };
+                    let (lo, hi) = batas(ty);
+                    let c3 = self.tmp();
+                    if wa >= 64 && !self.bertanda(&asal) {
+                        self.emit(&format!("{} = icmp ule i64 {}, {}", c3, extended, hi));
+                    } else {
+                        let c1 = self.tmp();
+                        let c2 = self.tmp();
+                        self.emit(&format!("{} = icmp sge i64 {}, {}", c1, extended, lo));
+                        self.emit(&format!("{} = icmp sle i64 {}, {}", c2, extended, hi));
+                        self.emit(&format!("{} = and i1 {}, {}", c3, c1, c2));
+                    }
+                    self.jaga(&c3, 1, baris);
+                }
+                self.emit(&format!("{} = trunc {} {} to {}", r, ta, v.reg, tt));
+            }
+            std::cmp::Ordering::Equal => {
+                self.emit(&format!("{} = bitcast {} {} to {}", r, ta, v.reg, tt));
+            }
+        }
+        Val {
+            reg: r,
+            ty: ty.clone(),
+        }
+    }
+}
+
+pub(super) fn batas(t: &Ty) -> (i64, i64) {
+    match t {
+        Ty::Bil => (i64::MIN, i64::MAX),
+        Ty::Bil32 => (i32::MIN as i64, i32::MAX as i64),
+        Ty::Bil8 => (i8::MIN as i64, i8::MAX as i64),
+        Ty::Nat => (0, i64::MAX),
+        Ty::Nat8 => (0, u8::MAX as i64),
+        Ty::Huruf => (0, u8::MAX as i64),
+        Ty::Log => (0, 1),
+        _ => (i64::MIN, i64::MAX),
+    }
+}
