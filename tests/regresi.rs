@@ -4547,3 +4547,81 @@ fungsi utama() -> bil {
     );
     assert_eq!(k, "1 2 2\n1 9\n");
 }
+
+#[test]
+fn pembersih_bersama_kembali_henti_lanjut_aman_di_asan() {
+    // `kembali`, `henti`, dan `lanjut` melompat ke blok pembersih bersama
+    // yang membebaskan semua lokal ber-heap; slot yang belum diisi, sudah
+    // dipindah, atau sudah keluar cakupan harus nol agar tidak dibebaskan
+    // dua kali atau dibebaskan sebagai sampah.
+    let program = r#"
+struk Kantong { isi: Daftar<bil>, n: bil }
+
+fungsi f(c: bil) -> bil {
+    ubah a: Daftar<bil> = daftar();
+    a.tambah(1);
+    jika c == 0 { kembali panjang(a) }
+    ubah b: Daftar<bil> = daftar();
+    b.tambah(2);
+    b.tambah(3);
+    jika c == 1 { kembali panjang(b) }
+    tetap pindah = a;
+    jika c == 2 { kembali panjang(pindah) + 10 }
+    ubah isi0: Daftar<bil> = daftar();
+    isi0.tambah(5);
+    ubah k = Kantong { isi: isi0, n: 4 };
+    jika c == 3 { kembali k.n + 1 }
+    tetap isi = k.isi;
+    kembali panjang(isi) + panjang(b) + 100
+}
+
+fungsi g(n: bil) -> bil {
+    ubah total: bil = 0;
+    untuk i dari 0 sampai n {
+        ubah d: Daftar<bil> = daftar();
+        d.tambah(i);
+        jika i % 3 == 0 { lanjut }
+        ubah e: Daftar<bil> = daftar();
+        e.tambah(i);
+        e.tambah(i);
+        jika i == 7 { henti }
+        untuk j dari 0 sampai 3 {
+            ubah x: Daftar<bil> = daftar();
+            x.tambah(j);
+            jika j == 1 { lanjut }
+            jika j == 2 { henti }
+            total = total + panjang(x);
+        }
+        jika i == 5 {
+            tetap ambil_e = e;
+            total = total + panjang(ambil_e);
+            lanjut
+        }
+        total = total + panjang(d) + panjang(e);
+    }
+    ubah k: bil = 0;
+    selama k < 10 {
+        k = k + 1;
+        ubah w: Daftar<bil> = daftar();
+        w.tambah(k);
+        jika k == 2 { lanjut }
+        jika k == 6 { kembali total + k }
+        total = total + panjang(w);
+    }
+    kembali total
+}
+
+fungsi utama() {
+    untuk c dari 0 sampai 5 {
+        cetak(f(c));
+    }
+    cetak(g(10));
+    cetak(g(4));
+}
+"#;
+    let tafsir = sama_di_dua_mesin("pembersih-bersama", program);
+    assert_eq!(tafsir.trim(), "1\n2\n11\n5\n103\n103\n25\n22");
+    if let Some(k) = jalankan_asan("pembersih-bersama-asan", program) {
+        assert_eq!(k, tafsir);
+    }
+}

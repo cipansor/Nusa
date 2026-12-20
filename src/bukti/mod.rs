@@ -11,7 +11,10 @@ use std::process::{Command, Stdio};
 mod ekspresi;
 mod pengulangan;
 mod pernyataan;
+mod peta;
 mod z3;
+
+use peta::{Pc, Peta};
 
 use pengulangan::{ada_lompat, ditugaskan};
 
@@ -107,13 +110,27 @@ struct Nl {
     konstan: Option<i128>,
 }
 
-type Env = HashMap<String, Nl>;
+type Env = Peta<Nl>;
 
 struct Vc<'a> {
     sema: &'a Sema,
     prog: &'a Prog,
+    /// Indeks fungsi program menurut nama.
+    indeks_fungsi: &'a HashMap<String, usize>,
     fungsi: &'a Fungsi,
-    decl: Vec<String>,
+    /// Skrip SMT-LIB2 bertahap untuk seluruh fungsi: deklarasi, definisi,
+    /// penjaga kondisi jalur, dan pemeriksaan tiap tugas, urut pembuatan.
+    skrip: String,
+    /// Simbol yang dideklarasikan `segar` (untuk contoh penyangkal).
+    simbol: HashSet<String>,
+    /// Fungsi tak tertafsir yang sudah dideklarasikan.
+    fungsi_smt: HashSet<String>,
+    /// Definisi konstanta segar (`c` -> suku), untuk memperjelas deskripsi
+    /// tugas dan contoh penyangkal.
+    arti: HashMap<String, String>,
+    nomor_penjaga: u32,
+    /// Simbol yang dilaporkan bila tugas ke-i gagal.
+    simbol_tugas: Vec<Vec<String>>,
     tugas: Vec<Tugas>,
     catatan: Vec<String>,
     versi: HashMap<String, u32>,
@@ -134,6 +151,12 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
         tidak_diketahui: 0,
         dilewati: 0,
     };
+    let indeks_fungsi: HashMap<String, usize> = prog
+        .fungsi
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.nama.clone(), i))
+        .collect();
     for f in &prog.fungsi {
         if f.luar {
             continue;
@@ -167,8 +190,14 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
         let mut vc = Vc {
             sema,
             prog,
+            indeks_fungsi: &indeks_fungsi,
             fungsi: f,
-            decl: Vec::new(),
+            skrip: String::new(),
+            simbol: HashSet::new(),
+            fungsi_smt: HashSet::new(),
+            arti: HashMap::new(),
+            nomor_penjaga: 0,
+            simbol_tugas: Vec::new(),
             tugas: Vec::new(),
             catatan: Vec::new(),
             versi: HashMap::new(),
@@ -257,12 +286,96 @@ impl Vc<'_> {
             .collect();
         let s = format!("{}_{}", bersih, *v);
         let srt = sort(ty);
-        self.decl.push(format!("(declare-fun {} () {})", s, srt));
+        self.deklarasi(&s, srt);
         if matches!(ty, Ty::Array(_, _) | Ty::Irisan(_)) {
             let l = format!("{}_len", s);
-            self.decl.push(format!("(declare-fun {} () Int)", l));
+            self.deklarasi(&l, "Int");
         }
         s
+    }
+
+    fn deklarasi(&mut self, nama: &str, srt: &str) {
+        self.skrip
+            .push_str(&format!("(declare-fun {} () {})\n", nama, srt));
+        self.simbol.insert(nama.to_string());
+    }
+
+    /// Ikat suku tak-atomik ke konstanta segar dengan definisi global
+    /// `(= c suku)`. Nilai variabel di lingkungan selalu atomik, sehingga
+    /// suku tidak tumbuh berlipat lewat penugasan dan penggabungan jalur
+    /// (dulu `jika` berurutan menggandakan suku `ite` tiap kali).
+    fn definisi(&mut self, dasar: &str, ty: &Ty, suku: String) -> String {
+        if atomik(&suku) || suku.contains("forall") {
+            return suku;
+        }
+        let srt = match ty {
+            t if yg_bulat(t) => "Int",
+            Ty::Log => "Bool",
+            Ty::Array(d, _) | Ty::Irisan(d) if yg_bulat(d) || bool_ty(d) => sort(ty),
+            _ => return suku,
+        };
+        let v = self.versi.entry(format!("{}__d", dasar)).or_insert(0);
+        *v += 1;
+        let bersih: String = dasar
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let c = format!("{}__d{}", bersih, *v);
+        self.deklarasi(&c, srt);
+        self.skrip
+            .push_str(&format!("(assert (= {} {}))\n", c, suku));
+        self.arti.insert(c.clone(), suku);
+        c
+    }
+
+    /// Ganti konstanta segar di teks dengan definisinya selama hasilnya
+    /// tetap pendek (hanya untuk tampilan).
+    fn jelaskan(&self, teks: &str) -> String {
+        let mut hasil = teks.to_string();
+        for _ in 0..4 {
+            let mut berubah = false;
+            let mut baru = String::with_capacity(hasil.len());
+            let mut token = String::new();
+            let mut tutup = |token: &mut String, baru: &mut String| {
+                match self.arti.get(token.as_str()) {
+                    Some(d) if d.len() <= 80 => {
+                        baru.push_str(d);
+                        berubah = true;
+                    }
+                    _ => baru.push_str(token),
+                }
+                token.clear();
+            };
+            for c in hasil.chars() {
+                if c.is_alphanumeric() || c == '_' {
+                    token.push(c);
+                } else {
+                    tutup(&mut token, &mut baru);
+                    baru.push(c);
+                }
+            }
+            tutup(&mut token, &mut baru);
+            if !berubah || baru.len() > 200 {
+                break;
+            }
+            hasil = baru;
+        }
+        hasil
+    }
+
+    /// Nilai yang akan disimpan di lingkungan: suku dan panjangnya atomik.
+    fn simpan_atomik(&mut self, nama: &str, mut n: Nl) -> Nl {
+        n.term = self.definisi(nama, &n.ty.clone(), std::mem::take(&mut n.term));
+        if let Some(p) = n.panjang.take() {
+            n.panjang = Some(self.definisi(&format!("{}_panjang", nama), &Ty::Bil, p));
+        }
+        n
     }
 
     fn panj(&self, n: Nl) -> String {
@@ -361,8 +474,16 @@ impl Vc<'_> {
 #[derive(Clone)]
 struct Jalur {
     env: Env,
-    pc: Vec<String>,
+    pc: Pc,
     hidup: bool,
+}
+
+/// Simbol, angka, atau angka negatif `(- 5)`.
+fn atomik(s: &str) -> bool {
+    !s.starts_with('(')
+        || (s.starts_with("(- ")
+            && s.ends_with(')')
+            && s[3..s.len() - 1].bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn elemen(t: &Ty) -> Ty {
@@ -395,6 +516,8 @@ fn rentang_panjang(l: &str) -> String {
 }
 
 const MAKS_UNROLL: i128 = 64;
+/// Suku yang lebih panjang dari ini diikat ke konstanta segar.
+const BATAS_SUKU: usize = 256;
 const ANGGARAN_UNROLL: usize = 256;
 const BIAYA_MAKS: usize = ANGGARAN_UNROLL + 1;
 

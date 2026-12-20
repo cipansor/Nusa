@@ -71,14 +71,13 @@ impl Vc<'_> {
             }
         }
         for n in nama {
-            let Some(v) = j.env.get(&n).cloned() else {
+            let Some(mut v) = j.env.get(&n).cloned() else {
                 continue;
             };
             let sym = self.segar(&format!("{}__iter{}", n, suffix), &v.ty);
             j.pc.push(format!("(= {} {})", sym, v.term));
-            if let Some(v) = j.env.get_mut(&n) {
-                v.term = sym;
-            }
+            v.term = sym;
+            j.env.insert(n, v);
         }
     }
 

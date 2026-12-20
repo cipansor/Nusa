@@ -64,7 +64,18 @@ impl Vc<'_> {
         })
     }
 
+    /// Suku ekspresi. Suku yang panjang diikat ke konstanta segar agar
+    /// ekspresi bertingkat (`1 + 1 + ... + 1`) tidak membuat setiap kewajiban
+    /// bukti di dalamnya memuat salinan suku yang terus membesar.
     pub(super) fn eks(&mut self, e: &Expr, j: &mut Jalur) -> Nl {
+        let mut n = self.eks_dalam(e, j);
+        if n.term.len() > BATAS_SUKU {
+            n.term = self.definisi("e", &n.ty.clone(), std::mem::take(&mut n.term));
+        }
+        n
+    }
+
+    fn eks_dalam(&mut self, e: &Expr, j: &mut Jalur) -> Nl {
         let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
         match &e.kind {
             ExprKind::Bil(v) => Nl {
@@ -494,7 +505,9 @@ impl Vc<'_> {
         }
         let argv: Vec<String> = argv_nl.iter().map(|x| x.term.clone()).collect();
         let _ = &argv;
-        let (params, hasil, bisa) = match (&sig, self.prog.fungsi.iter().find(|f| f.nama == nama)) {
+        let prog = self.prog;
+        let cari_fungsi = |n: &str| self.indeks_fungsi.get(n).map(|&i| &prog.fungsi[i]);
+        let (params, hasil, bisa) = match (&sig, cari_fungsi(nama)) {
             (Some(s), Some(f)) => (
                 s.params.clone(),
                 s.hasil.clone(),
@@ -507,16 +520,18 @@ impl Vc<'_> {
             (None, _) => (vec![], hasil_ty.clone(), false),
         };
         let fnama = format!("f_{}_{}", nama, params.len());
-        let deklarasi = format!("(declare-fun {} (", fnama);
-        if !self.decl.iter().any(|d| d.starts_with(&deklarasi)) {
+        if self.fungsi_smt.insert(fnama.clone()) {
             let sargs: Vec<&str> = params
                 .iter()
                 .map(|p| if bool_ty(p) { "Bool" } else { "Int" })
                 .collect();
             let shasil = if bool_ty(&hasil) { "Bool" } else { "Int" };
-            let argsrt = format!(" ({})", sargs.join(" "));
-            self.decl
-                .push(format!("(declare-fun {}{} {})", fnama, argsrt, shasil));
+            self.skrip.push_str(&format!(
+                "(declare-fun {} ({}) {})\n",
+                fnama,
+                sargs.join(" "),
+                shasil
+            ));
         }
         let res = self.segar(&format!("{}_hasil", nama), &hasil);
         let panjang_hasil = match &hasil {
@@ -530,7 +545,7 @@ impl Vc<'_> {
         };
         if bisa {
             let mut jj = j.clone();
-            if let Some(f) = self.prog.fungsi.iter().find(|f| f.nama == *nama) {
+            if let Some(f) = self.indeks_fungsi.get(nama).map(|&i| &self.prog.fungsi[i]) {
                 for (p, v) in f.params.iter().zip(argv_nl.iter()) {
                     jj.env.insert(
                         p.nama.clone(),

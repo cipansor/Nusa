@@ -53,15 +53,36 @@ pub struct Codegen<'a> {
     takaman: u32,
 }
 
+/// Loop yang sedang diturunkan.
+#[derive(Clone)]
+struct LoopCtx {
+    /// Label lanjut (cek kondisi atau langkah penghitung).
+    lanjut: String,
+    /// Label setelah loop.
+    tamat: String,
+    /// Posisi `FnCtx::milik` saat loop dimulai: lokal sesudahnya
+    /// dideklarasikan di dalam badan loop.
+    mulai_milik: usize,
+    /// Blok pembersih bersama untuk `henti` dan `lanjut` (dibuat bila perlu).
+    blok_henti: Option<String>,
+    blok_lanjut: Option<String>,
+}
+
 struct FnCtx {
     alloca: String,
     badan: String,
     scope: Vec<HashMap<String, Lokal>>,
     buntu: bool,
-    loop_stack: Vec<(String, String, usize)>,
+    loop_stack: Vec<LoopCtx>,
     jangan_pindah: u32,
     hasil: Ty,
     nama: String,
+    /// Semua lokal fungsi ini yang memiliki memori heap, urut deklarasi.
+    /// Slotnya dinolkan di blok masuk dan setelah setiap pembebasan, jadi
+    /// membebaskan semuanya dari satu blok bersama selalu aman.
+    milik: Vec<Lokal>,
+    /// Label epilog bersama dan slot nilai kembali (dibuat bila perlu).
+    epilog: Option<(String, Option<String>)>,
 }
 
 impl FnCtx {
@@ -75,6 +96,8 @@ impl FnCtx {
             jangan_pindah: 0,
             hasil: Ty::Kosong,
             nama: String::new(),
+            milik: Vec::new(),
+            epilog: None,
         }
     }
 }
@@ -165,11 +188,152 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Bebaskan memori lokal lalu nolkan slotnya, sehingga pembebasan
+    /// berikutnya (blok bersama `kembali`/`henti`/`lanjut`) tidak ganda.
     fn bebas_lokal(&mut self, l: &Lokal) {
         if l.daftar {
             let v = self.muat(&l.ptr, &l.ty);
             self.bebas_nilai(&v, &l.ty.clone());
+            self.simpan(&l.ptr, &l.ty, "zeroinitializer");
         }
+    }
+
+    /// Blok pembersih bersama: bebaskan `milik[mulai..]` lalu lompat.
+    fn blok_bersih(&mut self, label: &str, mulai: usize, tujuan: &str) {
+        self.ctx.badan.push_str(&format!("{}:\n", label));
+        self.ctx.buntu = false;
+        let lok: Vec<Lokal> = self.ctx.milik[mulai..].to_vec();
+        for l in &lok {
+            self.bebas_lokal(l);
+        }
+        self.emit(&format!("br label %{}", tujuan));
+        self.ctx.buntu = true;
+    }
+
+    /// Tinggalkan loop terdalam lewat `henti` (`lanjut = false`) atau
+    /// `lanjut`. Lokal badan loop dibebaskan di satu blok bersama per loop,
+    /// jadi banyak `henti` tidak menggandakan kode pembebasan.
+    fn lompat_loop(&mut self, lanjut: bool) {
+        let Some(lp) = self.ctx.loop_stack.last().cloned() else {
+            return;
+        };
+        let tujuan = if self.ctx.milik.len() > lp.mulai_milik {
+            let ada = if lanjut {
+                &lp.blok_lanjut
+            } else {
+                &lp.blok_henti
+            };
+            match ada {
+                Some(l) => l.clone(),
+                None => {
+                    let l = self.lbl(if lanjut {
+                        "lanjut.bersih"
+                    } else {
+                        "henti.bersih"
+                    });
+                    if let Some(top) = self.ctx.loop_stack.last_mut() {
+                        if lanjut {
+                            top.blok_lanjut = Some(l.clone());
+                        } else {
+                            top.blok_henti = Some(l.clone());
+                        }
+                    }
+                    l
+                }
+            }
+        } else if lanjut {
+            lp.lanjut.clone()
+        } else {
+            lp.tamat.clone()
+        };
+        self.emit(&format!("br label %{}", tujuan));
+        self.ctx.buntu = true;
+    }
+
+    fn mulai_loop(&mut self, lanjut: &str, tamat: &str) {
+        let mulai_milik = self.ctx.milik.len();
+        self.ctx.loop_stack.push(LoopCtx {
+            lanjut: lanjut.to_string(),
+            tamat: tamat.to_string(),
+            mulai_milik,
+            blok_henti: None,
+            blok_lanjut: None,
+        });
+    }
+
+    /// Tutup loop terdalam: tulis blok pembersih bersamanya bila dipakai.
+    fn selesai_loop(&mut self) {
+        let Some(lp) = self.ctx.loop_stack.pop() else {
+            return;
+        };
+        if !self.ctx.buntu {
+            self.emit(&format!("br label %{}", lp.lanjut));
+            self.ctx.buntu = true;
+        }
+        if let Some(l) = &lp.blok_henti {
+            self.blok_bersih(l, lp.mulai_milik, &lp.tamat);
+        }
+        if let Some(l) = &lp.blok_lanjut {
+            self.blok_bersih(l, lp.mulai_milik, &lp.lanjut);
+        }
+    }
+
+    /// `kembali`: lewat epilog bersama bila fungsi memiliki lokal ber-heap,
+    /// supaya n `kembali` tidak masing-masing membebaskan n lokal.
+    fn kembali(&mut self, nilai: Option<Val>) {
+        if self.ctx.milik.is_empty() {
+            match nilai {
+                Some(v) => {
+                    let t = self.llty(&v.ty);
+                    self.emit(&format!("ret {} {}", t, v.reg));
+                }
+                None => self.emit("ret void"),
+            }
+            self.ctx.buntu = true;
+            return;
+        }
+        if self.ctx.epilog.is_none() {
+            let l = self.lbl("epilog");
+            let slot = (self.ctx.hasil != Ty::Kosong).then(|| {
+                let t = self.llty(&self.ctx.hasil.clone());
+                self.alloca(&t)
+            });
+            self.ctx.epilog = Some((l, slot));
+        }
+        let Some((label, slot)) = self.ctx.epilog.clone() else {
+            return;
+        };
+        if let (Some(v), Some(slot)) = (nilai, &slot) {
+            let hasil = self.ctx.hasil.clone();
+            self.simpan(slot, &hasil, &v.reg);
+        }
+        self.emit(&format!("br label %{}", label));
+        self.ctx.buntu = true;
+    }
+
+    fn tulis_epilog(&mut self) {
+        let Some((label, slot)) = self.ctx.epilog.take() else {
+            return;
+        };
+        self.ctx.badan.push_str(&format!("{}:\n", label));
+        self.ctx.buntu = false;
+        let lok: Vec<Lokal> = self.ctx.milik.clone();
+        for l in &lok {
+            if l.daftar {
+                let v = self.muat(&l.ptr, &l.ty);
+                self.bebas_nilai(&v, &l.ty.clone());
+            }
+        }
+        match slot {
+            Some(slot) => {
+                let hasil = self.ctx.hasil.clone();
+                let t = self.llty(&hasil);
+                let v = self.muat(&slot, &hasil);
+                self.emit(&format!("ret {} {}", t, v));
+            }
+            None => self.emit("ret void"),
+        }
+        self.ctx.buntu = true;
     }
 
     /// Bebaskan lokal pada cakupan `mulai..` tanpa mem-pop-nya. Dipakai pada
@@ -210,6 +374,16 @@ impl<'a> Codegen<'a> {
     }
 
     fn ikat(&mut self, nama: &str, l: Lokal) {
+        if l.daftar {
+            // Nolkan di blok masuk: blok pembersih bersama boleh membebaskan
+            // lokal yang belum diinisialisasi pada jalur tertentu.
+            let t = self.llty(&l.ty);
+            self.ctx.alloca.push_str(&format!(
+                "  store {} zeroinitializer, {}* {}\n",
+                t, t, l.ptr
+            ));
+            self.ctx.milik.push(l.clone());
+        }
         self.ctx
             .scope
             .last_mut()
@@ -391,13 +565,14 @@ impl<'a> Codegen<'a> {
             self.stmt(s);
         }
         if !self.ctx.buntu {
-            self.bebas_lingkup_dari(0);
             if f.hasil == Ty::Kosong {
-                self.emit("ret void");
+                self.kembali(None);
             } else {
+                self.bebas_lingkup_dari(0);
                 self.emit("unreachable");
             }
         }
+        self.tulis_epilog();
         self.ctx.scope.clear();
         self.tutup_blok();
         let ret = self.llty(&f.hasil);

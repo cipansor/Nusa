@@ -2,58 +2,103 @@
 
 use super::*;
 
+/// Kepala skrip: logika, model, batas waktu lunak per pemeriksaan.
+const KEPALA: &str = "(set-logic ALL)\n(set-option :produce-models true)\n(set-option :timeout 8000)\n(set-option :smt.arith.solver 6)\n";
+
+/// Batas keras tanpa keluaran dari Z3 (per pemeriksaan) sebelum prosesnya
+/// dihentikan. `:timeout` di skrip hanya batas lunak pemecah.
+const BATAS_DIAM: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Simbol yang ditampilkan paling banyak per contoh penyangkal.
+const MAKS_SIMBOL_MODEL: usize = 16;
+
 impl Vc<'_> {
-    pub(super) fn tugas(
-        &mut self,
-        deskripsi: String,
-        baris: u32,
-        harus: String,
-        asumsi: &[String],
-    ) {
-        let skrip = self.skrip(&harus, asumsi);
-        let (hasil, model) = jalankan_z3(&skrip);
+    /// Catat kewajiban bukti: `harus` berlaku di bawah kondisi jalur `pc`.
+    /// Pemeriksaan ditulis ke skrip fungsi dan diputuskan sekaligus saat
+    /// fungsi selesai dieksekusi (satu proses Z3 per fungsi, inkremental).
+    pub(super) fn tugas(&mut self, deskripsi: String, baris: u32, harus: String, pc: &Pc) {
+        let penjaga = self.penjaga(pc);
+        let k = self.tugas.len();
+        let simbol = self.simbol_model(&harus);
+        let deskripsi = self.jelaskan(&deskripsi);
+        self.skrip
+            .push_str(&format!("(echo \"@{}\")\n(push 1)\n", k));
+        if penjaga != "true" {
+            self.skrip.push_str(&format!("(assert {})\n", penjaga));
+        }
+        self.skrip
+            .push_str(&format!("(assert (not {}))\n(check-sat)\n", harus));
+        if !simbol.is_empty() {
+            self.skrip
+                .push_str(&format!("(get-value ({}))\n", simbol.join(" ")));
+        }
+        self.skrip.push_str("(pop 1)\n");
+        self.simbol_tugas.push(simbol);
         self.tugas.push(Tugas {
             deskripsi,
             baris,
-            hasil,
-            model,
+            hasil: Hasil::TidakDiketahui,
+            model: None,
         });
     }
 
-    pub(super) fn skrip(&self, harus: &str, asumsi: &[String]) -> String {
-        let mut s = String::new();
-        s.push_str("(set-logic ALL)\n");
-        s.push_str("(set-option :produce-models true)\n");
-        s.push_str("(set-option :timeout 8000)\n");
-        s.push_str("(set-option :smt.arith.solver 6)\n");
-        for d in &self.decl {
-            s.push_str(d);
-            s.push('\n');
-        }
-        let mut pre = asumsi.to_vec();
-        pre.retain(|x| x != "true");
-        if pre.is_empty() {
-            s.push_str("(assert (not ");
-            s.push_str(harus);
-            s.push_str("))\n");
-        } else {
-            s.push_str("(assert (not (=> (and ");
-            for a in &pre {
-                s.push_str(a);
-                s.push(' ');
+    /// Simbol yang ditampilkan bila `harus` gagal: simbol di dalamnya, lalu
+    /// simbol di definisi konstanta segar yang dipakainya.
+    fn simbol_model(&self, harus: &str) -> Vec<String> {
+        let mut hasil: Vec<String> = Vec::new();
+        let mut antre = vec![harus.to_string()];
+        while let Some(teks) = antre.pop() {
+            for t in teks.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
+                if hasil.len() >= MAKS_SIMBOL_MODEL {
+                    return hasil;
+                }
+                if !self.simbol.contains(t) || hasil.iter().any(|x| x == t) {
+                    continue;
+                }
+                hasil.push(t.to_string());
+                if let Some(d) = self.arti.get(t) {
+                    antre.push(d.clone());
+                }
             }
-            s.push_str(") ");
-            s.push_str(harus);
-            s.push_str(")))\n");
         }
-        s.push_str("(check-sat)\n(get-model)\n");
-        s
+        hasil
+    }
+
+    /// Nama literal penjaga kondisi jalur; simbol yang belum dikirim ditulis
+    /// ke skrip lebih dulu (`g_i => g_induk /\ isi_i`).
+    pub(super) fn penjaga(&mut self, pc: &Pc) -> String {
+        let mut nomor = self.nomor_penjaga;
+        let skrip = &mut self.skrip;
+        let g = pc.penjaga(&mut nomor, |n, induk, isi| {
+            skrip.push_str(&format!("(declare-const g{} Bool)\n", n));
+            match induk {
+                Some(i) => skrip.push_str(&format!("(assert (=> g{} (and g{} {})))\n", n, i, isi)),
+                None => skrip.push_str(&format!("(assert (=> g{} {}))\n", n, isi)),
+            }
+        });
+        self.nomor_penjaga = nomor;
+        g
+    }
+
+    /// Putuskan semua tugas fungsi ini dengan satu proses Z3.
+    fn putuskan(&mut self) {
+        if self.tugas.is_empty() {
+            return;
+        }
+        let mut skrip = String::with_capacity(KEPALA.len() + self.skrip.len());
+        skrip.push_str(KEPALA);
+        skrip.push_str(&self.skrip);
+        let hasil = jalankan_z3(&skrip, self.tugas.len());
+        for (t, (h, m)) in self.tugas.iter_mut().zip(hasil) {
+            t.hasil = h;
+            t.model = m;
+        }
     }
 
     pub(super) fn jalankan(&mut self) -> HasilFungsi {
         let f = self.fungsi;
         let mut env = Env::new();
-        let mut pc: Vec<String> = Vec::new();
+        let mut pc = Pc::default();
         for p in &f.params {
             let s = self.segar(&p.nama, &p.ty);
             let panjang = match &p.ty {
@@ -99,6 +144,9 @@ impl Vc<'_> {
         self.spek_selesai(lama_spek);
         let badan = f.badan.clone();
         self.blok(&badan, &mut j);
+        if self.lewat.is_none() {
+            self.putuskan();
+        }
         HasilFungsi {
             nama: f.nama.clone(),
             tugas: std::mem::take(&mut self.tugas),
@@ -108,72 +156,171 @@ impl Vc<'_> {
     }
 }
 
-pub(super) fn jalankan_z3(skrip: &str) -> (Hasil, Option<String>) {
+/// Jalankan skrip inkremental dan baca hasil `n` pemeriksaan. Tiap
+/// pemeriksaan diawali penanda `@k`, sehingga galat Z3 di antara perintah
+/// (mis. suku yang tidak dimodelkan) tidak menggeser hasil tugas lain.
+pub(super) fn jalankan_z3(skrip: &str, n: usize) -> Vec<(Hasil, Option<String>)> {
+    let mut hasil = vec![(Hasil::TidakDiketahui, None); n];
     if std::env::var("NUSA_SMT").is_ok() {
         errln!("{}", skrip);
     }
     // Query dikirim lewat pipa. Tidak ada berkas sementara yang bisa diganti
     // pengguna lokal lain sebelum dibaca Z3.
     let Some(z3) = crate::kompilasi::alat::z3() else {
-        return (
-            Hasil::TidakDiketahui,
-            Some("z3 tidak ditemukan di PATH".into()),
-        );
+        for h in &mut hasil {
+            h.1 = Some("z3 tidak ditemukan di PATH".into());
+        }
+        return hasil;
     };
-    // `:timeout` di skrip hanya batas lunak pemecah; `-T:` adalah batas
-    // keras proses agar VC patologis tidak menggantung `nusa bukti`.
     let mut anak = match Command::new(z3)
-        .args(["-smt2", "-in", "-T:30"])
+        .args(["-smt2", "-in"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
     {
         Ok(a) => a,
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "nusa: tidak dapat menjalankan z3: {}", e);
-            return (Hasil::TidakDiketahui, None);
+            return hasil;
         }
     };
     // Tulis di utas terpisah: skrip besar melebihi penyangga pipa, dan Z3
-    // bisa mulai menulis keluaran sebelum selesai membaca (deadlock).
+    // mulai menulis keluaran sebelum selesai membaca (deadlock).
     let penulis = anak.stdin.take().map(|mut masuk| {
         let skrip = skrip.to_string();
-        std::thread::spawn(move || masuk.write_all(skrip.as_bytes()))
+        std::thread::spawn(move || {
+            let _ = masuk.write_all(skrip.as_bytes());
+        })
     });
-    let anak = anak.wait_with_output();
-    if let Some(Ok(Err(e))) = penulis.map(|p| p.join()) {
-        if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = writeln!(std::io::stderr(), "nusa: gagal menulis query Z3: {}", e);
+    // Baca baris lewat utas lain agar Z3 yang macet dapat dihentikan.
+    let (kirim, terima) = std::sync::mpsc::channel::<String>();
+    let pembaca = anak.stdout.take().map(|keluar| {
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for baris in std::io::BufReader::new(keluar).lines() {
+                let Ok(baris) = baris else { break };
+                if kirim.send(baris).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    let mut kini: Option<usize> = None;
+    let mut model = String::new();
+    // Galat Z3 di dalam blok pemeriksaan (pada tujuan atau penjaganya)
+    // membuat hasilnya tidak dapat dipercaya: tugas itu "tidak diketahui".
+    let mut galat: Option<String> = None;
+    let mut ada_hasil = false;
+    loop {
+        match terima.recv_timeout(BATAS_DIAM) {
+            Ok(baris) => {
+                let b = baris.trim();
+                if let Some(k) = b.strip_prefix('@').and_then(|k| k.parse::<usize>().ok()) {
+                    selesaikan_model(&mut hasil, kini, &mut model);
+                    kini = (k < n).then_some(k);
+                    galat = None;
+                    ada_hasil = false;
+                    continue;
+                }
+                let Some(k) = kini else { continue };
+                if ada_hasil {
+                    if hasil[k].0 == Hasil::Gagal && !b.starts_with("(error") {
+                        model.push_str(b);
+                        model.push(' ');
+                    }
+                    continue;
+                }
+                let h = match b {
+                    "unsat" => (Hasil::Terbukti, None),
+                    "sat" => (Hasil::Gagal, None),
+                    "unknown" | "timeout" => (Hasil::TidakDiketahui, Some("z3: unknown".into())),
+                    _ => {
+                        if b.starts_with("(error") && galat.is_none() {
+                            galat = Some(b.to_string());
+                        }
+                        continue;
+                    }
+                };
+                ada_hasil = true;
+                hasil[k] = match galat.take() {
+                    Some(g) => (Hasil::TidakDiketahui, Some(g)),
+                    None => h,
+                };
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let _ = anak.kill();
+                if let (Some(k), false) = (kini, ada_hasil) {
+                    hasil[k] = (
+                        Hasil::TidakDiketahui,
+                        Some("z3 melewati batas waktu".into()),
+                    );
+                }
+                break;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    match anak {
-        Ok(keluaran) => {
-            let teks = String::from_utf8_lossy(&keluaran.stdout).to_string();
-            let baris1 = teks.lines().next().unwrap_or("").trim().to_string();
-            if baris1 == "unsat" {
-                (Hasil::Terbukti, None)
-            } else if baris1 == "sat" {
-                let model: String = teks
-                    .lines()
-                    .skip(1)
-                    .take(16)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .replace("(define-fun ", "")
-                    .replace(" () ", " = ")
-                    .replace(['(', ')'], " ");
-                (Hasil::Gagal, Some(model.trim().to_string()))
-            } else {
-                (
-                    Hasil::TidakDiketahui,
-                    Some(teks.lines().take(3).collect::<Vec<_>>().join(" ")),
-                )
+    selesaikan_model(&mut hasil, kini, &mut model);
+    let _ = anak.kill();
+    let _ = anak.wait();
+    if let Some(p) = penulis {
+        let _ = p.join();
+    }
+    if let Some(p) = pembaca {
+        let _ = p.join();
+    }
+    hasil
+}
+
+/// `((x_1 5) (y_2 (- 3)))` menjadi `x_1 = 5, y_2 = -3`.
+fn selesaikan_model(
+    hasil: &mut [(Hasil, Option<String>)],
+    kini: Option<usize>,
+    model: &mut String,
+) {
+    let teks = std::mem::take(model);
+    let Some(k) = kini else { return };
+    if hasil[k].0 != Hasil::Gagal {
+        return;
+    }
+    let isi = teks.trim();
+    let isi = isi
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(isi);
+    let mut pasangan = Vec::new();
+    let mut tingkat = 0i32;
+    let mut mulai = None;
+    for (i, c) in isi.char_indices() {
+        match c {
+            '(' => {
+                if tingkat == 0 {
+                    mulai = Some(i + 1);
+                }
+                tingkat += 1;
             }
+            ')' => {
+                tingkat -= 1;
+                if tingkat == 0 {
+                    if let Some(m) = mulai.take() {
+                        let p = isi[m..i].trim();
+                        if let Some((nama, nilai)) = p.split_once(char::is_whitespace) {
+                            let nilai = nilai.trim();
+                            let nilai =
+                                match nilai.strip_prefix("(- ").and_then(|s| s.strip_suffix(')')) {
+                                    Some(angka) => format!("-{}", angka),
+                                    None => nilai.to_string(),
+                                };
+                            pasangan.push(format!("{} = {}", nama, nilai));
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
-        Err(e) => {
-            let _ = writeln!(std::io::stderr(), "nusa: z3 gagal: {}", e);
-            (Hasil::TidakDiketahui, None)
-        }
+    }
+    if !pasangan.is_empty() {
+        hasil[k].1 = Some(pasangan.join(", "));
     }
 }

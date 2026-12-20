@@ -59,6 +59,7 @@ impl Vc<'_> {
                 if let Some(frame) = self.bayang.last_mut() {
                     frame.insert(nama.clone());
                 }
+                let n = self.simpan_atomik(nama, n);
                 j.env.insert(nama.clone(), n);
             }
             Stmt::Tugas { target, nilai, .. } => match &target.kind {
@@ -77,6 +78,7 @@ impl Vc<'_> {
                             }
                         }
                     }
+                    let n = self.simpan_atomik(nama, n);
                     j.env.insert(nama.clone(), n);
                 }
                 ExprKind::Indeks { dasar, indeks } => {
@@ -101,6 +103,7 @@ impl Vc<'_> {
                             panjang: dasar_n.panjang.clone(),
                             konstan: None,
                         };
+                        let baru = self.simpan_atomik(nama, baru);
                         j.env.insert(nama.clone(), baru);
                     }
                 }
@@ -120,7 +123,7 @@ impl Vc<'_> {
                 if let Some(l) = lain {
                     self.blok(l, &mut b);
                 }
-                *j = self.gabung(&k.term, a, b);
+                *j = self.gabung(&k.term, &j.pc, a, b);
             }
             Stmt::Selama {
                 kond,
@@ -358,7 +361,11 @@ impl Vc<'_> {
         }
     }
 
-    pub(super) fn gabung(&mut self, k: &str, a: Jalur, b: Jalur) -> Jalur {
+    /// Gabungkan dua jalur yang bercabang dari kondisi `asal` pada kondisi
+    /// `k`. Hanya variabel yang berbeda yang diproses, dan nilai gabungan
+    /// diikat ke konstanta segar, jadi biayanya sebanding dengan perubahan
+    /// di kedua cabang, bukan dengan ukuran lingkungan atau panjang jalur.
+    pub(super) fn gabung(&mut self, k: &str, asal: &Pc, a: Jalur, b: Jalur) -> Jalur {
         match (a.hidup, b.hidup) {
             (true, false) => a,
             (false, true) => b,
@@ -368,82 +375,83 @@ impl Vc<'_> {
                 hidup: false,
             },
             (true, true) => {
-                let mut env = Env::new();
+                let mut env = a.env.clone();
                 let mut panjang_pc = Vec::new();
-                for (nama, na) in &a.env {
-                    if let Some(nb) = b.env.get(nama) {
-                        let term = if na.term == nb.term {
-                            na.term.clone()
-                        } else {
-                            format!("(ite {} {} {})", k, na.term, nb.term)
-                        };
-                        let panjang = match (&na.panjang, &nb.panjang) {
-                            (Some(pa), Some(pb)) if pa == pb => Some(pa.clone()),
-                            (Some(pa), Some(pb)) => Some(format!("(ite {} {} {})", k, pa, pb)),
-                            (Some(pa), None) => match &nb.ty {
-                                Ty::Irisan(_) => {
-                                    let l = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
-                                    panjang_pc.push(rentang_panjang(&l));
-                                    Some(format!("(ite {} {} {})", k, pa, l))
-                                }
-                                Ty::Array(_, n) => Some(n.to_string()),
-                                _ => None,
-                            },
-                            (None, Some(pb)) => match &na.ty {
-                                Ty::Irisan(_) => {
-                                    let l = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
-                                    panjang_pc.push(rentang_panjang(&l));
-                                    Some(format!("(ite {} {} {})", k, l, pb))
-                                }
-                                Ty::Array(_, n) => Some(n.to_string()),
-                                _ => None,
-                            },
-                            (None, None) => match (&na.ty, &nb.ty) {
-                                (Ty::Irisan(_), Ty::Irisan(_)) => {
-                                    let la = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
-                                    let lb = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
-                                    panjang_pc.push(rentang_panjang(&la));
-                                    panjang_pc.push(rentang_panjang(&lb));
-                                    Some(format!("(ite {} {} {})", k, la, lb))
-                                }
-                                (Ty::Array(_, n), _) | (_, Ty::Array(_, n)) => Some(n.to_string()),
-                                _ => None,
-                            },
-                        };
-                        env.insert(
-                            nama.clone(),
-                            Nl {
-                                term,
-                                ty: na.ty.clone(),
-                                panjang,
-                                konstan: if na.konstan == nb.konstan {
-                                    na.konstan
-                                } else {
-                                    None
-                                },
-                            },
-                        );
+                for nama in Peta::beda(&a.env, &b.env) {
+                    let (Some(na), Some(nb)) = (a.env.get(&nama), b.env.get(&nama)) else {
+                        // Hanya di `a`: sudah ada di `env`. Hanya di `b`:
+                        // binding lokal cabang itu, tidak terlihat di luar.
+                        continue;
+                    };
+                    let term = if na.term == nb.term {
+                        na.term.clone()
                     } else {
-                        env.insert(nama.clone(), na.clone());
-                    }
+                        let ite = format!("(ite {} {} {})", k, na.term, nb.term);
+                        self.definisi(&nama, &na.ty, ite)
+                    };
+                    let gabung_panjang = |vc: &mut Self, pa: &str, pb: &str| {
+                        vc.definisi(
+                            &format!("{}_panjang", nama),
+                            &Ty::Bil,
+                            format!("(ite {} {} {})", k, pa, pb),
+                        )
+                    };
+                    let panjang = match (&na.panjang, &nb.panjang) {
+                        (Some(pa), Some(pb)) if pa == pb => Some(pa.clone()),
+                        (Some(pa), Some(pb)) => Some(gabung_panjang(self, pa, pb)),
+                        (Some(pa), None) => match &nb.ty {
+                            Ty::Irisan(_) => {
+                                let l = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
+                                panjang_pc.push(rentang_panjang(&l));
+                                Some(gabung_panjang(self, pa, &l))
+                            }
+                            Ty::Array(_, n) => Some(n.to_string()),
+                            _ => None,
+                        },
+                        (None, Some(pb)) => match &na.ty {
+                            Ty::Irisan(_) => {
+                                let l = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
+                                panjang_pc.push(rentang_panjang(&l));
+                                Some(gabung_panjang(self, &l, pb))
+                            }
+                            Ty::Array(_, n) => Some(n.to_string()),
+                            _ => None,
+                        },
+                        (None, None) => match (&na.ty, &nb.ty) {
+                            (Ty::Irisan(_), Ty::Irisan(_)) => {
+                                let la = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
+                                let lb = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
+                                panjang_pc.push(rentang_panjang(&la));
+                                panjang_pc.push(rentang_panjang(&lb));
+                                Some(gabung_panjang(self, &la, &lb))
+                            }
+                            (Ty::Array(_, n), _) | (_, Ty::Array(_, n)) => Some(n.to_string()),
+                            _ => None,
+                        },
+                    };
+                    let nl = Nl {
+                        term,
+                        ty: na.ty.clone(),
+                        panjang,
+                        konstan: if na.konstan == nb.konstan {
+                            na.konstan
+                        } else {
+                            None
+                        },
+                    };
+                    env.insert(nama, nl);
                 }
-                let mut pc = Vec::new();
-                for x in &a.pc {
-                    if b.pc.contains(x) {
-                        pc.push(x.clone());
-                    }
+                // asal /\ ((k /\ jalur a) \/ (~k /\ jalur b)): penjaga tiap
+                // cabang sudah memuat seluruh kondisinya sampai akar.
+                let mut pc = asal.clone();
+                if !(a.pc.sama(asal) && b.pc.sama(asal)) {
+                    let ga = self.penjaga(&a.pc);
+                    let gb = self.penjaga(&b.pc);
+                    pc.push(format!("(or {} {})", ga, gb));
                 }
-                for x in &a.pc {
-                    if !b.pc.contains(x) {
-                        pc.push(format!("(=> {} {})", k, x));
-                    }
+                for x in panjang_pc {
+                    pc.push(x);
                 }
-                for x in &b.pc {
-                    if !a.pc.contains(x) {
-                        pc.push(format!("(=> (not {}) {})", k, x));
-                    }
-                }
-                pc.extend(panjang_pc);
                 Jalur {
                     env,
                     pc,

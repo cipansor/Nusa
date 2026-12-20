@@ -102,15 +102,9 @@ impl<'a> Codegen<'a> {
                 self.emit(&format!("br i1 {}, label %{}, label %{}", k.reg, lb, le));
                 self.ctx.badan.push_str(&format!("{}:\n", lb));
                 self.ctx.buntu = false;
-                let kedalaman = self.ctx.scope.len();
-                self.ctx
-                    .loop_stack
-                    .push((lc.clone(), le.clone(), kedalaman));
+                self.mulai_loop(&lc, &le);
                 self.blok(badan);
-                self.ctx.loop_stack.pop();
-                if !self.ctx.buntu {
-                    self.emit(&format!("br label %{}", lc));
-                }
+                self.selesai_loop();
                 self.ctx.badan.push_str(&format!("{}:\n", le));
                 self.ctx.buntu = false;
             }
@@ -140,7 +134,6 @@ impl<'a> Codegen<'a> {
                 self.emit(&format!("br i1 {}, label %{}, label %{}", c, lb, le));
                 self.ctx.badan.push_str(&format!("{}:\n", lb));
                 self.ctx.buntu = false;
-                let kedalaman = self.ctx.scope.len();
                 self.masuk();
                 self.ikat(
                     nama,
@@ -150,17 +143,12 @@ impl<'a> Codegen<'a> {
                         daftar: false,
                     },
                 );
-                self.ctx
-                    .loop_stack
-                    .push((ls.clone(), le.clone(), kedalaman));
+                self.mulai_loop(&ls, &le);
                 for s in &badan.stmts {
                     self.stmt(s);
                 }
-                self.ctx.loop_stack.pop();
                 self.keluar();
-                if !self.ctx.buntu {
-                    self.emit(&format!("br label %{}", ls));
-                }
+                self.selesai_loop();
                 self.ctx.badan.push_str(&format!("{}:\n", ls));
                 self.ctx.buntu = false;
                 let i2 = self.muat(&p, &Ty::Bil);
@@ -206,7 +194,6 @@ impl<'a> Codegen<'a> {
                 let el = self.muat(&ep, &elemen);
                 let lp = self.alloca(&et);
                 self.simpan(&lp, &elemen, &el);
-                let kedalaman = self.ctx.scope.len();
                 self.masuk();
                 self.ikat(
                     nama,
@@ -216,17 +203,12 @@ impl<'a> Codegen<'a> {
                         daftar: false,
                     },
                 );
-                self.ctx
-                    .loop_stack
-                    .push((ls.clone(), le.clone(), kedalaman));
+                self.mulai_loop(&ls, &le);
                 for s in &badan.stmts {
                     self.stmt(s);
                 }
-                self.ctx.loop_stack.pop();
                 self.keluar();
-                if !self.ctx.buntu {
-                    self.emit(&format!("br label %{}", ls));
-                }
+                self.selesai_loop();
                 self.ctx.badan.push_str(&format!("{}:\n", ls));
                 self.ctx.buntu = false;
                 let i5 = self.muat(&p, &Ty::Bil);
@@ -238,19 +220,8 @@ impl<'a> Codegen<'a> {
                 self.ctx.buntu = false;
             }
             Stmt::Kembali(nilai, _) => {
-                match nilai {
-                    Some(e) => {
-                        let v = self.ekspresi_pindah(e);
-                        let t = self.llty(&v.ty);
-                        self.bebas_lingkup_dari(0);
-                        self.emit(&format!("ret {} {}", t, v.reg));
-                    }
-                    None => {
-                        self.bebas_lingkup_dari(0);
-                        self.emit("ret void");
-                    }
-                }
-                self.ctx.buntu = true;
+                let v = nilai.as_ref().map(|e| self.ekspresi_pindah(e));
+                self.kembali(v);
             }
             Stmt::Tegas { kond, pesan, span } => {
                 let k = self.ekspresi(kond);
@@ -273,20 +244,8 @@ impl<'a> Codegen<'a> {
             Stmt::Ekspresi(e) => {
                 self.ekspresi(e);
             }
-            Stmt::Henti(_) => {
-                if let Some((_, le, kedalaman)) = self.ctx.loop_stack.last().cloned() {
-                    self.bebas_lingkup_dari(kedalaman);
-                    self.emit(&format!("br label %{}", le));
-                    self.ctx.buntu = true;
-                }
-            }
-            Stmt::Lanjut(_) => {
-                if let Some((lc, _, kedalaman)) = self.ctx.loop_stack.last().cloned() {
-                    self.bebas_lingkup_dari(kedalaman);
-                    self.emit(&format!("br label %{}", lc));
-                    self.ctx.buntu = true;
-                }
-            }
+            Stmt::Henti(_) => self.lompat_loop(false),
+            Stmt::Lanjut(_) => self.lompat_loop(true),
             Stmt::Cocok {
                 nilai,
                 kasus,
