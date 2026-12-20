@@ -933,9 +933,16 @@ impl Generator<'_> {
                 if wadah.is_empty() {
                     return self.deklarasi();
                 }
-                let w = self.r.pilih(&wadah).nama.clone();
+                let pilihan = self.r.pilih(&wadah);
+                let w = pilihan.nama.clone();
+                // Kadang diiterasi lewat pinjaman (`&w`): penafsir dulu
+                // mengulang koleksi kosong untuk pinjaman tempat.
+                let pinjam = !pilihan.rujuk
+                    && matches!(pilihan.ty, T::Larik | T::Daftar)
+                    && self.r.peluang(30);
                 let e = self.baru("e");
-                self.baris(&format!("untuk {} dalam {} {{", e, w));
+                let amp = if pinjam { "&" } else { "" };
+                self.baris(&format!("untuk {} dalam {}{} {{", e, amp, w));
                 // Wadah yang sedang diiterasi tidak boleh diubah di badan.
                 let lama = self.kunci(&w);
                 self.lingkup.push(vec![Var {

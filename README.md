@@ -809,7 +809,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # unit, 176 regresi, skala, diferensial, dan fuzz
+cargo test                 # unit, 177 regresi, skala, diferensial, dan fuzz
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -842,7 +842,7 @@ benih baru.
 test result: ok. 17 passed; 0 failed          (unit)
 test result: ok. 1 passed; 0 failed           (diferensial)
 test result: ok. 2 passed; 0 failed           (fuzz)
-test result: ok. 176 passed; 0 failed         (regresi)
+test result: ok. 177 passed; 0 failed         (regresi)
 test result: ok. 10 passed; 0 failed          (skala)
 ringkasan uji: 60 lulus, 0 gagal
 ```

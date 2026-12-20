@@ -127,7 +127,10 @@ impl<'a> Mesin<'a> {
                 wadah: sumber,
                 badan,
             } => {
+                // `untuk x dalam &s.medan` menghasilkan pinjaman tempat;
+                // ikuti sampai ke koleksinya.
                 let w = self.eks(sumber)?;
+                let w = self.ikut_ref(w)?;
                 let (data, mulai, panjang) = match &w {
                     Nilai::Larik(d) | Nilai::Daftar(d) => (d.clone(), 0, self.isi(d)?.len()),
                     Nilai::Irisan {
@@ -139,7 +142,7 @@ impl<'a> Mesin<'a> {
                         let bytes: Vec<Nilai> = t.bytes().map(|b| Nilai::Bulat(b as i64)).collect();
                         (wadah(bytes), 0, t.len())
                     }
-                    _ => (wadah(Vec::new()), 0, 0),
+                    _ => return Err(self.mati("nilai ini tidak dapat diulang")),
                 };
                 for i in 0..panjang {
                     self.langkah()?;

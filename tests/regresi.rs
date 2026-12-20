@@ -4756,3 +4756,43 @@ fungsi utama() { cetak(uji(1, 2)) }
     let keluar = teks_keluar(&o);
     assert!(o.status.success(), "{keluar}{}", teks_galat(&o));
 }
+
+#[test]
+fn untuk_dalam_pinjaman_medan_sama_di_dua_mesin() {
+    // Penafsir dulu mengulang koleksi kosong untuk `&s.medan` (pinjaman
+    // tempat), sehingga jumlahnya 0 sementara biner benar.
+    let k = sama_di_dua_mesin(
+        "untuk-pinjaman-medan",
+        r#"
+struk A { d: Daftar<bil>, l: [bil; 3], n: bil }
+struk B { a: A, k: bil }
+fungsi jl(x: &[bil; 3]) -> bil { ubah s: bil = 0; untuk v dalam x { s = s + v; } kembali s }
+fungsi jd(x: &Daftar<bil>) -> bil { ubah s: bil = 0; untuk v dalam x { s = s + v; } kembali s }
+fungsi ji(x: [bil]) -> bil { ubah s: bil = 0; untuk v dalam x { s = s + v; } kembali s }
+fungsi lewat(b: &B) -> bil {
+    ubah s: bil = 0;
+    untuk v dalam &b.a.d { s = s + v; }
+    untuk v dalam &b.a.l { s = s + v * 10; }
+    s = s + jd(&b.a.d) + jl(&b.a.l) + b.a.d.panjang() + b.a.d[0] + b.a.l[2];
+    kembali s
+}
+fungsi ubah_dalam(b: &ubah B) {
+    b.a.l[0] = 9;
+    b.k = b.k + 1;
+}
+fungsi utama() -> bil {
+    ubah d: Daftar<bil> = daftar();
+    d.tambah(1); d.tambah(2); d.tambah(3);
+    ubah b = B { a: A { d: d, l: [4, 5, 6], n: 0 }, k: 0 };
+    cetak(lewat(&b))
+    ubah_dalam(&ubah b);
+    cetak(lewat(&b), " ", b.k)
+    cetak(ji(&b.a.l), " ", ji(&b.a.d), " ", ji(b.a.l))
+    tetap r = &b.a;
+    untuk v dalam &r.d { cetak(v) }
+    kembali 0
+}
+"#,
+    );
+    assert_eq!(k, "187\n242 1\n20 6 20\n1\n2\n3\n");
+}
