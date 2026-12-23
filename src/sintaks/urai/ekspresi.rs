@@ -131,7 +131,8 @@ impl Pengurai<'_> {
             ExprKind::Uner(_, a)
             | ExprKind::Medan { dasar: a, .. }
             | ExprKind::Alamat { dasar: a, .. }
-            | ExprKind::Sebagai { nilai: a, .. } => self.tinggi_eks(a),
+            | ExprKind::Sebagai { nilai: a, .. }
+            | ExprKind::Ulang { nilai: a, .. } => self.tinggi_eks(a),
             ExprKind::Panggil { args, .. } | ExprKind::ArrayLit(args) => {
                 let mut t = 0;
                 for a in args {
@@ -154,6 +155,38 @@ impl Pengurai<'_> {
         let t = anak.saturating_add(1);
         self.tinggi.insert(e.id, t);
         t
+    }
+
+    /// Sisa `[nilai; N]` setelah titik koma.
+    fn larik_ulang(&mut self, awal: Span, nilai: Expr) -> Expr {
+        let n = match self.intip().clone() {
+            Tok::Bil(v) if v > 0 => {
+                self.maju();
+                v as usize
+            }
+            _ => {
+                let sp = self.intip_span();
+                self.diag.push(Diagnostik::galat(
+                    self.berkas,
+                    sp,
+                    "jumlah ulangan pada `[nilai; N]` haruslah angka bulat positif; untuk jumlah yang baru diketahui saat jalan, pakai `Daftar<T>`".into(),
+                    "E0113",
+                ));
+                if self.intip() != &Tok::RBracket {
+                    self.ekspresi_terkurung();
+                }
+                1
+            }
+        };
+        let akhir = self.harap(Tok::RBracket, "akhir larik").unwrap_or(awal);
+        Expr {
+            id: self.id_baru(),
+            span: awal.gabung(&akhir),
+            kind: ExprKind::Ulang {
+                nilai: Box::new(nilai),
+                n,
+            },
+        }
     }
 
     /// Laporkan dan lompati sisa pernyataan bila `e` melampaui
@@ -600,6 +633,9 @@ impl Pengurai<'_> {
                 if !self.makan(&Tok::RBracket) {
                     loop {
                         isi.push(self.ekspresi_terkurung());
+                        if isi.len() == 1 && self.makan(&Tok::TitikKoma) {
+                            return self.larik_ulang(sp, isi.remove(0));
+                        }
                         if !self.makan(&Tok::Koma) {
                             break;
                         }

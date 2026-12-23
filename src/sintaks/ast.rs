@@ -177,10 +177,43 @@ impl Expr {
             ExprKind::Uner(_, a)
             | ExprKind::Medan { dasar: a, .. }
             | ExprKind::Alamat { dasar: a, .. }
-            | ExprKind::Sebagai { nilai: a, .. } => a.tanpa_panggilan(),
+            | ExprKind::Sebagai { nilai: a, .. }
+            | ExprKind::Ulang { nilai: a, .. } => a.tanpa_panggilan(),
             ExprKind::StrukLit { medan, .. } => medan.iter().all(|(_, m)| m.tanpa_panggilan()),
             ExprKind::Varian { muatan, .. } => muatan.iter().all(|m| m.tanpa_panggilan()),
             ExprKind::ArrayLit(isi) => isi.iter().all(Expr::tanpa_panggilan),
+        }
+    }
+
+    /// Panggil `f` untuk ekspresi ini dan semua anaknya. Kedalaman ekspresi
+    /// dibatasi pengurai, jadi rekursi aman.
+    pub fn telusuri<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        f(self);
+        match &self.kind {
+            ExprKind::Bil(_)
+            | ExprKind::Huruf(_)
+            | ExprKind::Pecah(_)
+            | ExprKind::Teks(_)
+            | ExprKind::Log(_)
+            | ExprKind::Var(_) => {}
+            ExprKind::Biner(_, a, b)
+            | ExprKind::Indeks {
+                dasar: a,
+                indeks: b,
+            } => {
+                a.telusuri(f);
+                b.telusuri(f);
+            }
+            ExprKind::Uner(_, a)
+            | ExprKind::Medan { dasar: a, .. }
+            | ExprKind::Alamat { dasar: a, .. }
+            | ExprKind::Sebagai { nilai: a, .. }
+            | ExprKind::Ulang { nilai: a, .. } => a.telusuri(f),
+            ExprKind::Panggil { args, .. } | ExprKind::ArrayLit(args) => {
+                args.iter().for_each(|x| x.telusuri(f))
+            }
+            ExprKind::StrukLit { medan, .. } => medan.iter().for_each(|(_, m)| m.telusuri(f)),
+            ExprKind::Varian { muatan, .. } => muatan.iter().for_each(|m| m.telusuri(f)),
         }
     }
 }
@@ -225,6 +258,11 @@ pub enum ExprKind {
         muatan: Option<Box<Expr>>,
     },
     ArrayLit(Vec<Expr>),
+    /// `[nilai; n]`: `nilai` dievaluasi sekali lalu disalin `n` kali.
+    Ulang {
+        nilai: Box<Expr>,
+        n: usize,
+    },
 }
 
 #[derive(Clone, Debug)]

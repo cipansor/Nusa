@@ -294,7 +294,7 @@ fn substitusi_alias(prog: &mut Prog) {
                 eks(a, map);
                 eks(b, map);
             }
-            ExprKind::Uner(_, a) => eks(a, map),
+            ExprKind::Uner(_, a) | ExprKind::Ulang { nilai: a, .. } => eks(a, map),
             ExprKind::Panggil { args, .. } | ExprKind::ArrayLit(args) => {
                 for a in args {
                     eks(a, map);
@@ -317,10 +317,16 @@ fn substitusi_alias(prog: &mut Prog) {
             ExprKind::Varian {
                 muatan: Some(m), ..
             } => eks(m, map),
-            ExprKind::Varian { muatan: None, .. } => {}
-            _ => {}
+            ExprKind::Varian { muatan: None, .. }
+            | ExprKind::Var(_)
+            | ExprKind::Bil(_)
+            | ExprKind::Huruf(_)
+            | ExprKind::Pecah(_)
+            | ExprKind::Teks(_)
+            | ExprKind::Log(_) => {}
         }
     }
+    // Tanpa `_`: pernyataan baru yang lupa ditelusuri menjadi galat kompilasi.
     fn blok(b: &mut Block, map: &HashMap<String, Ty>) {
         for s in &mut b.stmts {
             match s {
@@ -386,8 +392,8 @@ fn substitusi_alias(prog: &mut Prog) {
                         blok(b, map);
                     }
                 }
-                Stmt::Blok(b) => blok(b, map),
-                _ => {}
+                Stmt::Blok(b) | Stmt::Takaman(b) => blok(b, map),
+                Stmt::Kembali(None, _) | Stmt::Henti(_) | Stmt::Lanjut(_) => {}
             }
         }
     }
@@ -399,6 +405,9 @@ fn substitusi_alias(prog: &mut Prog) {
             p.ty = res(&p.ty, &map, 0);
         }
         f.hasil = res(&f.hasil, &map, 0);
+        for k in f.perlu.iter_mut().chain(&mut f.jamin) {
+            eks(k, &map);
+        }
         blok(&mut f.badan, &map);
     }
     for s in &mut prog.struk {

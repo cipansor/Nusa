@@ -62,7 +62,7 @@ fn penafsir_dan_biner_setara_pada_program_acak() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(2026);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("diferensial");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("diferensial-{benih}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut r = umum::Acak::baru(benih);

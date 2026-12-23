@@ -181,6 +181,12 @@ pub fn program(r: &mut Acak) -> String {
     g.keluar.push_str(
         "fungsi tumbuh(l: &ubah Daftar<Titik>) -> bil {\n    untuk i dalam 0..9 { tambah(l, l[0]) }\n    kembali 1\n}\n\n",
     );
+    // Pinjaman per medan dan per elemen: dua medan satu struk dipakai sekaligus.
+    g.keluar.push_str(
+        "struk Gudang { a: Daftar<bil>, b: Daftar<bil>, t: Titik, u: [Titik; 2], n: bil }\n\n\
+         fungsi isi_dua(p: &ubah Daftar<bil>, q: &ubah Daftar<bil>, e: bil) -> bil {\n    p.tambah(e);\n    q.tambah(panjang(p));\n    kembali panjang(q)\n}\n\n\
+         fungsi timpa(p: &ubah Titik, q: Titik) -> bil {\n    p.x = q.y sebagai bil;\n    p.z[1] = q.z[0];\n    kembali q.x\n}\n\n",
+    );
     let n_fungsi = g.r.bawah(4);
     for _ in 0..n_fungsi {
         g.fungsi_acak();
@@ -339,6 +345,9 @@ impl Generator<'_> {
     /// Literal larik; larik panjang kebanyakan berisi konstanta, kadang
     /// seluruhnya (menjadi data global di biner).
     fn literal_deret(&mut self, d: usize) -> String {
+        if self.r.peluang(35) {
+            return format!("[{}; {}]", self.eks(T::Bil, d + 1), self.panjang);
+        }
         let tetap = self.r.peluang(30);
         let isi: Vec<String> = (0..self.panjang)
             .map(|i| {
@@ -913,10 +922,52 @@ impl Generator<'_> {
         self.baris("}");
     }
 
+    /// Pinjaman medan dan elemen: `g.a.tambah(..)`, `f(&ubah g.a, &ubah g.b)`,
+    /// `tetap r = &ubah g.u[1]` sambil medan lain tetap dipakai.
+    fn pinjam_medan(&mut self) {
+        let g = self.baru("g");
+        let (t, u) = (self.eks(T::Struk, 1), self.eks(T::Struk, 1));
+        self.baris(&format!(
+            "ubah {g} = Gudang {{ a: daftar(), b: daftar(), t: {t}, u: [{u}; 2], n: 3 }};"
+        ));
+        self.baris(&format!("{g}.a.tambah(7);"));
+        for _ in 0..2 + self.r.bawah(4) {
+            let e = self.eks(T::Bil, 1);
+            let i = self.r.bawah(2);
+            let baris = match self.r.bawah(10) {
+                0 => format!("{g}.a.tambah({e});"),
+                1 => format!("{g}.b.tambah({g}.a[0] % 9 + panjang({g}.b));"),
+                2 => format!("{g}.n = isi_dua(&ubah {g}.a, &ubah {g}.b, {e});"),
+                3 => format!("{g}.n = timpa(&ubah {g}.t, {g}.u[{i}]);"),
+                4 => format!("{g}.n = timpa(&ubah {g}.u[{i}], {g}.t);"),
+                5 => format!("{g}.n = timpa(&ubah {g}.u[{i}], {g}.u[{}]);", 1 - i),
+                6 => format!(
+                    "untuk x dalam {g}.a {{ {g}.b.tambah(x); {g}.n = x % 7 + panjang({g}.b) }}"
+                ),
+                7 => format!(
+                    "jika benar {{ tetap r = &ubah {g}.a; {g}.b.tambah(1); r.tambah({e}); {g}.n = r[0]; r[0] = {i} }}"
+                ),
+                8 => format!(
+                    "jika benar {{ tetap r = &ubah {g}.u[{i}]; r.x = {g}.n; {g}.t.z[1] = 5; r.z[2] = {g}.t.z[1] }}"
+                ),
+                _ => format!(
+                    "jika benar {{ tetap r = &ubah {g}; r.b.tambah(r.n); r.u[{i}].x = {e}; r.n = timpa(&ubah r.t, r.u[{i}]) }}"
+                ),
+            };
+            self.baris(&baris);
+        }
+        self.baris(&format!("untuk x dalam {g}.a {{ tulis(x, \" \") }}"));
+        self.baris(&format!("untuk x dalam &{g}.b {{ tulis(x, \" \") }}"));
+        self.baris(&format!(
+            "cetak({g}.n, \" \", {g}.t.x, \" \", {g}.t.z[1], \" \", {g}.u[0].x, \" \", {g}.u[1].z[1], \" \", {g}.u[0] == {g}.u[1])"
+        ));
+    }
+
     fn stmt(&mut self, d: usize) {
-        match self.r.bawah(26) {
+        match self.r.bawah(27) {
             24 => self.lewat_pinjaman(),
             25 => self.daftar_struk(),
+            26 => self.pinjam_medan(),
             0..=2 => self.deklarasi(),
             3 | 4 => {
                 // Penugasan ke variabel, medan, atau elemen.

@@ -55,13 +55,16 @@ impl<'a> Mesin<'a> {
             let s = match arg {
                 Arg::Sel(p) => Nilai::Kotak(self.sel_argumen(p)?),
                 Arg::Nilai { e, irisan } => {
-                    let v = self.eks(e)?;
+                    let mut v = self.eks(e)?;
                     if *irisan {
                         // Larik yang diteruskan sebagai nilai disalin, sama
                         // seperti kode terkompilasi; `&d` / `&a` berbagi
                         // wadah pemiliknya tanpa salinan.
                         let v = match v {
-                            Nilai::Larik(_) => salin(&v),
+                            Nilai::Larik(_) => {
+                                miliki(&mut v);
+                                v
+                            }
                             lain => self.ikut_ref(lain)?,
                         };
                         match v {
@@ -76,7 +79,8 @@ impl<'a> Mesin<'a> {
                             lain => lain,
                         }
                     } else {
-                        salin(&v)
+                        miliki(&mut v);
+                        v
                     }
                 }
             };
@@ -95,7 +99,8 @@ impl<'a> Mesin<'a> {
     }
 
     pub(super) fn sel_daftar(&self, c: &Sel, nama: &str) -> Hasil<Wadah> {
-        match self.baca_sel(c)? {
+        let v = self.baca_sel(c)?;
+        match self.ikut_ref(v)? {
             Nilai::Daftar(d) => Ok(d),
             _ => Err(self.mati(format!("`{}` memerlukan `Daftar<T>`", nama))),
         }
@@ -138,8 +143,7 @@ impl<'a> Mesin<'a> {
             Bawaan::Daftar => Ok(Nilai::Daftar(wadah(Vec::new()))),
             Bawaan::Tambah { sel, nilai } => {
                 let c = self.sel_argumen(sel)?;
-                let v = self.eks(nilai)?;
-                let v = salin(&v);
+                let v = self.eks_milik(nilai)?;
                 let d = self.sel_daftar(&c, "tambah")?;
                 self.isi_ubah(&d)?.push(v);
                 Ok(Nilai::Kosong)
@@ -152,8 +156,7 @@ impl<'a> Mesin<'a> {
             } => {
                 let c = self.sel_argumen(sel)?;
                 let i = self.eks_i(indeks)?;
-                let v = self.eks(nilai)?;
-                let v = salin(&v);
+                let v = self.eks_milik(nilai)?;
                 let d = self.sel_daftar(&c, "sisip")?;
                 let mut isi = self.isi_ubah(&d)?;
                 if i < 0 || i as u64 > isi.len() as u64 {

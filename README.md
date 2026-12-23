@@ -437,7 +437,16 @@ e.tambah(7); e.tambah(8);       // bentuk metode (penerima harus `ubah`)
 e.hapus(0);                     // menghapus elemen; setara hapus(&ubah e, 0)
 cetak(ambil(d, 0), panjang(d), e.panjang())
 cetak(jumlah(tabel), jumlah(&tabel), jumlah(&e))  // larik atau pinjaman daftar
+
+ubah saring = [benar; 1000001]; // satu nilai diulang sejuta kali
+ubah papan = [[0; 8]; 8];       // boleh bersarang
+papan[2][3] = 1;
 ```
+
+`[nilai; N]` membuat larik berisi `N` salinan `nilai`; `nilai` dievaluasi
+sekali, dan `N` berupa angka bulat positif (E0113). Satu nilai larik atau
+struk paling besar 8 MiB (E0203); untuk data yang lebih besar, atau yang
+panjangnya baru diketahui saat jalan, pakai `Daftar<T>`.
 
 Irisan `[T]` adalah pandangan hanya-baca ke elemen milik pihak lain:
 
@@ -450,6 +459,10 @@ Irisan `[T]` adalah pandangan hanya-baca ke elemen milik pihak lain:
   `Daftar<T>` (E0203), dan hanya parameter irisan yang boleh dikembalikan
   (E0371). Fungsi yang mengembalikan irisan tidak menerima pinjaman daftar
   (E0355), karena isi daftar dapat berpindah saat ditumbuhkan.
+- Variabel irisan dan larik berisi pinjaman boleh ditugaskan ulang selama
+  pemilik nilai barunya hidup setidaknya selama variabel itu. Kalau tidak
+  terjamin (mis. `a = [i]` di dalam loop, dengan `a: [bil]` dari luar loop),
+  ditolak dengan E0370.
 - Elemen dan medan dapat ditulis lewat pinjaman `&ubah`, misalnya
   `d[0].x = 40` atau `l[i] += 1` dengan `d: &ubah Daftar<Titik>`; lewat
   pinjaman baca `&` ditolak (E0306).
@@ -471,8 +484,17 @@ diubah, tidak dialokasikan, tidak perlu dibebaskan.
 
 Bentuk metode hanya mengubah gula sintaks: `d.tambah(x)` setara
 `tambah(&ubah d, x)`, `d.hapus(i)` setara `hapus(&ubah d, i)`, dan
-`d.panjang()` setara `panjang(d)`. Penerima yang tidak dideklarasikan `ubah`
-ditolak dengan `E0383`.
+`d.panjang()` setara `panjang(d)`. Penerima boleh berupa medan, elemen, atau
+pinjaman `&ubah`; yang tidak boleh diubah ditolak dengan `E0383`.
+
+```
+struk Kelas { siswa: Daftar<Siswa>, nilai: Daftar<bil>, jumlah: bil }
+
+fungsi catat(k: &ubah Kelas, n: bil) {
+    k.nilai.tambah(n);          // setara tambah(&ubah k.nilai, n)
+    k.jumlah += 1;
+}
+```
 
 Alias tipe dideklarasikan dengan `jenis Nama = Tipe;`; alias hanya nama lain
 untuk tipe yang sudah dikenal dan tidak membuat tipe nominal baru. Modul lain
@@ -537,6 +559,20 @@ bahasa. Yang ada hanya nilai, pinjaman, dan aturan pemilikannya:
    dan `Daftar<&ubah T>` tidak diizinkan. Dengan begitu tidak pernah ada dua
    jalan tulis ke data yang sama, termasuk saat sebuah loop `untuk` sedang
    membaca penyangga daftar.
+
+   Pinjaman dicatat **per medan**, jadi dua medan satu struk boleh dipakai
+   bersamaan. Semua elemen satu larik atau daftar dihitung sebagai satu
+   tempat:
+
+   ```
+   tukar(&ubah s.kiri, &ubah s.kanan)     // sah: medan berbeda
+   untuk x dalam s.d { s.jumlah += x }    // sah: hanya `s.d` yang dipinjam
+   untuk x dalam s.d { s.d.tambah(x) }    // ditolak: E0336
+   tukar(&ubah a[0], &ubah a[1])          // ditolak: E0333
+   ```
+
+   Pinjaman yang disimpan di dalam nilai lain (`[&a, &b]`, `Daftar<&T>`,
+   irisan) tetap dilacak: pemiliknya terkunci selama penyimpannya hidup.
 3. **Pemeriksaan batas.** Setiap `a[i]` punya kewajiban `0 <= i < panjang(a)`.
    Bila terbukti oleh Z3, penjaga dibuang. Bila tidak, penjaga tetap ada dan
    menghentikan program dengan pesan jelas (bukan *undefined behaviour*).
@@ -560,9 +596,10 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0320` | memakai nilai yang sudah dipindahkan |
 | `E0327` | operasi pada tipe yang tidak cocok |
 | `E0333` | peminjaman eksklusif ganda (termasuk pinjaman ulang `&ubah`) |
+| `E0336` | memakai atau mengubah tempat yang sedang dipinjam |
 | `E0355` | argumen tidak cocok dengan tipe parameter |
 | `E0358` | `daftar()` tanpa anotasi tipe |
-| `E0370` | menyalin atau memindahkan pinjaman `&ubah` ke tempat lain |
+| `E0370` | menyalin atau memindahkan pinjaman `&ubah` ke tempat lain, atau menyimpan pinjaman yang tidak terjamin hidup selama penyimpannya |
 | `E0371` | mengembalikan pinjaman atau irisan non-parameter (referensi menggantung) |
 | `E0372` | medan struk berisi pinjaman atau irisan |
 | `E0386` | tipe muatan varian belum didukung |
@@ -611,6 +648,11 @@ irisan) diterjemahkan menjadi **kondisi verifikasi** (VC) dalam SMT-LIB2:
   tidak dapat "membuktikan" sesuatu yang bergantung pada isinya;
   operasi yang belum dimodelkan sama sekali (mis. `sisip`/`hapus` pada
   `Daftar`) membuat fungsinya dilaporkan *dilewati*;
+* `&ubah x` yang diteruskan atau disimpan membuat isi `x` tidak diketahui lagi
+  (simbol segar), termasuk bila hanya satu medan atau elemennya yang dipinjam;
+* sisi kanan `dan`/`atau` diperlakukan sebagai cabang: kewajibannya boleh
+  memakai sisi kiri (`i < panjang(a) dan a[i] > 0`), dan faktanya tidak
+  bocor ke luar;
 * `jika`/`selain` memecah jalur (nilai digabung dengan `ite`);
 * loop rentang/koleksi dengan batas atau panjang tetap yang kecil dibuka per
   iterasi agar bukti luber dan indeks tidak kehilangan nilai awal; loop lain
@@ -783,6 +825,7 @@ dengan batas yang jelas alih-alih macet atau kehabisan tumpukan:
 | diagnostik | dicetak paling banyak 100, sisanya diringkas; saran "mungkin maksud Anda" hanya untuk 64 galat pertama dan nama ≤ 64 karakter |
 | struk/enumerasi besar, struk bersarang berbentuk DAG | sifat tipe (salin, heap, bermuatan) dimemo; siklus dicari dengan Tarjan; IR memakai satu fungsi bantu `@nusa.bebas.S`/`@nusa.sama.S` per struk sehingga ukurannya tidak berlipat |
 | suku SMT | suku lebih dari 256 karakter diikat ke konstanta segar; loop dibuka paling banyak 64 iterasi dengan anggaran 256 per fungsi |
+| nilai larik atau struk | maks. 8 MiB (`E0203`); IR untuk `[nilai; N]` berukuran tetap, tidak sebanding dengan `N` |
 | Z3 | 60 detik per fungsi dan anggaran total `NUSA_BUKTI_DETIK` (bawaan 300 detik); setelah habis, sisa kewajiban dilaporkan *tidak diketahui* |
 
 | `opt`/`llc` (super-linear terhadap ukuran satu fungsi) | IR di atas 512 KB hanya melewati pass linear per fungsi; fungsi di atas 30.000 baris IR atau 3.000 blok diturunkan tanpa optimasi (`optnone`) |
@@ -799,6 +842,10 @@ semenit menjadi ±1,7 detik; 20.000 nama salah ketik diperiksa dalam
 bersarang sedalam 25 dari 4,3 detik menjadi 4 ms (IR dari 15,7 MB menjadi
 8 KB); 400 `jika` berurutan di `nusa bukti` dari 93 detik menjadi ±10 ms.
 Uji `tests/skala.rs` mengunci semua batas ini dengan tenggat waktu.
+
+Variabel lokal hidup di tumpukan 256 MiB milik program. Fungsi yang seluruh
+variabel lariknya melebihi itu berhenti dengan pesan yang sama dengan rekursi
+terlalu dalam, bukan dengan kerusakan memori.
 
 ---
 
@@ -829,12 +876,11 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # unit, 186 regresi, skala, diferensial, dan fuzz
+cargo test                 # unit, 189 regresi, pinjaman, skala, dan tiga fuzz
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
-Dua uji berbasis program acak, tanpa dependensi luar, berbagi generator
-program bertipe di `tests/umum/`:
+Tiga uji berbasis program acak, tanpa dependensi luar:
 
 * **`tests/diferensial.rs`** — program acak yang sah dan pasti berhenti
   (fungsi, struk, larik, `Daftar`, loop, rujukan, `takaman`) dijalankan
@@ -844,13 +890,22 @@ program bertipe di `tests/umum/`:
   program hasil generator melewati urai, analisis, IR, VC SMT, dan penafsir
   berbatas langkah; tidak boleh ada yang panik atau macet. Ditambah masukan
   patologis (sarang sangat dalam, rantai `selain jika` panjang, Unicode).
+* **`tests/kesehatan_bukti.rs`** — verifier tidak boleh membuktikan hal yang
+  salah. Isi semua variabel direkam di satu titik program acak yang sungguh
+  dicapai, lalu verifier diminta membuktikan bahwa keadaan itu mustahil;
+  kalau ia berhasil, ada efek yang dilupakannya. Ditambah tabel program yang
+  melanggar penjaga saat jalan dan tidak boleh dinyatakan aman.
+
+`tests/pinjaman.rs` memuat tabel program sah dan tidak sah untuk aturan
+pinjaman; yang sah dijalankan di kedua mesin.
 
 Sesi panjang (benih dicetak agar temuan bisa diulang; program yang berbeda
-disimpan di `target/tmp/diferensial/beda*.ns`):
+disimpan di `target/tmp/diferensial-<benih>/beda*.ns`):
 
 ```bash
 NUSA_DIF_ITER=2000 NUSA_DIF_BENIH=7 cargo test --release --test diferensial -- --nocapture
 NUSA_FUZZ_ITER=200000 NUSA_FUZZ_BENIH=7 cargo test --release --test fuzz -- --nocapture
+NUSA_BUKTI_ITER=2000 NUSA_BUKTI_BENIH=7 cargo test --release --test kesehatan_bukti -- --nocapture
 ```
 
 CI di `.github/workflows/ci.yml` menjalankan format, Clippy, uji di Linux dan
@@ -862,8 +917,10 @@ benih baru.
 test result: ok. 19 passed; 0 failed          (unit)
 test result: ok. 1 passed; 0 failed           (diferensial)
 test result: ok. 2 passed; 0 failed           (fuzz)
-test result: ok. 186 passed; 0 failed         (regresi)
-test result: ok. 13 passed; 0 failed          (skala)
+test result: ok. 189 passed; 0 failed         (regresi)
+test result: ok. 8 passed; 0 failed           (pinjaman)
+test result: ok. 3 passed; 0 failed           (kesehatan_bukti)
+test result: ok. 16 passed; 0 failed          (skala)
 ringkasan uji: 60 lulus, 0 gagal
 ```
 
@@ -918,8 +975,8 @@ Yang **belum** (dan tidak diklaim ada):
 * pemilihan simbol per-modul dan impor selektif belum ada; semua deklarasi
   impor digabung ke satu ruang nama, dan benturan nama dilaporkan sebagai
   galat; impor melingkar diabaikan lewat penanda berkas yang sudah dimuat;
-* `&ubah T` hanya untuk meneruskan ke bawaan seperti `tambah` — belum ada
-  penulisan langsung lewat referensi (`*p = ...`);
+* menulis lewat `&ubah T` harus lewat medan, elemen, atau metode; mengganti
+  seluruh nilainya (`*p = ...`) belum ada;
 * induksi/lemma untuk spesifikasi fungsional (mis. `hasil == n!`), sehingga
   sebagian kontrak perkalian rekursif tetap "tak terbukti" — penjaga runtime
   yang menutupnya;

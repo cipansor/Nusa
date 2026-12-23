@@ -64,11 +64,11 @@ impl Pemeriksa<'_> {
         if let Some((nama, ty)) = p.binder.clone() {
             self.deklarasi_var(nama, ty, false);
         }
-        if let Some((id, oleh)) = p.loan.clone() {
+        if let Some((id, jalur, oleh)) = p.loan.clone() {
             let pinjaman = Pinjaman {
                 ubah: false,
                 oleh: Some(oleh.clone()),
-                jalur: String::new(),
+                jalur,
                 kedalaman: self.kedalaman(),
             };
             self.dorong_pinjaman(id, &oleh, pinjaman, p.span);
@@ -153,12 +153,14 @@ impl Pemeriksa<'_> {
         self.ctx.id_berikut
     }
 
+    /// Kedua jalur menunjuk ke memori yang (mungkin) sama: salah satunya
+    /// awalan yang lain, dihitung per ruas (`d` dan `d[]` bertumpuk, `d` dan
+    /// `data` tidak). Semua elemen satu wadah dianggap sama.
     pub(super) fn jalur_bertumpuk(a: &str, b: &str) -> bool {
-        a.is_empty()
-            || b.is_empty()
-            || a == b
-            || a.starts_with(&format!("{}.", b))
-            || b.starts_with(&format!("{}.", a))
+        let (pendek, panjang) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        panjang.strip_prefix(pendek).is_some_and(|sisa| {
+            pendek.is_empty() || sisa.is_empty() || sisa.starts_with(['.', '['])
+        })
     }
 
     pub(super) fn pinjaman_aktif(
@@ -171,12 +173,7 @@ impl Pemeriksa<'_> {
         {
             for p in self.ctx.kd.pinjaman(id) {
                 if (!ubah_saja || p.ubah) && Self::jalur_bertumpuk(&p.jalur, jalur) {
-                    return Some(match (&p.oleh, p.ubah) {
-                        (Some(v), true) => format!("`&ubah {}` yang disimpan di `{}`", akar, v),
-                        (Some(v), false) => format!("`&{}` yang disimpan di `{}`", akar, v),
-                        (None, true) => format!("`&ubah {}` sementara", akar),
-                        (None, false) => format!("`&{}` sementara", akar),
-                    });
+                    return Some(p.sebutan(akar));
                 }
             }
         }
@@ -387,7 +384,11 @@ impl Pemeriksa<'_> {
             if self.pinjaman_dari_lain(t.id) {
                 self.galat(
                     span,
-                    format!("tidak boleh menulis `{}` selama ada {}", t.akar, p),
+                    format!(
+                        "tidak boleh menulis `{}` selama ada {}",
+                        sebutan_tempat(&t.akar, &t.jalur),
+                        p
+                    ),
                     "E0307",
                 );
             }

@@ -1,6 +1,7 @@
 //! Penerjemahan ekspresi ke suku SMT-LIB2 beserta kewajiban buktinya
 //! (batas indeks, luber, bagi nol, prasyarat panggilan).
 
+use super::pengulangan::akar_tugas;
 use super::*;
 
 impl Vc<'_> {
@@ -147,7 +148,12 @@ impl Vc<'_> {
             },
             ExprKind::Biner(op, a, b) => {
                 let x = self.eks(a, j);
-                let y = self.eks(b, j);
+                let y = match op {
+                    BinOp::Dan | BinOp::Atau if !polos(b) => {
+                        self.sisi_kanan(*op == BinOp::Dan, a, &x, b, j)
+                    }
+                    _ => self.eks(b, j),
+                };
                 if matches!(op, BinOp::Sama | BinOp::TidakSama)
                     && matches!(x.ty, Ty::Array(_, _) | Ty::Irisan(_))
                     && matches!(y.ty, Ty::Array(_, _) | Ty::Irisan(_))
@@ -381,7 +387,7 @@ impl Vc<'_> {
                 }
             }
             ExprKind::Indeks { dasar, indeks } => {
-                let d = self.eks(dasar, j);
+                let mut d = self.eks(dasar, j);
                 if d.ty == Ty::Teks {
                     // Isi teks tidak dimodelkan, panjangnya (bila diketahui)
                     // cukup untuk kewajiban batas indeks.
@@ -421,12 +427,13 @@ impl Vc<'_> {
                     return self.buram("elemen", &t);
                 }
                 let i = self.eks(indeks, j);
+                self.baca_ulang(&mut d, dasar, indeks, j);
                 let len = self.panj(d.clone());
                 if self.spek {
                     return Nl {
                         term: format!("(select {} {})", d.term, i.term),
                         ty: elemen(&d.ty),
-                        panjang: None,
+                        panjang: panjang_tipe(&elemen(&d.ty)),
                         rentang: None,
                     };
                 }
@@ -445,7 +452,7 @@ impl Vc<'_> {
                 Nl {
                     term: format!("(select {} {})", d.term, i.term),
                     ty: elemen(&d.ty),
-                    panjang: None,
+                    panjang: panjang_tipe(&elemen(&d.ty)),
                     rentang: None,
                 }
             }
@@ -494,6 +501,22 @@ impl Vc<'_> {
                     ty: ty.clone(),
                     panjang: None,
                     rentang,
+                }
+            }
+            ExprKind::Ulang { nilai, n } => {
+                let v = self.eks(nilai, j);
+                let nama = self.segar("larik", &t);
+                // Isi di luar panjang larik ikut bernilai `v`; itu tidak
+                // teramati karena indeks dan kesamaan larik dibatasi
+                // panjangnya.
+                if self.termodel(&v.ty) || larik_skalar(&v.ty) {
+                    j.pc.push(format!("(= {} ((as const {}) {}))", nama, sort(&t), v.term));
+                }
+                Nl {
+                    term: nama,
+                    ty: t,
+                    panjang: Some(n.to_string()),
+                    rentang: None,
                 }
             }
             ExprKind::ArrayLit(isi) => {
@@ -558,9 +581,12 @@ impl Vc<'_> {
                 self.eks(dasar, j);
                 self.buram(nama, &t)
             }
-            ExprKind::Alamat { dasar, .. } => {
+            ExprKind::Alamat { ubah, dasar } => {
                 let mut d = self.eks(dasar, j);
                 self.lengkapi_panjang(&mut d, j);
+                if *ubah {
+                    self.pinjam_ubah(dasar, j);
+                }
                 Nl {
                     term: "0".into(),
                     ty: t,
@@ -568,7 +594,78 @@ impl Vc<'_> {
                     rentang: None,
                 }
             }
-            ExprKind::Panggil { nama, args } => self.panggil_eks(e, nama, args, j),
+            ExprKind::Panggil { nama, args } => {
+                self.dipinjam_ubah.push(Vec::new());
+                let hasil = self.panggil_eks(e, nama, args, j);
+                for n in self.dipinjam_ubah.pop().unwrap_or_default() {
+                    self.havok_elemen(j, &n);
+                }
+                hasil
+            }
+        }
+    }
+
+    /// `&ubah dasar`: peminjamnya boleh menulis apa saja ke sana.
+    ///
+    /// Sebagai argumen, nilai lamanya masih boleh dibaca argumen berikutnya,
+    /// jadi isinya baru dilupakan setelah panggilan selesai. Pinjaman yang
+    /// disimpan (`tetap r = &ubah a`) dilupakan sekarang juga: `a` tidak dapat
+    /// dibaca selama `r` hidup, jadi simbol barunya mewakili isi `a` setelah
+    /// `r` berakhir.
+    fn pinjam_ubah(&mut self, dasar: &Expr, j: &mut Jalur) {
+        let Some(n) = akar_tugas(dasar) else {
+            return;
+        };
+        match self.dipinjam_ubah.last_mut() {
+            Some(d) => d.push(n.to_string()),
+            None => self.havok_elemen(j, n),
+        }
+    }
+
+    /// Sisi kanan `x dan b` / `x atau b` hanya dievaluasi bila `x` benar
+    /// (salah). Fakta dan perubahan darinya tidak berlaku di jalur yang
+    /// melewatinya.
+    fn sisi_kanan(&mut self, dan: bool, a: &Expr, x: &Nl, b: &Expr, j: &mut Jalur) -> Nl {
+        let bukan_x = format!("(not {})", x.term);
+        let mut masuk = j.clone();
+        masuk
+            .pc
+            .push(if dan { x.term.clone() } else { bukan_x.clone() });
+        persempit(&mut masuk, a, dan);
+        let sebelum = masuk.clone();
+        let y = self.eks(b, &mut masuk);
+        if masuk.pc.sama(&sebelum.pc) && Peta::beda(&masuk.env, &sebelum.env).is_empty() {
+            return y;
+        }
+        let mut lewati = j.clone();
+        lewati.pc.push(if dan { bukan_x } else { x.term.clone() });
+        let (benar, salah) = if dan {
+            (masuk, lewati)
+        } else {
+            (lewati, masuk)
+        };
+        *j = self.gabung(&x.term, &j.pc, benar, salah);
+        y
+    }
+
+    /// Wadah `dasar[indeks]` dibaca setelah indeksnya dievaluasi: panggilan
+    /// di indeks boleh mengubahnya.
+    fn baca_ulang(&mut self, d: &mut Nl, dasar: &Expr, indeks: &Expr, j: &Jalur) {
+        if indeks.tanpa_panggilan() {
+            return;
+        }
+        match &dasar.kind {
+            ExprKind::Var(n) => {
+                if let Some(baru) = j.env.get(n) {
+                    *d = baru.clone();
+                }
+            }
+            ExprKind::ArrayLit(_) | ExprKind::Ulang { .. } | ExprKind::Panggil { .. } => {}
+            _ => {
+                self.lewat.get_or_insert_with(|| {
+                    "indeks berisi panggilan pada wadah bertingkat belum dimodelkan".into()
+                });
+            }
         }
     }
 
@@ -611,8 +708,9 @@ impl Vc<'_> {
                     };
                 }
                 "ambil" => {
-                    let a = self.eks(&args[0], j);
+                    let mut a = self.eks(&args[0], j);
                     let i = self.eks(&args[1], j);
+                    self.baca_ulang(&mut a, &args[0], &args[1], j);
                     let len = self.panj(a.clone());
                     let pc = j.pc.clone();
                     if indeks_pasti(&i, &len) {

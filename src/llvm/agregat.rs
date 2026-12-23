@@ -216,6 +216,75 @@ impl<'a> Codegen<'a> {
         self.ekspresi(e)
     }
 
+    /// Literal yang seluruh bitnya nol di memori.
+    fn literal_nol(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Bil(v) => *v == 0,
+            ExprKind::Huruf(v) => *v == 0,
+            ExprKind::Log(b) => !b,
+            ExprKind::Pecah(v) => v.to_bits() == 0,
+            ExprKind::Ulang { nilai, .. } => Self::literal_nol(nilai),
+            ExprKind::ArrayLit(isi) => isi.iter().all(Self::literal_nol),
+            ExprKind::StrukLit { medan, .. } => medan.iter().all(|(_, m)| Self::literal_nol(m)),
+            _ => false,
+        }
+    }
+
+    /// `[nilai; n]`: IR-nya berukuran tetap berapa pun `n`.
+    pub(super) fn larik_ulang(&mut self, nilai: &Expr, n: usize, ty: Ty) -> Val {
+        let Ty::Array(d, _) = &ty else {
+            return self.ekspresi(nilai);
+        };
+        let d = (**d).clone();
+        let at = self.llty(&ty);
+        let besar = self.besar(&ty);
+        let p = if besar {
+            self.sementara(&ty)
+        } else {
+            self.alloca(&at)
+        };
+        if besar && Self::literal_nol(nilai) {
+            self.nolkan_memori(&p, &ty);
+            return Val { reg: p, ty };
+        }
+        // Nilai elemen besar tetap di slotnya selama penyalinan: slot itu
+        // baru dikembalikan ke kolam di akhir pernyataan.
+        let v = self.ekspresi_lihat(nilai);
+        let v = self.ubah_tipe(v, &d);
+        let tulis = |g: &mut Self, i: &str| {
+            let ep = g.tmp();
+            g.emit(&format!(
+                "{} = getelementptr inbounds {}, {}* {}, i64 0, i64 {}",
+                ep, at, at, p, i
+            ));
+            g.simpan(&ep, &d, &v.reg);
+        };
+        if !besar {
+            for i in 0..n {
+                tulis(self, &i.to_string());
+            }
+            let reg = self.muat(&p, &ty);
+            return Val { reg, ty };
+        }
+        let hitung = self.alloca("i64");
+        let (isi, tamat) = (self.lbl("ulang.isi"), self.lbl("ulang.tamat"));
+        self.emit(&format!("store i64 0, i64* {}", hitung));
+        self.emit(&format!("br label %{}", isi));
+        self.label_mulai(&isi);
+        let i = self.muat(&hitung, &Ty::Bil);
+        tulis(self, &i);
+        let (lanjut, habis) = (self.tmp(), self.tmp());
+        self.emit(&format!("{} = add nuw nsw i64 {}, 1", lanjut, i));
+        self.emit(&format!("store i64 {}, i64* {}", lanjut, hitung));
+        self.emit(&format!("{} = icmp eq i64 {}, {}", habis, lanjut, n));
+        self.emit(&format!(
+            "br i1 {}, label %{}, label %{}",
+            habis, tamat, isi
+        ));
+        self.label_mulai(&tamat);
+        Val { reg: p, ty }
+    }
+
     /// Teks konstanta LLVM untuk literal `e`, bila seluruhnya konstan.
     fn konstanta(&mut self, e: &Expr, ty: &Ty) -> Option<String> {
         let bulat = |t: &Ty| {

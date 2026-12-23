@@ -105,6 +105,8 @@ pub struct Sema {
     /// semua medannya, dan struk bersarang berbentuk DAG eksponensial.
     /// Dikosongkan setiap kali deklarasi tipe bertambah.
     memo_sifat: std::sync::Mutex<HashMap<String, [Option<bool>; 3]>>,
+    /// Memo (ukuran, perataan) struk dalam byte.
+    memo_ukuran: std::sync::Mutex<HashMap<String, (u64, u64)>>,
 }
 
 /// Sifat tipe yang dimemo per nama.
@@ -134,6 +136,30 @@ struct Pinjaman {
     /// Jalur yang dipinjam; kosong berarti seluruh variabel.
     jalur: String,
     kedalaman: usize,
+}
+
+impl Pinjaman {
+    /// Sebutan pinjaman atas variabel `akar` untuk pesan galat.
+    fn sebutan(&self, akar: &str) -> String {
+        let tanda = if self.ubah { "&ubah " } else { "&" };
+        let tempat = sebutan_tempat(akar, &self.jalur);
+        match &self.oleh {
+            None => format!("`{}{}` sementara", tanda, tempat),
+            Some(v) if v.starts_with("iterasi ") => {
+                format!("`{}{}` yang dipakai {}", tanda, tempat, v)
+            }
+            Some(v) => format!("`{}{}` yang disimpan di `{}`", tanda, tempat, v),
+        }
+    }
+}
+
+/// `akar` dengan jalurnya untuk pesan galat: `s.d`, `a[]`, `a[].x`.
+fn sebutan_tempat(akar: &str, jalur: &str) -> String {
+    if jalur.is_empty() || jalur.starts_with('[') {
+        format!("{}{}", akar, jalur)
+    } else {
+        format!("{}.{}", akar, jalur)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -184,7 +210,7 @@ struct ProbeLoop<'a> {
     kond: Option<&'a Expr>,
     invarian: &'a [Expr],
     binder: Option<(&'a str, Ty)>,
-    loan: Option<(u64, String)>,
+    loan: Option<(u64, String, String)>,
 }
 
 pub const BAWAAN: &[&str] = &[
@@ -281,6 +307,7 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
         pindah: HashSet::new(),
         metode: HashSet::new(),
         memo_sifat: Default::default(),
+        memo_ukuran: Default::default(),
     };
     s.daftar_deklarasi(prog, berkas);
     for f in &prog.fungsi {

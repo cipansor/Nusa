@@ -530,6 +530,7 @@ impl<'a> Penurun<'a> {
                     muatan: muatan.as_ref().map(|m| Box::new(self.eks(m))),
                 }
             }
+            ExprKind::Ulang { nilai, n } => E::Ulang(Box::new(self.simpan(nilai)), *n),
             ExprKind::ArrayLit(isi) => E::Larik(isi.iter().map(|x| self.simpan(x)).collect()),
             ExprKind::Panggil { args, .. } => self.panggil(e, args),
         }

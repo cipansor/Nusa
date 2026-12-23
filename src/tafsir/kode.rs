@@ -237,6 +237,8 @@ pub(crate) enum E {
         muatan: Option<Box<E>>,
     },
     Larik(Box<[E]>),
+    /// `[nilai; n]`.
+    Ulang(Box<E>, usize),
     Panggil {
         fungsi: u32,
         args: Box<[Arg]>,

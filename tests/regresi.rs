@@ -3384,10 +3384,19 @@ fungsi isi_baru(s: &ubah Kotak) -> bil {
 }
 
 #[test]
-fn ambil_dan_kurung_bersarang_memuat_ulang_bidang() {
-    let program = |panggil: &str| {
-        format!(
-            r#"
+fn elemen_pinjaman_tidak_bertahan_melewati_perubahan_pemiliknya() {
+    // `refs` memegang `&r.isi`, sedangkan `isi_baru(r)` mengganti `r.isi` di
+    // tengah ekspresi. Dulu pinjaman di dalam larik tidak dilacak, jadi ini
+    // lolos dan backend harus memuat ulang bidangnya.
+    for (nama, panggil) in [
+        ("ambil-bersarang", "ambil(ambil(refs, 0), isi_baru(r))"),
+        ("kurung-bersarang", "ambil(refs, 0)[isi_baru(r)]"),
+        ("metode-bersarang", "refs[0][isi_baru(r)]"),
+    ] {
+        periksa(
+            nama,
+            &format!(
+                r#"
 struk Kotak {{
     isi: Daftar<bil>,
 }}
@@ -3406,19 +3415,10 @@ fungsi utama() -> bil {{
     kembali 0
 }}
 "#
-        )
-    };
-    let k = sama_di_dua_mesin(
-        "ambil-bersarang-ganti-bidang",
-        &program("ambil(ambil(refs, 0), isi_baru(r))"),
-    );
-    assert_eq!(k, "42\n42\n");
-
-    let k = sama_di_dua_mesin(
-        "kurung-bersarang-ganti-bidang",
-        &program("ambil(refs, 0)[isi_baru(r)]"),
-    );
-    assert_eq!(k, "42\n42\n");
+            ),
+            "E0333",
+        );
+    }
 }
 
 #[test]
@@ -5065,4 +5065,93 @@ cetak(t.a, " ", t.b[1], " ", t.b[2], " ", panjang(d))
         "{}",
         teks_keluar(&o)
     );
+}
+
+#[test]
+fn larik_ulang_di_semua_tipe_dan_ukuran() {
+    // `[nilai; N]`: nilainya dievaluasi sekali, dan hasilnya larik biasa.
+    let k = sama_di_dua_mesin(
+        "larik-ulang",
+        r#"
+struk T { x: bil, y: bil8, t: teks }
+struk M { a: [[bil; 20]; 30], k: [log; 5] }
+enumerasi W { A, B, C }
+fungsi hit() -> bil { cetak("sekali"); kembali 7 }
+fungsi jml(x: [bil]) -> bil { ubah s = 0; untuk v dalam x { s += v } kembali s }
+fungsi isi(n: bil) -> [bil; 1000] { ubah a = [n; 1000]; a[n] = -n; kembali a }
+fungsi utama() {
+    ubah a: [bil; 1000] = [0; 1000];
+    a[3] = 5; a[999] = 2;
+    cetak(jml(&a), " ", panjang(a));
+    tetap b = [hit(); 3]; cetak(b[0] + b[1] + b[2]);
+    tetap c = [hit(); 300]; cetak(jml(&c));
+    ubah m = [[1; 50]; 40]; m[2][3] = 9; cetak(m[2][3], " ", m[3][3], " ", jml(&m[2]));
+    ubah z = [[0; 4]; 5]; z[1][1] = 3; cetak(z[1][1], z[2][1]);
+    tetap t = [T { x: 1, y: 2, t: "ya" }; 40]; cetak(t[39].x, t[39].y, t[0].t);
+    ubah k = M { a: [[4; 20]; 30], k: [benar; 5] }; k.a[1][1] = 0; k.k[2] = salah; cetak(k.a[1][1], " ", k.a[29][19], " ", k.k[1], " ", k.k[2]);
+    tetap w = [W::B; 12]; cetak(w[11] == W::B);
+    tetap p: [pecah; 64] = [0.5; 64]; cetak(p[63]);
+    tetap h: [bil8; 100] = [-1; 100]; cetak(h[99]);
+    tetap u: [nat8; 9] = [200; 9]; cetak(u[8]);
+    a = isi(5); cetak(a[5], " ", a[6]); a = [1; 1000]; cetak(jml(&a), " ", jml([2; 9]));
+    untuk i dalam 0..3 { ubah q = [i; 10]; q[i] = 100; cetak(jml(&q)) }
+    ubah d: Daftar<[bil; 16]> = daftar(); d.tambah([3; 16]); d.tambah(d[0]); d[1][2] = 1; cetak(jml(&d[1]), " ", jml(&d[0]));
+    cetak([1; 4] == [1, 1, 1, 1], " ", [0; 20] == [1; 20]);
+}
+"#,
+    );
+    assert_eq!(
+        k,
+        "7 1000\nsekali\n21\nsekali\n2100\n9 1 58\n30\n12ya\n0 4 benar salah\nbenar\n0.5\n-1\n200\n-5 5\n1000 18\n100\n109\n118\n46 48\nbenar salah\n"
+    );
+}
+
+#[test]
+fn larik_ulang_yang_tidak_sah_ditolak() {
+    let d = dir("larik-ulang-tolak");
+    for (literal, kode) in [
+        ("[0; 0]", "E0113"),
+        ("[0; -1]", "E0113"),
+        ("[0; n]", "E0113"),
+        ("[0; ]", "E0113"),
+        ("[; 3]", "E0112"),
+        ("[0; 100000000000]", "melebihi batas 8 MiB"),
+        ("[[0; 3000]; 3000]", "melebihi batas 8 MiB"),
+        ("[cetak(1); 3]", "larik tidak boleh berisi nilai `kosong`"),
+        ("[l; 3]", "E0203"),
+        ("[&ubah n; 2]", "E0370"),
+    ] {
+        let isi = format!(
+            "fungsi utama() {{ ubah n = 3; ubah l: Daftar<bil> = daftar(); tetap a = {literal}; cetak(n) }}\n"
+        );
+        let f = tulis(&d, "program.ns", &isi);
+        let o = jalankan(&["periksa", f.to_str().unwrap()]);
+        let g = teks_galat(&o);
+        assert!(!o.status.success() && g.contains(kode), "{literal}: {g}");
+    }
+}
+
+#[test]
+fn alias_tipe_terurai_di_takaman_dan_kontrak() {
+    // Isi `takaman` dan ekspresi `perlu`/`jamin` dulu terlewat saat nama
+    // `jenis` diganti tipenya.
+    let d = dir("alias-takaman");
+    let f = tulis(
+        &d,
+        "program.ns",
+        r#"
+jenis Deret = [bil; 3]
+jenis Kecil = bil8
+fungsi f(x: bil) -> bil perlu (x sebagai Kecil) > 0 jamin hasil == x { kembali x }
+fungsi utama() {
+    takaman {
+        ubah a: Deret = [1, 2, 3];
+        a[1] = f(5);
+        cetak(a[1]);
+    }
+}
+"#,
+    );
+    let o = jalankan(&["jalan", "--boleh-takaman", f.to_str().unwrap()]);
+    assert_eq!(teks_keluar(&o), "5\n", "{}", teks_galat(&o));
 }

@@ -51,17 +51,17 @@ impl<'a> Mesin<'a> {
                 ..
             } => self.baca_indeks(dasar, *ulang, indeks, *baris),
             JenisP::Alamat(dasar) => {
-                if dasar.stabil {
-                    if let Some(t) = self.urai_tempat(dasar)? {
-                        return Ok(if t.proyeksi.is_empty() {
-                            Nilai::Ref(t.akar)
-                        } else {
-                            Nilai::RefTempat(TempatRef {
-                                akar: t.akar,
-                                proyeksi: t.proyeksi,
-                            })
-                        });
-                    }
+                // Elemen `Daftar` pun aman dirujuk: daftarnya terkunci
+                // selama dipinjam, jadi elemennya tidak berpindah.
+                if let Some(t) = self.urai_tulis(dasar)? {
+                    return Ok(if t.proyeksi.is_empty() {
+                        Nilai::Ref(t.akar)
+                    } else {
+                        Nilai::RefTempat(TempatRef {
+                            akar: t.akar,
+                            proyeksi: t.proyeksi,
+                        })
+                    });
                 }
                 let s = self.sel_argumen(dasar)?;
                 Ok(Nilai::Ref(s))
@@ -201,8 +201,8 @@ impl<'a> Mesin<'a> {
     }
 
     /// Seperti `urai_tempat`, tetapi juga untuk tempat tak stabil (elemen
-    /// `Daftar`): aman untuk penulisan seketika karena tidak ada rujukan
-    /// yang disimpan melewati pernyataan.
+    /// `Daftar`): aman untuk penulisan seketika dan untuk peminjaman, karena
+    /// daftarnya tidak dapat berubah panjang sementara itu.
     pub(super) fn urai_tulis(&mut self, p: &P) -> Hasil<Option<Terurai>> {
         self.urai(p, true)
     }
@@ -316,16 +316,14 @@ impl<'a> Mesin<'a> {
     pub(super) fn sel_argumen(&mut self, p: &P) -> Hasil<Sel> {
         match &p.jenis {
             JenisP::Alamat(dasar) => {
-                if dasar.stabil {
-                    if let Some(t) = self.urai_tempat(dasar)? {
-                        if !t.proyeksi.is_empty() {
-                            return Ok(sel(Nilai::RefTempat(TempatRef {
-                                akar: t.akar,
-                                proyeksi: t.proyeksi,
-                            })));
-                        }
-                        return Ok(t.akar);
+                if let Some(t) = self.urai_tulis(dasar)? {
+                    if !t.proyeksi.is_empty() {
+                        return Ok(sel(Nilai::RefTempat(TempatRef {
+                            akar: t.akar,
+                            proyeksi: t.proyeksi,
+                        })));
                     }
+                    return Ok(t.akar);
                 }
                 match &dasar.jenis {
                     JenisP::Var(s) => self.sel_var(*s),

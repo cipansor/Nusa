@@ -3,7 +3,68 @@
 
 use super::*;
 
+/// Ukuran terbesar satu nilai (larik/struk). Nilai hidup di tumpukan dan
+/// disalin utuh, jadi data yang lebih besar harus memakai `Daftar<T>`.
+const UKURAN_MAKS: u64 = 8 << 20;
+
 impl Sema {
+    /// (ukuran, perataan) `t` dalam byte pada biner 64-bit, jenuh.
+    fn ukuran(&self, t: &Ty) -> (u64, u64) {
+        match t {
+            Ty::Bil8 | Ty::Nat8 | Ty::Huruf | Ty::Log => (1, 1),
+            Ty::Bil32 => (4, 4),
+            Ty::Teks | Ty::Irisan(_) => (16, 8),
+            Ty::Daftar(_) => (24, 8),
+            Ty::Kosong => (0, 1),
+            Ty::Bil | Ty::Nat | Ty::Pecah | Ty::Ref { .. } => (8, 8),
+            Ty::Array(d, n) => {
+                // Elemen berukuran nol tetap memakan waktu dan, di penafsir,
+                // memori.
+                let (u, r) = self.ukuran(d);
+                (u.max(1).saturating_mul(*n as u64), r)
+            }
+            Ty::Nama(n) => {
+                if let Some(e) = self.enumerasi.get(n) {
+                    return if e.muatan.is_empty() { (4, 4) } else { (24, 8) };
+                }
+                let mut memo = self.memo_ukuran.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(&u) = memo.get(n) {
+                    return u;
+                }
+                // Struk yang memuat dirinya sendiri ditolak terpisah (E0204);
+                // di sini cukup dipastikan penelusurannya berhenti.
+                memo.insert(n.clone(), (0, 1));
+                drop(memo);
+                let (mut u, mut r) = (0u64, 1u64);
+                if let Some(st) = self.struk.get(n) {
+                    for (_, m) in &st.medan {
+                        let (mu, mr) = self.ukuran(m);
+                        u = u.div_ceil(mr).saturating_mul(mr).saturating_add(mu);
+                        r = r.max(mr);
+                    }
+                }
+                let hasil = (u.div_ceil(r).saturating_mul(r), r);
+                self.memo_ukuran
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(n.clone(), hasil);
+                hasil
+            }
+        }
+    }
+
+    /// Alasan penolakan bila satu nilai bertipe `t` terlalu besar.
+    pub(super) fn alasan_ukuran(&self, t: &Ty) -> Option<String> {
+        let (u, _) = self.ukuran(t);
+        (u > UKURAN_MAKS).then(|| {
+            format!(
+                "ukurannya {} MiB, melebihi batas {} MiB per nilai; pakai `Daftar<T>` untuk data sebesar itu",
+                u.div_ceil(1 << 20),
+                UKURAN_MAKS >> 20
+            )
+        })
+    }
+
     pub(super) fn galat(&mut self, berkas: &str, span: Span, pesan: String, kode: &str) {
         self.diag.push(Diagnostik::galat(berkas, span, pesan, kode));
     }
@@ -49,6 +110,10 @@ impl Sema {
             self.struk
                 .insert(st.nama.clone(), Arc::new(StrukInfo { medan, indeks }));
             self.memo().clear();
+            self.memo_ukuran
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
         }
         for e in &prog.enumerasi {
             let berkas = asal(&e.berkas, berkas);
@@ -101,6 +166,10 @@ impl Sema {
                 }
             }
             self.memo().clear();
+            self.memo_ukuran
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
             self.enumerasi.insert(
                 e.nama.clone(),
                 Arc::new(EnumInfo {
@@ -114,6 +183,17 @@ impl Sema {
         // kepemilikan medan dapat diperiksa dengan informasi lengkap.
         for st in &prog.struk {
             let berkas = asal(&st.berkas, berkas);
+            // Medan yang masing-masing sah dapat berjumlah terlalu besar.
+            if st.medan.iter().all(|m| self.tipe_sah(&m.ty)) {
+                if let Some(a) = self.alasan_ukuran(&Ty::Nama(st.nama.clone())) {
+                    self.galat(
+                        berkas,
+                        st.span,
+                        format!("struk `{}` tidak dapat dipakai: {}", st.nama, a),
+                        "E0203",
+                    );
+                }
+            }
             for m in &st.medan {
                 if !self.tipe_sah(&m.ty) {
                     self.galat(
@@ -274,7 +354,7 @@ impl Sema {
                         d.sebutan()
                     )
                 })
-            }),
+            }).or_else(|| self.alasan_ukuran(t)),
             Ty::Irisan(d) => self.alasan_tipe(d).or_else(|| {
                 self.memuat_heap(d).then(|| {
                     format!(

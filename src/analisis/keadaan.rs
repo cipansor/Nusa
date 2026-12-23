@@ -455,9 +455,9 @@ impl Keadaan {
         self.jurnal.len()
     }
 
-    /// Lepas pinjaman sementara yang ditambahkan sejak posisi jurnal `pos`
-    /// (panggilan yang hasilnya tidak meminjam apa pun).
-    pub(super) fn lepas_sementara_sejak(&mut self, pos: usize) {
+    /// Variabel yang pinjamannya berubah sejak posisi jurnal `pos`, beserta
+    /// jumlah pinjamannya saat itu.
+    fn berubah_sejak(&self, pos: usize) -> Vec<(u64, usize)> {
         let mut batas: Vec<(u64, usize)> = Vec::new();
         let mut dilihat = HashSet::new();
         for j in &self.jurnal[pos.min(self.jurnal.len())..] {
@@ -470,7 +470,28 @@ impl Keadaan {
                 batas.push((id, panjang));
             }
         }
-        for (id, b) in batas {
+        batas
+    }
+
+    /// Pinjaman sementara sejak posisi jurnal `pos` kini dipegang variabel
+    /// `oleh`: ia hidup sampai lingkup `kedalaman` berakhir.
+    pub(super) fn simpan_sementara_sejak(&mut self, pos: usize, oleh: &str, kedalaman: usize) {
+        for (id, b) in self.berubah_sejak(pos) {
+            for i in b..self.pinjaman(id).len() {
+                if self.pinjaman(id)[i].oleh.is_none() {
+                    self.ganti(id, i, |p| {
+                        p.oleh = Some(oleh.to_string());
+                        p.kedalaman = kedalaman;
+                    });
+                }
+            }
+        }
+    }
+
+    /// Lepas pinjaman sementara yang ditambahkan sejak posisi jurnal `pos`
+    /// (panggilan yang hasilnya tidak meminjam apa pun).
+    pub(super) fn lepas_sementara_sejak(&mut self, pos: usize) {
+        for (id, b) in self.berubah_sejak(pos) {
             let mut i = 0;
             self.saring(id, |p| {
                 i += 1;

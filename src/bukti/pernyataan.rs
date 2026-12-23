@@ -83,12 +83,13 @@ impl Vc<'_> {
                 }
                 ExprKind::Indeks { dasar, indeks } => {
                     if let ExprKind::Var(nama) = &dasar.kind {
+                        // Urutan jalannya: nilai, indeks, baru wadahnya.
+                        let v = self.eks(nilai, j);
+                        let i = self.eks(indeks, j);
                         let dasar_n = match j.env.get(nama).cloned() {
                             Some(x) => x,
                             None => return,
                         };
-                        let i = self.eks(indeks, j);
-                        let v = self.eks(nilai, j);
                         let len = self.panj(dasar_n.clone());
                         let pc = j.pc.clone();
                         let desk = format!("batas indeks pada penugasan `{}[...]`", nama);
@@ -102,6 +103,10 @@ impl Vc<'_> {
                                 &pc,
                             );
                         }
+                        if matches!(dasar_n.ty, Ty::Ref { .. }) {
+                            // Isi pemiliknya sudah dilupakan saat dipinjam.
+                            return;
+                        }
                         let baru = Nl {
                             term: format!("(store {} {} {})", dasar_n.term, i.term, v.term),
                             ty: dasar_n.ty.clone(),
@@ -110,11 +115,11 @@ impl Vc<'_> {
                         };
                         let baru = self.simpan_atomik(nama, baru);
                         j.env.insert(nama.clone(), baru);
+                    } else {
+                        self.tugas_bertingkat(target, nilai, j);
                     }
                 }
-                _ => {
-                    self.eks(nilai, j);
-                }
+                _ => self.tugas_bertingkat(target, nilai, j),
             },
             Stmt::Jika {
                 kond, maka, lain, ..
@@ -150,7 +155,8 @@ impl Vc<'_> {
                         &pc0,
                     );
                 }
-                let diubah = ditugaskan(badan);
+                let mut diubah = ditugaskan(badan);
+                kumpul_pinjam(kond, &mut diubah, &HashSet::new());
                 let mut h = j.clone();
                 self.havok_diubah(&mut h, &diubah, None);
                 let lama_spek = self.spek_mulai();
@@ -280,23 +286,35 @@ impl Vc<'_> {
                 if self.coba_unroll_isi(j, nama, &w, badan) {
                     return;
                 }
-                let len = self.panj(w.clone());
                 let i_sym = self.segar(&format!("{}_i", nama), &Ty::Bil);
                 let mut h = j.clone();
                 h.pc.push(format!("(<= 0 {})", i_sym));
-                h.pc.push(format!("(< {} {})", i_sym, len));
-                let el = Nl {
-                    term: format!("(select {} {})", w.term, i_sym),
-                    ty: elemen(&w.ty),
-                    panjang: None,
-                    rentang: None,
+                // Panjang yang tidak diketahui (mis. `Daftar`) tidak boleh
+                // diasumsikan: `i < 0` membuat seluruh badan "terbukti".
+                if let Some(len) = &w.panjang {
+                    h.pc.push(format!("(< {} {})", i_sym, len));
+                }
+                let el = match &w.ty {
+                    Ty::Array(t, _) | Ty::Irisan(t) => Nl {
+                        term: format!("(select {} {})", w.term, i_sym),
+                        ty: (**t).clone(),
+                        panjang: None,
+                        rentang: None,
+                    },
+                    Ty::Teks => self.buram(nama, &Ty::Huruf),
+                    lain => {
+                        let t = match lain {
+                            Ty::Ref { dalam, .. } => elemen(dalam),
+                            lain => elemen(lain),
+                        };
+                        self.buram(nama, &t)
+                    }
                 };
                 self.binder_mulai(nama, j);
                 h.env.insert(nama.clone(), el);
                 let diubah = ditugaskan(badan);
                 self.havok_diubah(&mut h, &diubah, Some(nama));
                 let mut bj = h.clone();
-                bj.pc.push(format!("(< {} {})", i_sym, len));
                 self.binder_blok(nama, badan, &mut bj);
                 // Tidak ada kondisi indeks internal setelah loop. Badan
                 // di-havok; wadah tidak boleh berubah karena sema meminjamnya
@@ -383,6 +401,17 @@ impl Vc<'_> {
             }
             Stmt::Blok(b) | Stmt::Takaman(b) => self.blok(b, j),
         }
+    }
+
+    /// Penugasan ke medan atau elemen bertingkat: batas indeks dan isi
+    /// barunya belum dimodelkan, jadi fungsinya tidak boleh dinyatakan
+    /// terbukti.
+    fn tugas_bertingkat(&mut self, target: &Expr, nilai: &Expr, j: &mut Jalur) {
+        self.eks(nilai, j);
+        self.eks(target, j);
+        self.lewat.get_or_insert_with(|| {
+            "penugasan ke medan atau elemen bertingkat belum dimodelkan oleh verifier".into()
+        });
     }
 
     /// Gabungkan dua jalur yang bercabang dari kondisi `asal` pada kondisi

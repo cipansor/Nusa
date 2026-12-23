@@ -20,20 +20,6 @@ impl Pemeriksa<'_> {
             }
             return Ty::Kosong;
         }
-        if matches!(
-            args[0].kind,
-            ExprKind::Medan { .. } | ExprKind::Indeks { .. }
-        ) {
-            self.galat(
-                args[0].span,
-                "metode pada medan/elemen belum didukung; salin wadah ke variabel lokal".into(),
-                "E0375",
-            );
-            for a in args {
-                self.eks(a, None);
-            }
-            return Ty::Kosong;
-        }
         let tempat = match self.perlu_tempat(&args[0], "penerima metode") {
             Some(t) => t,
             None => return Ty::Kosong,
@@ -45,7 +31,13 @@ impl Pemeriksa<'_> {
                 "E0320",
             );
         }
-        if !tempat.ubah {
+        // Penerima yang berupa pinjaman (`tetap r = &ubah d`, `rs[0]`) boleh
+        // mengubah isinya menurut jenis pinjamannya, bukan deklarasinya.
+        let boleh_ubah = match &tempat.ty {
+            Ty::Ref { ubah, .. } => *ubah,
+            _ => tempat.ubah,
+        };
+        if !boleh_ubah {
             self.galat(
                 args[0].span,
                 format!("metode `{}` memerlukan penerima `ubah`", nama),
@@ -55,7 +47,11 @@ impl Pemeriksa<'_> {
         if let Some(p) = self.pinjaman_aktif(tempat.id, &tempat.akar, &tempat.jalur, false) {
             self.galat(
                 args[0].span,
-                format!("tidak dapat mengubah `{}` selama ada {}", tempat.akar, p),
+                format!(
+                    "tidak dapat mengubah `{}` selama ada {}",
+                    sebutan_tempat(&tempat.akar, &tempat.jalur),
+                    p
+                ),
                 "E0336",
             );
         }
@@ -64,7 +60,7 @@ impl Pemeriksa<'_> {
         let pinjaman = Pinjaman {
             ubah: false,
             oleh: None,
-            jalur: String::new(),
+            jalur: tempat.jalur.clone(),
             kedalaman: self.kedalaman(),
         };
         if let Some(pos) = self.dorong_pinjaman(tempat.id, &tempat.akar, pinjaman, args[0].span) {
@@ -94,8 +90,9 @@ impl Pemeriksa<'_> {
                 Ty::Bil
             }
         };
+        let wadah = Some(&tempat);
         if nama == "tambah" {
-            let t1 = self.eks(&args[1], Some(&elemen));
+            let t1 = self.elemen_masuk(&args[1], &elemen, wadah);
             if !self.cocok(&elemen, &t1) {
                 self.galat(
                     args[1].span,
@@ -121,7 +118,7 @@ impl Pemeriksa<'_> {
                 );
             }
             if nama == "sisip" {
-                let tv = self.eks(&args[2], Some(&elemen));
+                let tv = self.elemen_masuk(&args[2], &elemen, wadah);
                 if !self.cocok(&elemen, &tv) {
                     self.galat(
                         args[2].span,
@@ -142,6 +139,102 @@ impl Pemeriksa<'_> {
             .panggil
             .insert(e.id, Panggilan::Bawaan(nama.to_string()));
         Ty::Kosong
+    }
+
+    /// Tempat wadah pada argumen pertama `tambah(&ubah d, x)`.
+    fn tempat_wadah(&mut self, a: &Expr) -> Option<Tempat> {
+        match &a.kind {
+            ExprKind::Alamat { dasar, .. } => self.tempat(dasar),
+            _ => None,
+        }
+    }
+
+    /// Periksa nilai yang dimasukkan ke `wadah` bertipe `Daftar<elemen>`.
+    ///
+    /// Bila elemennya memuat pinjaman, pemilik aslinya harus hidup selama
+    /// wadahnya. Itu terjamin bila keduanya ada di blok yang sama (pinjaman
+    /// lalu dicatat sebagai milik wadah, seperti `tetap r = &x`), atau bila
+    /// nilainya disalin dari peminjam yang dideklarasikan tidak lebih dalam
+    /// daripada wadahnya.
+    fn elemen_masuk(&mut self, e: &Expr, elemen: &Ty, wadah: Option<&Tempat>) -> Ty {
+        let awal = self.ctx.kd.posisi_jurnal();
+        let t = self.eks(e, Some(elemen));
+        if !mengandung_pinjaman(elemen) {
+            return t;
+        }
+        let langsung = wadah.filter(|w| !w.lewat_ref && !matches!(w.ty, Ty::Ref { .. }));
+        let Some((akar, batas)) =
+            langsung.and_then(|w| Some((w.akar.clone(), self.cari(&w.akar)?.kedalaman)))
+        else {
+            self.galat(
+                e.span,
+                "pinjaman tidak dapat dimasukkan ke daftar milik pemanggil: pemanggil tidak dapat melacak umurnya; kembalikan nilai salinannya atau isi daftar itu di pemiliknya".into(),
+                "E0370",
+            );
+            return t;
+        };
+        if !self.umur_terjamin(e, awal, &akar, batas) {
+            self.galat(
+                e.span,
+                format!(
+                    "pinjaman ini tidak terjamin hidup selama `{}`; ikat dulu dengan `tetap r = &…` di blok tempat `{}` dideklarasikan, lalu masukkan `r`",
+                    akar, akar
+                ),
+                "E0370",
+            );
+        }
+        t
+    }
+
+    /// Pinjaman di nilai `e` (dievaluasi sejak posisi jurnal `awal`) hidup
+    /// selama variabel `akar` yang dideklarasikan di `batas`.
+    ///
+    /// Di blok `akar` sendiri itu selalu benar: pinjaman barunya dicatat
+    /// sebagai milik `akar`, seperti `tetap r = &x`. Di blok yang lebih dalam
+    /// hanya salinan dari peminjam yang cukup lama yang boleh, karena
+    /// pinjaman baru di sana berakhir bersama bloknya.
+    pub(super) fn umur_terjamin(
+        &mut self,
+        e: &Expr,
+        awal: usize,
+        akar: &str,
+        batas: usize,
+    ) -> bool {
+        if self.kedalaman() == batas {
+            self.ctx.kd.simpan_sementara_sejak(awal, akar, batas);
+            return true;
+        }
+        self.sumber_cukup_lama(e, batas)
+    }
+
+    fn sumber_cukup_lama(&self, e: &Expr, batas: usize) -> bool {
+        match self.s.tipe.get(&e.id) {
+            Some(t) if mengandung_pinjaman(t) => {}
+            // Larik yang menjadi irisan disimpan di tempat sementara. Di
+            // dalam loop, putaran berikutnya menulis ulang tempat itu,
+            // kecuali isinya memang selalu sama.
+            Some(Ty::Array(_, _)) => return literal_tetap(e),
+            _ => return true,
+        }
+        match &e.kind {
+            ExprKind::Var(_) | ExprKind::Medan { .. } | ExprKind::Indeks { .. } => {
+                let mut akar = e;
+                while let ExprKind::Medan { dasar, .. } | ExprKind::Indeks { dasar, .. } =
+                    &akar.kind
+                {
+                    akar = dasar;
+                }
+                match &akar.kind {
+                    ExprKind::Var(n) => self.cari(n).is_none_or(|v| v.kedalaman <= batas),
+                    _ => self.sumber_cukup_lama(akar, batas),
+                }
+            }
+            ExprKind::Ulang { nilai, .. } => self.sumber_cukup_lama(nilai, batas),
+            ExprKind::ArrayLit(isi) | ExprKind::Panggil { args: isi, .. } => {
+                isi.iter().all(|x| self.sumber_cukup_lama(x, batas))
+            }
+            _ => false,
+        }
     }
 
     /// Pemeriksaan panggilan dengan aturan umur pinjaman argumen:
@@ -250,7 +343,10 @@ impl Pemeriksa<'_> {
     /// karena dicatat sebagai pinjaman ulang.
     pub(super) fn larang_salin_ubah(&mut self, e: &Expr, t: &Ty) {
         if !mengandung_ref_ubah(t)
-            || matches!(e.kind, ExprKind::Alamat { .. } | ExprKind::ArrayLit(_))
+            || matches!(
+                e.kind,
+                ExprKind::Alamat { .. } | ExprKind::ArrayLit(_) | ExprKind::Ulang { .. }
+            )
         {
             return;
         }
@@ -284,18 +380,16 @@ impl Pemeriksa<'_> {
         let d = self.ctx.kd.pinjaman(id);
         // Pinjaman lain atas variabel yang sama dari argumen sesudahnya
         // masih hidup saat fungsi dipanggil: dua jalan ke data yang sama.
-        let berikut = (pos + 1..d.len()).find(|i| !abaikan.contains(i));
+        let berikut = (pos + 1..d.len())
+            .find(|i| !abaikan.contains(i) && Self::jalur_bertumpuk(&d[*i].jalur, &d[pos].jalur));
         if let Some(p) = berikut.map(|i| &d[i]) {
-            let lain = match (&p.oleh, p.ubah) {
-                (Some(v), _) => format!("`&{}` yang disimpan di `{}`", akar, v),
-                (None, true) => format!("`&ubah {}` sementara", akar),
-                (None, false) => format!("`&{}` sementara", akar),
-            };
+            let lain = p.sebutan(akar);
+            let tempat = sebutan_tempat(akar, &d[pos].jalur);
             self.galat(
                 span,
                 format!(
                     "tidak dapat meminjam `&ubah {}` karena sudah ada {}",
-                    akar, lain
+                    tempat, lain
                 ),
                 "E0333",
             );
@@ -507,7 +601,8 @@ impl Pemeriksa<'_> {
                         Ty::Bil
                     }
                 };
-                let t1 = self.eks(&args[1], Some(&elemen));
+                let wadah = self.tempat_wadah(&args[0]);
+                let t1 = self.elemen_masuk(&args[1], &elemen, wadah.as_ref());
                 if !self.cocok(&elemen, &t1) {
                     self.galat(
                         args[1].span,
@@ -570,7 +665,8 @@ impl Pemeriksa<'_> {
                         "E0365",
                     );
                 }
-                let tv = self.eks(&args[2], Some(&elemen));
+                let wadah = self.tempat_wadah(&args[0]);
+                let tv = self.elemen_masuk(&args[2], &elemen, wadah.as_ref());
                 if !self.cocok(&elemen, &tv) {
                     self.galat(
                         args[2].span,
@@ -723,5 +819,19 @@ impl Pemeriksa<'_> {
                 Ty::Kosong
             }
         }
+    }
+}
+
+/// Literal (atau larik literal) yang nilainya sama setiap kali dievaluasi.
+fn literal_tetap(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Bil(_)
+        | ExprKind::Huruf(_)
+        | ExprKind::Pecah(_)
+        | ExprKind::Teks(_)
+        | ExprKind::Log(_) => true,
+        ExprKind::Uner(UnOp::Neg, a) | ExprKind::Ulang { nilai: a, .. } => literal_tetap(a),
+        ExprKind::ArrayLit(isi) => isi.iter().all(literal_tetap),
+        _ => false,
     }
 }

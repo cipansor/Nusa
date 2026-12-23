@@ -298,46 +298,84 @@ pub(super) fn akar_tugas(e: &Expr) -> Option<&str> {
     }
 }
 
+/// Variabel yang dapat berubah saat `e` dievaluasi: dipinjam `&ubah`, atau
+/// penerima metode (`d.tambah(x)`).
+pub(super) fn kumpul_pinjam(e: &Expr, s: &mut Diubah, bayang: &HashSet<String>) {
+    e.telusuri(&mut |x| {
+        let tempat = match &x.kind {
+            ExprKind::Alamat { ubah: true, dasar } => dasar,
+            ExprKind::Panggil { nama, args } if nama.starts_with("__metode__") => {
+                match args.first() {
+                    Some(a) => a,
+                    None => return,
+                }
+            }
+            _ => return,
+        };
+        if let Some(n) = akar_tugas(tempat) {
+            if !bayang.contains(n) {
+                s.elemen.insert(n.to_string());
+            }
+        }
+    });
+}
+
 pub(super) fn kumpul_tugas(b: &Block, s: &mut Diubah, bayang: &mut HashSet<String>) {
+    let anak = |b: &Block, s: &mut Diubah, bayang: &HashSet<String>| {
+        kumpul_tugas(b, s, &mut bayang.clone());
+    };
     for st in &b.stmts {
         match st {
-            Stmt::Ikat { nama, .. } => {
+            Stmt::Ikat { nama, nilai, .. } => {
+                kumpul_pinjam(nilai, s, bayang);
                 bayang.insert(nama.clone());
             }
-            Stmt::Tugas { target, .. } => {
+            Stmt::Tugas { target, nilai, .. } => {
+                kumpul_pinjam(nilai, s, bayang);
+                kumpul_pinjam(target, s, bayang);
                 if let Some(n) = akar_tugas(target) {
                     if !bayang.contains(n) {
-                        match target.kind {
-                            ExprKind::Var(_) => {
-                                s.seluruh.insert(n.to_string());
-                            }
-                            ExprKind::Indeks { .. } => {
-                                s.elemen.insert(n.to_string());
-                            }
-                            _ => {}
+                        if matches!(target.kind, ExprKind::Var(_)) {
+                            s.seluruh.insert(n.to_string());
+                        } else {
+                            s.elemen.insert(n.to_string());
                         }
                     }
                 }
             }
-            Stmt::Jika { maka, lain, .. } => {
-                let mut bm = bayang.clone();
-                kumpul_tugas(maka, s, &mut bm);
+            Stmt::Jika {
+                kond, maka, lain, ..
+            } => {
+                kumpul_pinjam(kond, s, bayang);
+                anak(maka, s, bayang);
                 if let Some(l) = lain {
-                    let mut bl = bayang.clone();
-                    kumpul_tugas(l, s, &mut bl);
+                    anak(l, s, bayang);
                 }
             }
-            Stmt::Selama { badan, .. }
-            | Stmt::UntukRentang { badan, .. }
-            | Stmt::UntukIsi { badan, .. } => {
-                let mut bb = bayang.clone();
-                kumpul_tugas(badan, s, &mut bb);
+            Stmt::Selama { kond, badan, .. } => {
+                kumpul_pinjam(kond, s, bayang);
+                anak(badan, s, bayang);
             }
-            Stmt::Blok(b) | Stmt::Takaman(b) => {
-                let mut bb = bayang.clone();
-                kumpul_tugas(b, s, &mut bb);
+            Stmt::UntukRentang {
+                dari,
+                sampai,
+                badan,
+                ..
+            } => {
+                kumpul_pinjam(dari, s, bayang);
+                kumpul_pinjam(sampai, s, bayang);
+                anak(badan, s, bayang);
             }
-            _ => {}
+            Stmt::UntukIsi { wadah, badan, .. } => {
+                kumpul_pinjam(wadah, s, bayang);
+                anak(badan, s, bayang);
+            }
+            Stmt::Blok(b) | Stmt::Takaman(b) => anak(b, s, bayang),
+            Stmt::Ekspresi(e) | Stmt::Kembali(Some(e), _) | Stmt::Tegas { kond: e, .. } => {
+                kumpul_pinjam(e, s, bayang)
+            }
+            // Fungsi yang memuat `cocok` dilewati verifier.
+            Stmt::Cocok { .. } | Stmt::Kembali(None, _) | Stmt::Henti(_) | Stmt::Lanjut(_) => {}
         }
     }
 }

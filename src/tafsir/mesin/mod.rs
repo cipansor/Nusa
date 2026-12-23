@@ -159,6 +159,17 @@ impl<'a> Mesin<'a> {
         }
     }
 
+    /// Kerja yang sebanding ukuran data ikut memakai anggaran langkah.
+    fn pakai_langkah(&mut self, n: u64) -> Hasil<()> {
+        match self.bahan_bakar {
+            u64::MAX => Ok(()),
+            sisa => {
+                self.bahan_bakar = sisa.saturating_sub(n);
+                self.langkah()
+            }
+        }
+    }
+
     // ---- titik masuk -----------------------------------------------------
 
     /// Jalankan `utama()`; hasilnya kode keluar proses.

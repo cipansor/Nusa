@@ -4,6 +4,7 @@
 
 use crate::analisis::{Panggilan, Sema};
 use crate::sintaks::ast::*;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -17,7 +18,7 @@ mod z3;
 use peta::{Pc, Peta};
 
 use ekspresi::indeks_pasti;
-use pengulangan::{ada_lompat, ditugaskan};
+use pengulangan::{ada_lompat, ditugaskan, kumpul_pinjam};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hasil {
@@ -213,6 +214,30 @@ fn persempit(j: &mut Jalur, e: &Expr, benar: bool) {
     }
 }
 
+/// Ekspresi yang tidak pernah menjebak dan tidak menghasilkan fakta baru:
+/// variabel, literal, perbandingan, dan operator logika.
+fn polos(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Bil(_) | ExprKind::Huruf(_) | ExprKind::Log(_) | ExprKind::Var(_) => true,
+        ExprKind::Uner(UnOp::Bukan, a) => polos(a),
+        ExprKind::Biner(op, a, b) => {
+            matches!(
+                op,
+                BinOp::Dan
+                    | BinOp::Atau
+                    | BinOp::Sama
+                    | BinOp::TidakSama
+                    | BinOp::Kecil
+                    | BinOp::KecilSama
+                    | BinOp::Besar
+                    | BinOp::BesarSama
+            ) && polos(a)
+                && polos(b)
+        }
+        _ => false,
+    }
+}
+
 /// Ekspresi tanpa panggilan atau akses memori: hanya variabel, literal,
 /// dan operator.
 fn murni(e: &Expr) -> bool {
@@ -362,6 +387,10 @@ struct Vc<'a> {
     bayang: Vec<HashSet<String>>,
     param_nilai: HashMap<String, Nl>,
     kontrak_aktif: Vec<String>,
+    /// Variabel yang dipinjam `&ubah` sebagai argumen panggilan yang sedang
+    /// dievaluasi (satu lapis per panggilan). Isinya tidak diketahui lagi
+    /// setelah panggilan itu selesai.
+    dipinjam_ubah: Vec<Vec<String>>,
     unroll_budget: usize,
     /// Batas waktu keras untuk proses Z3 fungsi ini.
     tenggat: std::time::Instant,
@@ -435,6 +464,7 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
             bayang: Vec::new(),
             param_nilai: HashMap::new(),
             kontrak_aktif: Vec::new(),
+            dipinjam_ubah: Vec::new(),
             unroll_budget: ANGGARAN_UNROLL,
             tenggat: akhir_program.min(std::time::Instant::now() + BATAS_FUNGSI),
         };
@@ -486,14 +516,31 @@ fn boleh_verifikasi(t: &Ty) -> bool {
     }
 }
 
-fn sort(t: &Ty) -> &'static str {
+fn sort(t: &Ty) -> Cow<'static, str> {
     match t {
-        Ty::Log => "Bool",
+        Ty::Log => "Bool".into(),
         Ty::Array(d, _) | Ty::Irisan(d) => match &**d {
-            Ty::Log => "(Array Int Bool)",
-            _ => "(Array Int Int)",
+            Ty::Log => "(Array Int Bool)".into(),
+            Ty::Array(..) | Ty::Irisan(_) => format!("(Array Int {})", sort(d)).into(),
+            _ => "(Array Int Int)".into(),
         },
-        _ => "Int",
+        _ => "Int".into(),
+    }
+}
+
+/// Larik (boleh bertingkat) yang elemen terdalamnya bulat atau `log`.
+fn larik_skalar(t: &Ty) -> bool {
+    match t {
+        Ty::Array(d, _) | Ty::Irisan(d) => yg_bulat(d) || bool_ty(d) || larik_skalar(d),
+        _ => false,
+    }
+}
+
+/// Panjang yang sudah diketahui dari tipenya.
+fn panjang_tipe(t: &Ty) -> Option<String> {
+    match t {
+        Ty::Array(_, n) => Some(n.to_string()),
+        _ => None,
     }
 }
 
@@ -527,7 +574,7 @@ impl Vc<'_> {
             .collect();
         let s = format!("{}_{}", bersih, *v);
         let srt = sort(ty);
-        self.deklarasi(&s, srt);
+        self.deklarasi(&s, &srt);
         if matches!(ty, Ty::Array(_, _) | Ty::Irisan(_)) {
             let l = format!("{}_len", s);
             self.deklarasi(&l, "Int");
@@ -562,9 +609,7 @@ impl Vc<'_> {
             return suku;
         }
         let srt = match ty {
-            t if yg_bulat(t) => "Int",
-            Ty::Log => "Bool",
-            Ty::Array(d, _) | Ty::Irisan(d) if yg_bulat(d) || bool_ty(d) => sort(ty),
+            t if yg_bulat(t) || bool_ty(t) || larik_skalar(t) => sort(t),
             _ => return suku,
         };
         let v = self.versi.entry(format!("{}__d", dasar)).or_insert(0);
@@ -580,7 +625,7 @@ impl Vc<'_> {
             })
             .collect();
         let c = format!("{}__d{}", bersih, *v);
-        self.deklarasi(&c, srt);
+        self.deklarasi(&c, &srt);
         self.skrip
             .push_str(&format!("(assert (= {} {}))\n", c, suku));
         self.arti.insert(c.clone(), suku);

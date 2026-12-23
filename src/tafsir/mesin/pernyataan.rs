@@ -16,8 +16,8 @@ impl<'a> Mesin<'a> {
     pub(super) fn stmt(&mut self, st: &S) -> Hasil<Aliran> {
         match st {
             S::Ikat { slot, nilai } => {
-                let v = self.eks(nilai)?;
-                self.ikat(*slot, salin(&v));
+                let v = self.eks_milik(nilai)?;
+                self.ikat(*slot, v);
             }
             S::TugasVarBulat { slot, nilai } => {
                 // Hanya simpul aritmetika yang pasti menghasilkan bilangan
@@ -29,8 +29,8 @@ impl<'a> Mesin<'a> {
                     | E::Geser { .. }
                     | E::NegBulat { .. } => self.eks_i(nilai)?,
                     _ => {
-                        let v = self.eks(nilai)?;
-                        self.tulis_var(*slot, salin(&v))?;
+                        let v = self.eks_milik(nilai)?;
+                        self.tulis_var(*slot, v)?;
                         return Ok(Aliran::Normal);
                     }
                 };
@@ -41,8 +41,8 @@ impl<'a> Mesin<'a> {
                 }
             }
             S::TugasVar { slot, nilai } => {
-                let v = self.eks(nilai)?;
-                self.tulis_var(*slot, salin(&v))?;
+                let v = self.eks_milik(nilai)?;
+                self.tulis_var(*slot, v)?;
             }
             S::TugasIndeks {
                 dasar,
@@ -50,15 +50,13 @@ impl<'a> Mesin<'a> {
                 nilai,
                 baris,
             } => {
-                let v = self.eks(nilai)?;
-                let v = salin(&v);
+                let v = self.eks_milik(nilai)?;
                 let w = self.eks(dasar)?;
                 let i = self.eks_i(indeks)?;
                 self.tulis_unsur(&w, i, v, *baris)?;
             }
             S::TugasMedan { slot, jalur, nilai } => {
-                let v = self.eks(nilai)?;
-                let v = salin(&v);
+                let v = self.eks_milik(nilai)?;
                 self.tulis_medan(*slot, jalur, v)?;
             }
             S::TugasTempat {
@@ -66,8 +64,7 @@ impl<'a> Mesin<'a> {
                 nilai,
                 baris,
             } => {
-                let v = self.eks(nilai)?;
-                let v = salin(&v);
+                let v = self.eks_milik(nilai)?;
                 let Some(t) = self.urai_tulis(tempat)? else {
                     return Err(self.mati("tempat ini tidak dapat ditulis"));
                 };

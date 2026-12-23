@@ -50,10 +50,7 @@ impl Pemeriksa<'_> {
                         self.galat(*span, self.s.pesan_tipe("", t), "E0203");
                     }
                 }
-                let akar_awal = match &nilai.kind {
-                    ExprKind::Alamat { dasar, .. } => self.tempat(dasar).map(|t| (t.id, t.akar)),
-                    _ => None,
-                };
+                let awal = self.ctx.kd.posisi_jurnal();
                 let t_nilai = self.eks(nilai, ty.as_ref());
                 self.larang_salin_ubah(nilai, &t_nilai);
                 if matches!(t_nilai, Ty::Ref { .. }) && !*tetap {
@@ -63,14 +60,11 @@ impl Pemeriksa<'_> {
                         "E0302",
                     );
                 }
-                if let Some((id, _akar)) = akar_awal {
-                    if let Some(pos) = self.ctx.kd.pinjaman(id).len().checked_sub(1) {
-                        let kedalaman = self.kedalaman();
-                        self.ctx.kd.ganti(id, pos, |p| {
-                            p.oleh = Some(nama.clone());
-                            p.kedalaman = kedalaman;
-                        });
-                    }
+                // Semua pinjaman yang dibuat untuk nilai ini (`&x`, `[&x, &y]`,
+                // `f(&x)` yang mengembalikan irisan) kini dipegang `nama`.
+                if mengandung_pinjaman(&t_nilai) {
+                    let kedalaman = self.kedalaman();
+                    self.ctx.kd.simpan_sementara_sejak(awal, nama, kedalaman);
                 }
                 let t_final = match ty {
                     Some(t) => {
@@ -136,7 +130,11 @@ impl Pemeriksa<'_> {
                         if self.pinjaman_dari_lain(t.id) {
                             self.galat(
                                 *span,
-                                format!("tidak boleh menulis `{}` selama ada {}", t.akar, p),
+                                format!(
+                                    "tidak boleh menulis `{}` selama ada {}",
+                                    sebutan_tempat(&t.akar, &t.jalur),
+                                    p
+                                ),
                                 "E0307",
                             );
                         }
@@ -151,7 +149,30 @@ impl Pemeriksa<'_> {
                 if matches!(t_target, Ty::Ref { .. }) {
                     self.galat(*span, "pinjaman tidak dapat dipindahkan ke variabel lain; buat pinjaman baru dengan `&`".into(), "E0370");
                 }
+                let awal = self.ctx.kd.posisi_jurnal();
                 let t_nilai = self.eks(nilai, Some(&t_target));
+                if mengandung_pinjaman(&t_target) && !matches!(t_target, Ty::Ref { .. }) {
+                    // Nilai barunya boleh menunjuk ke tempat lain; pemilik
+                    // tempat itu harus hidup selama variabel tujuannya.
+                    let pemegang = tempat
+                        .as_ref()
+                        .filter(|t| !t.lewat_ref)
+                        .and_then(|t| Some((t.akar.clone(), self.cari(&t.akar)?.kedalaman)));
+                    let terjamin = match pemegang {
+                        Some((akar, batas)) => self.umur_terjamin(nilai, awal, &akar, batas),
+                        None => false,
+                    };
+                    if !terjamin {
+                        self.galat(
+                            nilai.span,
+                            format!(
+                                "nilai bertipe `{}` memuat pinjaman yang tidak terjamin hidup selama tujuannya; ikat ke variabel baru dengan `tetap`",
+                                t_nilai.sebutan()
+                            ),
+                            "E0370",
+                        );
+                    }
+                }
                 if !self.cocok(&t_target, &t_nilai) {
                     self.galat(
                         nilai.span,
@@ -284,6 +305,7 @@ impl Pemeriksa<'_> {
                 badan,
                 span,
             } => {
+                let awal = self.ctx.kd.posisi_jurnal();
                 self.ctx.jangan_pindah += 1;
                 let tw = self.eks(wadah, None);
                 self.ctx.jangan_pindah -= 1;
@@ -317,18 +339,28 @@ impl Pemeriksa<'_> {
                     );
                 }
                 let elemen_probe = elemen.clone();
-                let loan_id = wadah_tempat.as_ref().map(|t| t.id);
+                let loan = wadah_tempat
+                    .as_ref()
+                    .map(|t| (t.id, t.jalur.clone(), format!("iterasi `{}`", nama)));
                 if !self.probe_pindah {
                     self.s.elemen_untuk.insert(wadah.id, elemen.clone());
                 }
                 self.mulai_loop();
                 self.masuk();
                 self.ctx.dalam_selama += 1;
+                // Pinjaman di ekspresi wadahnya (`&s.d`, `[&a, &b]`, `f(&a)`)
+                // juga hidup selama loop, bukan hanya sampai pernyataan
+                // pertama badannya selesai.
+                let pemegang = format!("iterasi `{}`", nama);
+                let kedalaman = self.kedalaman();
+                self.ctx
+                    .kd
+                    .simpan_sementara_sejak(awal, &pemegang, kedalaman);
                 if let Some(t) = wadah_tempat {
                     let p = Pinjaman {
                         ubah: false,
-                        oleh: Some(format!("iterasi `{}`", nama)),
-                        jalur: String::new(),
+                        oleh: Some(pemegang),
+                        jalur: t.jalur,
                         kedalaman: self.kedalaman(),
                     };
                     self.dorong_pinjaman(t.id, &t.akar, p, wadah.span);
@@ -343,7 +375,7 @@ impl Pemeriksa<'_> {
                     kond: None,
                     invarian: &[],
                     binder: Some((nama.as_str(), elemen_probe)),
-                    loan: loan_id.map(|id| (id, format!("iterasi `{}`", nama))),
+                    loan,
                 };
                 self.selesaikan_loop(&probe);
             }

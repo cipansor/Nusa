@@ -190,6 +190,7 @@ impl<'a> Codegen<'a> {
                 let muatan = muatan.as_ref().map(|m| self.ekspresi(m));
                 self.buat_varian(enumerasi, varian, muatan)
             }
+            ExprKind::Ulang { nilai, n } => self.larik_ulang(nilai, *n, t),
             ExprKind::ArrayLit(isi) => {
                 if let Some(v) = self.literal_global(e, &t) {
                     return v;

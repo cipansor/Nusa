@@ -161,16 +161,24 @@ fn struk_bersarang_dag_linear_di_pemeriksa_dan_ir() {
     // `A0 { a: A1, b: A1 }`, ...: menelusuri medan tanpa memo dulu
     // eksponensial di pemeriksa (boleh_salin) dan di IR (kode pembebas dan
     // kesetaraan yang di-inline per medan).
-    let n = 40;
-    let mut s = String::new();
-    for i in 0..n {
-        s += &format!("struk A{i} {{ a: A{}, b: A{} }}\n", i + 1, i + 1);
-    }
-    s += &format!("struk A{n} {{ x: Daftar<bil> }}\n");
-    s += "fungsi sama(p: A0, q: A0) -> log { kembali p == q }\n";
-    s += "fungsi buang(p: A0) -> bil { tetap q = p; kembali 1 }\n";
-    s += "fungsi utama() { cetak(1) }\n";
-    let f = tulis("dag.ns", &s);
+    let dag = |n: usize| {
+        let mut s = String::new();
+        for i in 0..n {
+            s += &format!("struk A{i} {{ a: A{}, b: A{} }}\n", i + 1, i + 1);
+        }
+        s += &format!("struk A{n} {{ x: Daftar<bil> }}\n");
+        s += "fungsi sama(p: A0, q: A0) -> log { kembali p == q }\n";
+        s += "fungsi buang(p: A0) -> bil { tetap q = p; kembali 1 }\n";
+        s + "fungsi utama() { cetak(1) }\n"
+    };
+    // Ukuran A0 sungguh 2^40 daftar: harus ditolak, dan cepat.
+    let f = tulis("dag_raksasa.ns", &dag(40));
+    let (o, lama) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    assert!(!o.status.success());
+    assert!(galat(&o).contains("melebihi batas"), "{}", galat(&o));
+    assert!(lama < BATAS, "tolak: {lama:?}");
+    // Yang terdalam yang masih muat (6 MiB, 262.144 daun).
+    let f = tulis("dag.ns", &dag(18));
     let (o, lama) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
     assert!(o.status.success(), "{}", galat(&o));
     assert!(lama < BATAS, "periksa: {lama:?}");
@@ -388,5 +396,75 @@ fn sesi_repl_tidak_memutar_ulang_riwayat() {
     let (o, lama) = jalankan_terukur(&["-e", &s]);
     let keluar = String::from_utf8_lossy(&o.stdout);
     assert!(keluar.ends_with("3000197\n"), "{keluar}{}", galat(&o));
+    assert!(lama < BATAS, "{lama:?}");
+}
+
+#[test]
+fn larik_ulang_besar_murah_di_semua_tahap() {
+    // Ukuran IR dan waktu bangun tidak boleh sebanding dengan N; saringan
+    // sejuta elemen juga menguji penafsir (tanpa salinan larik per langkah).
+    let saring = "fungsi utama() {\n    ubah saring = [benar; 1000001]; ubah n = 0;\n    untuk i dalam 2..=1000000 {\n        jika saring[i] { n += 1; ubah j = i * i; selama j <= 1000000 { saring[j] = salah; j += i } }\n    }\n    cetak(n);\n}\n";
+    let f = tulis("saring.ns", saring);
+    let (o, lama) = jalankan_terukur(&["ir", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
+    assert!(o.stdout.len() < 50_000, "IR {} byte", o.stdout.len());
+    assert!(lama < BATAS, "ir: {lama:?}");
+    let (o, lama) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "78498\n");
+    assert!(lama < BATAS, "jalan: {lama:?}");
+    if let Some((biner, lama)) = bangun_terukur("saring_bangun.ns", saring) {
+        assert!(lama < BATAS, "bangun: {lama:?}");
+        let o = Command::new(&biner).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "78498\n");
+    }
+}
+
+#[test]
+fn rantai_dan_atau_linear_di_verifier() {
+    // Sisi kanan `dan`/`atau` diverifikasi sebagai cabang bersyarat; keadaan
+    // kedua cabang digabung, dan penggabungannya tidak boleh berlipat.
+    let mut s = String::from("fungsi f(x: bil, a: [bil; 4]) -> log {\n    kembali benar");
+    for i in 0..400 {
+        s += &format!(
+            " {} (x == {i} dan a[{}] > {i})",
+            ["dan", "atau"][i % 2],
+            i % 4
+        );
+    }
+    s += "\n}\nfungsi utama() { cetak(f(1, [0; 4])) }\n";
+    let f = tulis("rantai_dan_atau.ns", &s);
+    let (o, lama) = jalankan_terukur(&["bukti", f.to_str().unwrap()]);
+    let keluar = String::from_utf8_lossy(&o.stdout);
+    if galat(&o).contains("z3") && !keluar.contains("ringkasan") {
+        return;
+    }
+    assert!(keluar.contains("0 tak terbukti"), "{keluar}{}", galat(&o));
+    assert!(lama < BATAS, "{lama:?}");
+}
+
+#[test]
+fn banyak_pinjaman_medan_linear() {
+    // Setiap pinjaman dibandingkan hanya dengan pinjaman variabel yang sama.
+    let n = 3000;
+    let mut s = String::from("struk S { ");
+    for i in 0..n {
+        s += &format!("m{i}: bil, ");
+    }
+    s += "d: Daftar<bil> }\nfungsi g(x: &ubah bil) -> bil { kembali 1 }\nfungsi utama() {\n    ubah s = S { ";
+    for i in 0..n {
+        s += &format!("m{i}: {i}, ");
+    }
+    s += "d: daftar() };\n";
+    for i in 0..n {
+        s += &format!("    s.m{i} = g(&ubah s.m{i}); s.d.tambah(s.m{i});\n");
+    }
+    // Batasnya 256 pinjaman hidup per variabel.
+    for i in 0..250 {
+        s += &format!("    tetap r{i} = &ubah s.m{i};\n");
+    }
+    s += "    cetak(panjang(s.d));\n}\n";
+    let f = tulis("pinjam_medan.ns", &s);
+    let (o, lama) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
     assert!(lama < BATAS, "{lama:?}");
 }

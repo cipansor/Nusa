@@ -229,22 +229,7 @@ impl<'a> Mesin<'a> {
                 let v = self.eks(a)?;
                 return self.konversi(v, *konversi, *baris);
             }
-            E::StrukLit { nama, medan } => {
-                let mut isi = Vec::with_capacity(medan.len());
-                for m in medan.iter() {
-                    isi.push(match m {
-                        Some(x) => {
-                            let v = self.eks(x)?;
-                            salin(&v)
-                        }
-                        None => Nilai::Kosong,
-                    });
-                }
-                Nilai::Struk {
-                    nama: nama.clone(),
-                    medan: Rc::new(isi),
-                }
-            }
+            E::StrukLit { nama, medan } => self.struk_baru(nama, medan)?,
             E::Varian {
                 nama,
                 indeks,
@@ -257,14 +242,8 @@ impl<'a> Mesin<'a> {
                     None => None,
                 },
             },
-            E::Larik(isi) => {
-                let mut v = Vec::with_capacity(isi.len());
-                for x in isi.iter() {
-                    let n = self.eks(x)?;
-                    v.push(salin(&n));
-                }
-                Nilai::Larik(wadah(v))
-            }
+            E::Larik(isi) => self.larik_baru(isi)?,
+            E::Ulang(nilai, n) => self.larik_ulang(nilai, *n)?,
             E::Panggil {
                 fungsi,
                 args,
@@ -416,4 +395,46 @@ impl<'a> Mesin<'a> {
     }
 
     // ---- tempat ----------------------------------------------------------
+
+    // Literal agregat dipisah dari `eks` supaya bingkai `eks`, yang menentukan
+    // kedalaman rekursi program pengguna, tetap kecil.
+
+    #[inline(never)]
+    fn struk_baru(&mut self, nama: &Rc<str>, medan: &[Option<E>]) -> Hasil<Nilai> {
+        let mut isi = Vec::with_capacity(medan.len());
+        for m in medan {
+            isi.push(match m {
+                Some(x) => self.eks_milik(x)?,
+                None => Nilai::Kosong,
+            });
+        }
+        Ok(Nilai::Struk {
+            nama: nama.clone(),
+            medan: Rc::new(isi),
+        })
+    }
+
+    #[inline(never)]
+    fn larik_baru(&mut self, isi: &[E]) -> Hasil<Nilai> {
+        let mut v = Vec::with_capacity(isi.len());
+        for x in isi {
+            v.push(self.eks_milik(x)?);
+        }
+        Ok(Nilai::Larik(wadah(v)))
+    }
+
+    #[inline(never)]
+    fn larik_ulang(&mut self, nilai: &E, n: usize) -> Hasil<Nilai> {
+        let v = self.eks(nilai)?;
+        self.pakai_langkah(n as u64 / 16)?;
+        Ok(Nilai::Larik(wadah((0..n).map(|_| salin(&v)).collect())))
+    }
+
+    /// Nilai `e` untuk disimpan: tidak berbagi larik dengan nilai lain.
+    #[inline]
+    pub(super) fn eks_milik(&mut self, e: &E) -> Hasil<Nilai> {
+        let mut v = self.eks(e)?;
+        miliki(&mut v);
+        Ok(v)
+    }
 }

@@ -100,6 +100,39 @@ pub(crate) fn salin(v: &Nilai) -> Nilai {
     }
 }
 
+/// Jadikan `v` nilai baru yang tidak berbagi larik dengan nilai lain, seperti
+/// [`salin`], tetapi tanpa menyalin larik/struk yang memang tidak dipegang
+/// siapa pun lagi (literal, hasil fungsi).
+pub(crate) fn miliki(v: &mut Nilai) {
+    fn agregat(v: &Nilai) -> bool {
+        matches!(v, Nilai::Larik(_) | Nilai::Struk { .. })
+    }
+    let sendiri = match v {
+        Nilai::Larik(d) => match Rc::get_mut(d) {
+            Some(isi) => {
+                // Semua elemen bertipe sama: cukup lihat yang pertama.
+                let isi = isi.get_mut();
+                if isi.first().is_some_and(agregat) {
+                    isi.iter_mut().for_each(miliki);
+                }
+                true
+            }
+            None => false,
+        },
+        Nilai::Struk { medan, .. } => match Rc::get_mut(medan) {
+            Some(isi) => {
+                isi.iter_mut().filter(|m| agregat(m)).for_each(miliki);
+                true
+            }
+            None => false,
+        },
+        _ => true,
+    };
+    if !sendiri {
+        *v = salin(v);
+    }
+}
+
 /// Format `pecah` setara `printf("%g")` pada runtime C.
 pub(crate) fn fmt_pecah(v: f64) -> String {
     if v == 0.0 {

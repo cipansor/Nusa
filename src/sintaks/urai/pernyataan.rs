@@ -458,27 +458,7 @@ impl Pengurai<'_> {
     }
 }
 
-/// Apakah evaluasi `e` bisa berefek samping (memanggil fungsi). Kedalaman
-/// ekspresi sudah dibatasi pengurai, jadi rekursi aman.
+/// Apakah evaluasi `e` bisa berefek samping (memanggil fungsi).
 pub(super) fn mengandung_panggilan(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Panggil { .. } => true,
-        ExprKind::Biner(_, a, b) => mengandung_panggilan(a) || mengandung_panggilan(b),
-        ExprKind::Uner(_, x)
-        | ExprKind::Alamat { dasar: x, .. }
-        | ExprKind::Medan { dasar: x, .. }
-        | ExprKind::Sebagai { nilai: x, .. } => mengandung_panggilan(x),
-        ExprKind::Indeks { dasar, indeks } => {
-            mengandung_panggilan(dasar) || mengandung_panggilan(indeks)
-        }
-        ExprKind::StrukLit { medan, .. } => medan.iter().any(|(_, x)| mengandung_panggilan(x)),
-        ExprKind::Varian { muatan, .. } => muatan.as_deref().is_some_and(mengandung_panggilan),
-        ExprKind::ArrayLit(isi) => isi.iter().any(mengandung_panggilan),
-        ExprKind::Bil(_)
-        | ExprKind::Huruf(_)
-        | ExprKind::Pecah(_)
-        | ExprKind::Teks(_)
-        | ExprKind::Log(_)
-        | ExprKind::Var(_) => false,
-    }
+    !e.tanpa_panggilan()
 }
