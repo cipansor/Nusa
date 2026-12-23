@@ -76,7 +76,7 @@ impl T {
             T::Pecah => "pecah",
             T::Teks => "teks",
             T::Struk => "Titik",
-            T::Larik => "[bil; 3]",
+            T::Larik => "Deret",
             T::Daftar => "Daftar<bil>",
             T::Irisan => "[bil]",
         }
@@ -151,6 +151,9 @@ pub struct Generator<'a> {
     dalam_loop: usize,
     /// Tipe hasil fungsi yang sedang dibangkitkan (untuk `kembali` dini).
     hasil: T,
+    /// Panjang `Deret` (larik) program ini: 3, atau 12 agar larik dan `Titik`
+    /// yang memuatnya lewat jalur agregat besar (di memori) pada biner.
+    panjang: usize,
 }
 
 /// Hasilkan satu program acak lengkap.
@@ -167,10 +170,17 @@ pub fn program(r: &mut Acak) -> String {
         takaman: false,
         dalam_loop: 0,
         hasil: T::Bil,
+        panjang: 3,
     };
+    g.panjang = *g.r.pilih(&[3, 12]);
     g.jebakan = *g.r.pilih(&[0, 1, 2, 4, 8, 15]);
+    let deret = format!("[bil; {}]", g.panjang);
+    g.keluar.push_str(&format!("jenis Deret = {deret}\n"));
     g.keluar
-        .push_str("struk Titik { x: bil, y: bil8 }\n\nenumerasi Bentuk { Kosong, Angka(bil), Kecil(bil8), Kata(teks) }\n\n");
+        .push_str("struk Titik { x: bil, y: bil8, z: Deret }\n\nenumerasi Bentuk { Kosong, Angka(bil), Kecil(bil8), Kata(teks) }\n\n");
+    g.keluar.push_str(
+        "fungsi tumbuh(l: &ubah Daftar<Titik>) -> bil {\n    untuk i dalam 0..9 { tambah(l, l[0]) }\n    kembali 1\n}\n\n",
+    );
     let n_fungsi = g.r.bawah(4);
     for _ in 0..n_fungsi {
         g.fungsi_acak();
@@ -305,9 +315,10 @@ impl Generator<'_> {
                     return self.r.pilih(&v).nama.clone();
                 }
                 format!(
-                    "Titik {{ x: {}, y: {} }}",
+                    "Titik {{ x: {}, y: {}, z: {} }}",
                     self.eks(T::Bil, d + 1),
-                    self.eks(T::Bil8, d + 1)
+                    self.eks(T::Bil8, d + 1),
+                    self.eks(T::Larik, d + 1)
                 )
             }
             T::Larik => {
@@ -315,15 +326,30 @@ impl Generator<'_> {
                 if !v.is_empty() && self.r.peluang(50) {
                     return self.r.pilih(&v).nama.clone();
                 }
-                format!(
-                    "[{}, {}, {}]",
-                    self.eks(T::Bil, d + 1),
-                    self.eks(T::Bil, d + 1),
-                    self.eks(T::Bil, d + 1)
-                )
+                let s = self.nilai_utuh(T::Struk);
+                if !s.is_empty() && self.r.peluang(30) {
+                    return format!("{}.z", self.r.pilih(&s).nama);
+                }
+                self.literal_deret(d)
             }
             _ => "daftar()".into(),
         }
+    }
+
+    /// Literal larik; larik panjang kebanyakan berisi konstanta, kadang
+    /// seluruhnya (menjadi data global di biner).
+    fn literal_deret(&mut self, d: usize) -> String {
+        let tetap = self.r.peluang(30);
+        let isi: Vec<String> = (0..self.panjang)
+            .map(|i| {
+                if tetap || i >= 3 {
+                    self.r.bawah(100).to_string()
+                } else {
+                    self.eks(T::Bil, d + 1)
+                }
+            })
+            .collect();
+        format!("[{}]", isi.join(", "))
     }
 
     fn indeks(&mut self, d: usize) -> String {
@@ -331,7 +357,7 @@ impl Generator<'_> {
         if self.takaman || !self.r.peluang(self.jebakan) {
             self.r.bawah(3).to_string()
         } else if self.r.peluang(50) {
-            self.r.pilih(&["3", "-1", "100"]).to_string()
+            self.r.pilih(&["3", "12", "-1", "100"]).to_string()
         } else {
             self.eks(T::Bil, d + 1)
         }
@@ -413,6 +439,10 @@ impl Generator<'_> {
                     0 => {
                         let s = self.vars(T::Struk);
                         if let Some(v) = s.first() {
+                            if self.r.peluang(40) {
+                                let i = self.indeks(d);
+                                return format!("{}.z[{}]", v.nama, i);
+                            }
                             return format!("{}.x", v.nama);
                         }
                         self.literal_bulat(ty)
@@ -706,7 +736,15 @@ impl Generator<'_> {
             .collect();
         let larik = self.var_tulis(T::Larik);
         let (target, ty) = match self.r.bawah(3) {
-            1 if !medan.is_empty() => (format!("{}.x", self.r.pilih(&medan).nama), T::Bil),
+            1 if !medan.is_empty() => {
+                let n = self.r.pilih(&medan).nama.clone();
+                if self.r.peluang(50) {
+                    let i = self.indeks(0);
+                    (format!("{}.z[{}]", n, i), T::Bil)
+                } else {
+                    (format!("{}.x", n), T::Bil)
+                }
+            }
             2 if !larik.is_empty() => {
                 let n = self.r.pilih(&larik).nama.clone();
                 let i = self.indeks(0);
@@ -798,8 +836,87 @@ impl Generator<'_> {
         self.ikat(nama, ty, true);
     }
 
+    /// Tulis salah satu medan `Titik` di tempat `t`.
+    fn tugas_medan(&mut self, t: &str) {
+        let (m, e) = match self.r.bawah(4) {
+            0 => ("x".to_string(), self.eks(T::Bil, 0)),
+            1 => ("y".to_string(), self.eks(T::Bil8, 0)),
+            2 => ("z".to_string(), self.eks(T::Larik, 0)),
+            _ => (format!("z[{}]", self.indeks(0)), self.eks(T::Bil, 0)),
+        };
+        self.baris(&format!("{}.{} = {}", t, m, e));
+    }
+
+    /// Tulis lewat pinjaman lokal: `tetap r = &ubah t; r.x = 1`.
+    fn lewat_pinjaman(&mut self) {
+        let v = self.var_tulis(T::Struk);
+        if v.is_empty() {
+            return self.deklarasi();
+        }
+        let nama = self.r.pilih(&v).nama.clone();
+        let r = self.baru("r");
+        self.baris("jika benar {");
+        self.indent += 1;
+        self.baris(&format!("tetap {} = &ubah {};", r, nama));
+        // Asal pinjaman tidak boleh disebut selama `r` hidup.
+        let lama = std::mem::take(&mut self.lingkup);
+        for _ in 0..1 + self.r.bawah(3) {
+            self.tugas_medan(&r);
+        }
+        self.lingkup = lama;
+        self.indent -= 1;
+        self.baris("}");
+        self.baris(&format!("cetak({}.x, \" \", {}.z[1])", nama, nama));
+    }
+
+    /// `Daftar<Titik>`: salin antar elemen, tulis menembus elemen (kadang
+    /// dengan indeks yang menumbuhkan daftarnya), lalu cetak semuanya.
+    fn daftar_struk(&mut self) {
+        let l = self.baru("l");
+        self.baris(&format!("ubah {}: Daftar<Titik> = daftar();", l));
+        for _ in 0..1 + self.r.bawah(3) {
+            let e = self.eks(T::Struk, 1);
+            self.baris(&format!("{}.tambah({})", l, e));
+        }
+        self.baris(&format!("{}.tambah({}[0])", l, l));
+        for _ in 0..1 + self.r.bawah(3) {
+            match self.r.bawah(4) {
+                0 => {
+                    let t = format!("{}[{}]", l, self.r.bawah(2));
+                    self.tugas_medan(&t);
+                }
+                1 => {
+                    let e = self.eks(T::Bil, 0);
+                    let i = self.indeks(0);
+                    self.baris(&format!("{}[tumbuh(&ubah {})].z[{}] = {}", l, l, i, e));
+                }
+                2 => {
+                    let e = self.eks(T::Bil, 0);
+                    self.baris(&format!("{}[0].z[tumbuh(&ubah {})] = {}", l, l, e));
+                }
+                _ => {
+                    let i = if self.takaman {
+                        "0".into()
+                    } else {
+                        self.indeks(0)
+                    };
+                    self.baris(&format!("{}[1] = {}[{}]", l, l, i));
+                }
+            }
+        }
+        let e = self.baru("e");
+        self.baris(&format!("untuk {} dalam {} {{", e, l));
+        self.baris(&format!(
+            "    cetak({}.x, \" \", {}.y, \" \", {}.z[1], \" \", {} == {}[0])",
+            e, e, e, e, l
+        ));
+        self.baris("}");
+    }
+
     fn stmt(&mut self, d: usize) {
-        match self.r.bawah(24) {
+        match self.r.bawah(26) {
+            24 => self.lewat_pinjaman(),
+            25 => self.daftar_struk(),
             0..=2 => self.deklarasi(),
             3 | 4 => {
                 // Penugasan ke variabel, medan, atau elemen.
@@ -821,13 +938,7 @@ impl Generator<'_> {
                     .collect();
                 if ty == T::Struk && !medan.is_empty() && self.r.peluang(60) {
                     let nama = self.r.pilih(&medan).nama.clone();
-                    let (m, mt) = if self.r.peluang(50) {
-                        ("x", T::Bil)
-                    } else {
-                        ("y", T::Bil8)
-                    };
-                    let e = self.eks(mt, 0);
-                    self.baris(&format!("{}.{} = {}", nama, m, e));
+                    self.tugas_medan(&nama);
                     return;
                 }
                 let v = self.var_tulis(ty);
@@ -837,13 +948,7 @@ impl Generator<'_> {
                 let nama = self.r.pilih(&v).nama.clone();
                 match ty {
                     T::Struk if self.r.peluang(60) => {
-                        let (m, mt) = if self.r.peluang(50) {
-                            ("x", T::Bil)
-                        } else {
-                            ("y", T::Bil8)
-                        };
-                        let e = self.eks(mt, 0);
-                        self.baris(&format!("{}.{} = {}", nama, m, e));
+                        self.tugas_medan(&nama);
                     }
                     T::Larik if self.r.peluang(70) => {
                         let i = self.indeks(0);
@@ -1127,7 +1232,7 @@ impl Generator<'_> {
                     self.tandai_rujukan();
                 }
                 Param::RujukLarik => {
-                    teks_param.push(format!("{}: &[bil; 3]", p));
+                    teks_param.push(format!("{}: &Deret", p));
                     self.ikat(p, T::Larik, false);
                     self.tandai_rujukan();
                 }

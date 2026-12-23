@@ -47,6 +47,7 @@ pub mod analisis;
 pub mod bukti;
 pub mod cli;
 pub mod diag;
+mod graf;
 pub mod kompilasi;
 pub mod llvm;
 pub mod repl;

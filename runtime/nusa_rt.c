@@ -3,6 +3,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#if defined(__unix__) || defined(__APPLE__)
+#define NUSA_POSIX 1
+#include <pthread.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#ifndef MAP_NORESERVE
+#define MAP_NORESERVE 0
+#endif
+#endif
 
 /* Kode 5 dipakai runtime sendiri (bukan pembangkit IR). */
 #define NUSA_MEMORI_HABIS 5
@@ -38,6 +51,99 @@ void nusa_panic(const char *pesan, int64_t len) {
     fwrite(pesan, 1, (size_t)len, stderr);
     fputc('\n', stderr);
     exit(1);
+}
+
+/* Tumpukan program.
+ *
+ * Program berjalan di utas dengan tumpukan sendiri (256 MiB, dipetakan malas)
+ * supaya kedalaman rekursi tidak bergantung pada `ulimit -s`. Setiap fungsi
+ * rekursif membandingkan penunjuk tumpukannya dengan `nusa_batas_tumpukan`
+ * dan berhenti dengan pesan yang sama dengan penafsir. Bingkai yang lebih
+ * besar dari sisa cadangan mengenai halaman penjaga; penangan sinyal
+ * melaporkannya dengan pesan yang sama. */
+int64_t nusa_batas_tumpukan = 0;
+
+void nusa_rekursi(void) {
+    fflush(stdout);
+    fputs("Nusa: rekursi terlalu dalam\n", stderr);
+    fflush(stderr);
+    exit(1);
+}
+
+#ifdef NUSA_POSIX
+#define NUSA_CADANGAN ((size_t)256 << 10)
+
+static char *nusa_tumpukan;
+static size_t nusa_penjaga;
+static char nusa_tumpukan_sinyal[64 << 10];
+
+static void nusa_segv(int sinyal, siginfo_t *info, void *konteks) {
+    (void)konteks;
+    char *a = (char *)info->si_addr;
+    if (nusa_tumpukan && a >= nusa_tumpukan && a < nusa_tumpukan + nusa_penjaga) {
+        static const char pesan[] = "Nusa: rekursi terlalu dalam\n";
+        fflush(stdout);
+        if (write(2, pesan, sizeof pesan - 1) < 0) _exit(1);
+        _exit(1);
+    }
+    /* Bukan tumpukan: biarkan sistem melaporkannya seperti biasa. */
+    signal(sinyal, SIG_DFL);
+    raise(sinyal);
+}
+
+static void *nusa_jalankan(void *arg) {
+    stack_t ss, lama;
+    memset(&ss, 0, sizeof ss);
+    ss.ss_sp = nusa_tumpukan_sinyal;
+    ss.ss_size = sizeof nusa_tumpukan_sinyal;
+    int terpasang = sigaltstack(&ss, &lama) == 0;
+    if (terpasang) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = nusa_segv;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGSEGV, &sa, NULL);
+        sigaction(SIGBUS, &sa, NULL);
+    }
+    int32_t (**masuk)(void) = arg;
+    int32_t hasil = (*masuk)();
+    /* Pulihkan sebelum utas berakhir: ASan membebaskan tumpukan sinyal yang
+     * masih terpasang seolah-olah miliknya. */
+    if (terpasang) sigaltstack(&lama, NULL);
+    return (void *)(intptr_t)hasil;
+}
+#endif
+
+int32_t nusa_mulai(int32_t (*masuk)(void)) {
+#ifdef NUSA_POSIX
+    static const size_t ukuran[] = {(size_t)256 << 20, (size_t)64 << 20, (size_t)16 << 20};
+    nusa_penjaga = (size_t)1 << 20;
+    for (size_t i = 0; i < sizeof ukuran / sizeof *ukuran; i++) {
+        size_t n = ukuran[i];
+        char *p = mmap(NULL, n, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (p == MAP_FAILED) continue;
+        pthread_attr_t at;
+        pthread_t utas;
+        void *hasil = NULL;
+        if (mprotect(p, nusa_penjaga, PROT_NONE) == 0 && pthread_attr_init(&at) == 0) {
+            nusa_tumpukan = p;
+            nusa_batas_tumpukan = (int64_t)(intptr_t)(p + nusa_penjaga + NUSA_CADANGAN);
+            if (pthread_attr_setstack(&at, p + nusa_penjaga, n - nusa_penjaga) == 0 &&
+                pthread_create(&utas, &at, nusa_jalankan, &masuk) == 0) {
+                pthread_attr_destroy(&at);
+                pthread_join(utas, &hasil);
+                return (int32_t)(intptr_t)hasil;
+            }
+            pthread_attr_destroy(&at);
+            nusa_tumpukan = NULL;
+            nusa_batas_tumpukan = 0;
+        }
+        munmap(p, n);
+    }
+#endif
+    return masuk();
 }
 
 /* Daftar<T>: { T* data, i64 panjang, i64 kapasitas } */

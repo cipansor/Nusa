@@ -158,6 +158,33 @@ pub struct Expr {
     pub kind: ExprKind,
 }
 
+impl Expr {
+    /// Tidak memuat panggilan, jadi mengevaluasinya tidak dapat mengubah
+    /// memori apa pun.
+    pub fn tanpa_panggilan(&self) -> bool {
+        match &self.kind {
+            ExprKind::Panggil { .. } => false,
+            ExprKind::Bil(_)
+            | ExprKind::Huruf(_)
+            | ExprKind::Pecah(_)
+            | ExprKind::Teks(_)
+            | ExprKind::Log(_)
+            | ExprKind::Var(_) => true,
+            ExprKind::Biner(_, a, b) => a.tanpa_panggilan() && b.tanpa_panggilan(),
+            ExprKind::Indeks { dasar, indeks } => {
+                dasar.tanpa_panggilan() && indeks.tanpa_panggilan()
+            }
+            ExprKind::Uner(_, a)
+            | ExprKind::Medan { dasar: a, .. }
+            | ExprKind::Alamat { dasar: a, .. }
+            | ExprKind::Sebagai { nilai: a, .. } => a.tanpa_panggilan(),
+            ExprKind::StrukLit { medan, .. } => medan.iter().all(|(_, m)| m.tanpa_panggilan()),
+            ExprKind::Varian { muatan, .. } => muatan.iter().all(|m| m.tanpa_panggilan()),
+            ExprKind::ArrayLit(isi) => isi.iter().all(Expr::tanpa_panggilan),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     Bil(i64),

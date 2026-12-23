@@ -7,6 +7,7 @@
 //! Mesin tidak pernah lagi mencari nama, menyalin `Ty`, atau membaca tabel
 //! hash per ekspresi.
 
+use super::nilai::Proyeksi;
 use crate::sintaks::ast::Ty;
 use std::rc::Rc;
 
@@ -316,22 +317,6 @@ pub(crate) enum Bawaan {
     Gagal(E),
 }
 
-/// Tujuan tulis-balik untuk penugasan medan (`a.b.c = v`).
-pub(crate) enum TulisP {
-    Var(u32),
-    Medan(Box<TulisMedan>),
-    Abaikan,
-}
-
-pub(crate) struct TulisMedan {
-    /// Ekspresi dasar yang dibaca sebagai nilai.
-    pub dasar: E,
-    /// Ke mana dasar yang sudah diubah ditulis kembali.
-    pub balik: TulisP,
-    pub nama: Rc<str>,
-    pub idx: Option<usize>,
-}
-
 /// Pernyataan.
 pub(crate) enum S {
     Ikat {
@@ -354,7 +339,8 @@ pub(crate) enum S {
         baris: u32,
     },
     TugasMedan {
-        tujuan: Box<TulisMedan>,
+        slot: u32,
+        jalur: Box<[Proyeksi]>,
         nilai: E,
     },
     /// Penugasan ke tempat yang melewati elemen wadah (`d[i].x = v`):
@@ -402,6 +388,8 @@ pub(crate) enum S {
     Takaman(Blok),
     Cocok {
         nilai: E,
+        /// Indeks varian → indeks `kasus`.
+        tabel: Box<[Option<u32>]>,
         kasus: Box<[Kasus]>,
         lainnya: Option<Blok>,
     },

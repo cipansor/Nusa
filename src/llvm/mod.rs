@@ -4,9 +4,10 @@
 
 use crate::analisis::{Sema, StrukInfo};
 use crate::sintaks::ast::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+mod agregat;
 mod banding;
 mod ekspresi;
 mod enumerasi;
@@ -34,6 +35,8 @@ struct Lokal {
     ptr: String,
     ty: Ty,
     daftar: bool,
+    /// Slotnya boleh dipakai ulang setelah cakupannya berakhir.
+    daur: bool,
 }
 
 pub struct Codegen<'a> {
@@ -48,7 +51,7 @@ pub struct Codegen<'a> {
     tmp: u32,
     label: u32,
     opsi: Opsi,
-    fns: Vec<String>,
+    fns: Vec<FungsiIr>,
     ctx: FnCtx,
     varian: BTreeMap<String, String>,
     takaman: u32,
@@ -59,7 +62,60 @@ pub struct Codegen<'a> {
     bantu_ada: HashSet<String>,
     /// Memo `perlu_bebas` per nama struk.
     perlu_bebas_memo: std::cell::RefCell<HashMap<String, bool>>,
+    /// Memo `bobot` per nama struk.
+    bobot_memo: std::cell::RefCell<HashMap<String, u64>>,
+    /// Literal agregat konstan sebagai global hanya-baca.
+    konst: Vec<String>,
+    /// Register indeks dan rujukan yang sudah dievaluasi di jalur tempat,
+    /// per id ekspresi (lihat `alamat_ulang`).
+    tempat_siap: HashMap<u32, String>,
+    /// Fungsi yang dipanggil fungsi yang sedang diturunkan.
+    dipanggil: HashSet<String>,
 }
+
+/// Fungsi pengguna yang sudah diturunkan. Prolog pemeriksa tumpukan disisipkan
+/// belakangan, setelah graf panggilan diketahui.
+struct FungsiIr {
+    nama: String,
+    tanda: String,
+    alloca: String,
+    badan: String,
+    dipanggil: HashSet<String>,
+}
+
+/// Atribut setiap fungsi: `probe-stack` menyentuh bingkai besar halaman demi
+/// halaman, sehingga tumpukan habis selalu mengenai halaman penjaga dan tidak
+/// melompatinya ke memori lain.
+const ATRIBUT: &str = "sanitize_address \"probe-stack\"=\"inline-asm\"";
+
+/// Fungsi dengan baris IR lebih dari ini diturunkan tanpa optimasi
+/// (`optnone`): CSE mesin dan alokasi register `llc` super-linear terhadap
+/// ukuran satu fungsi (1.000 `jika` dalam satu fungsi dulu 9 detik).
+const BARIS_OPT_MAKS: usize = 30_000;
+
+/// Batas serupa untuk jumlah blok: penyederhanaan graf alir juga super-linear
+/// terhadap banyaknya blok (`cocok` dengan ribuan `kasus`).
+const BLOK_OPT_MAKS: usize = 3_000;
+
+/// Titik masuk biner: runtime menyiapkan tumpukan lalu memanggil program.
+const MAIN: &str = "
+define i32 @main() {
+  %kode = call i32 @nusa_mulai(i32 ()* @nusa.masuk)
+  ret i32 %kode
+}
+";
+
+/// Prolog fungsi rekursif: berhenti dengan pesan sebelum tumpukan habis.
+const PROLOG_TUMPUKAN: &str = "  %tumpukan.sp = call i8* @llvm.stacksave()
+  %tumpukan.kini = ptrtoint i8* %tumpukan.sp to i64
+  %tumpukan.batas = load i64, i64* @nusa_batas_tumpukan
+  %tumpukan.kurang = icmp ult i64 %tumpukan.kini, %tumpukan.batas
+  br i1 %tumpukan.kurang, label %tumpukan.habis, label %tumpukan.ok
+tumpukan.habis:
+  call void @nusa_rekursi()
+  unreachable
+tumpukan.ok:
+";
 
 /// Loop yang sedang diturunkan.
 #[derive(Clone)]
@@ -91,6 +147,12 @@ struct FnCtx {
     milik: Vec<Lokal>,
     /// Label epilog bersama dan slot nilai kembali (dibuat bila perlu).
     epilog: Option<(String, Option<String>)>,
+    /// Slot agregat besar yang siap dipakai ulang, per tipe LLVM.
+    slot_bebas: HashMap<String, Vec<String>>,
+    /// Slot cuplikan yang dipakai pernyataan yang sedang diturunkan.
+    slot_pakai: Vec<(String, String)>,
+    /// Blok gagal penjaga yang dirujuk: (kode, baris).
+    gagal: BTreeSet<(i32, u32)>,
 }
 
 impl FnCtx {
@@ -106,6 +168,9 @@ impl FnCtx {
             nama: String::new(),
             milik: Vec::new(),
             epilog: None,
+            slot_bebas: HashMap::new(),
+            slot_pakai: Vec::new(),
+            gagal: BTreeSet::new(),
         }
     }
 }
@@ -132,6 +197,11 @@ impl<'a> Codegen<'a> {
     }
 
     fn muat(&mut self, ptr: &str, ty: &Ty) -> String {
+        if self.besar(ty) {
+            let a = self.sementara(ty);
+            self.salin_memori(&a, ty, ptr);
+            return a;
+        }
         let t = self.llty(ty);
         let n = self.tmp();
         self.emit(&format!("{} = load {}, {}* {}", n, t, t, ptr));
@@ -139,6 +209,14 @@ impl<'a> Codegen<'a> {
     }
 
     fn simpan(&mut self, ptr: &str, ty: &Ty, val: &str) {
+        if self.besar(ty) {
+            if val == "zeroinitializer" {
+                self.nolkan_memori(ptr, ty);
+            } else {
+                self.salin_memori(ptr, ty, val);
+            }
+            return;
+        }
         let t = self.llty(ty);
         self.emit(&format!("store {} {}, {}* {}", t, val, t, ptr));
     }
@@ -179,10 +257,11 @@ impl<'a> Codegen<'a> {
         }
         let lama = std::mem::replace(&mut self.ctx, FnCtx::kosong());
         isi(self);
+        self.tulis_blok_gagal();
         let ctx = std::mem::replace(&mut self.ctx, lama);
         self.bantu.push(format!(
-            "define internal {} sanitize_address {{\nmasuk:\n{}{}}}\n",
-            tanda_tangan, ctx.alloca, ctx.badan
+            "define internal {} {} {{\nmasuk:\n{}{}}}\n",
+            tanda_tangan, ATRIBUT, ctx.alloca, ctx.badan
         ));
     }
 
@@ -190,7 +269,7 @@ impl<'a> Codegen<'a> {
     fn fungsi_bebas_struk(&mut self, n: &str) -> String {
         let nama = format!("@nusa.bebas.{}", n);
         let ty = Ty::Nama(n.to_string());
-        let st = self.llty(&ty);
+        let st = self.llty_nilai(&ty);
         let tanda = format!("void {}({} %nilai)", nama, st);
         self.fungsi_bantu(&nama, &tanda, |g| {
             let medan: Vec<Ty> = g
@@ -201,8 +280,7 @@ impl<'a> Codegen<'a> {
                 .unwrap_or_default();
             for (i, fty) in medan.iter().enumerate() {
                 if g.perlu_bebas(fty) {
-                    let p = g.tmp();
-                    g.emit(&format!("{} = extractvalue {} %nilai, {}", p, st, i));
+                    let p = g.komponen("%nilai", &ty, i, fty);
                     g.bebas_nilai(&p, fty);
                 }
             }
@@ -220,10 +298,8 @@ impl<'a> Codegen<'a> {
                 self.emit(&format!("call void @nusa_daftar_bebas(i8* {})", p));
             }
             Ty::Array(d, n) => {
-                let t = self.llty(ty);
                 for i in 0..*n {
-                    let p = self.tmp();
-                    self.emit(&format!("{} = extractvalue {} {}, {}", p, t, reg, i));
+                    let p = self.komponen(reg, ty, i, d);
                     self.bebas_nilai(&p, d);
                 }
             }
@@ -231,7 +307,7 @@ impl<'a> Codegen<'a> {
                 if !self.sema.struk.contains_key(n) || !self.perlu_bebas(ty) {
                     return;
                 }
-                let t = self.llty(ty);
+                let t = self.llty_nilai(ty);
                 let f = self.fungsi_bebas_struk(n);
                 self.emit(&format!("call void {}({} {})", f, t, reg));
             }
@@ -243,7 +319,7 @@ impl<'a> Codegen<'a> {
     /// berikutnya (blok bersama `kembali`/`henti`/`lanjut`) tidak ganda.
     fn bebas_lokal(&mut self, l: &Lokal) {
         if l.daftar {
-            let v = self.muat(&l.ptr, &l.ty);
+            let v = self.lihat(&l.ptr, &l.ty);
             self.bebas_nilai(&v, &l.ty.clone());
             self.simpan(&l.ptr, &l.ty, "zeroinitializer");
         }
@@ -332,6 +408,14 @@ impl<'a> Codegen<'a> {
     /// `kembali`: lewat epilog bersama bila fungsi memiliki lokal ber-heap,
     /// supaya n `kembali` tidak masing-masing membebaskan n lokal.
     fn kembali(&mut self, nilai: Option<Val>) {
+        // Agregat besar ditulis langsung ke slot pemanggil.
+        let nilai = match nilai {
+            Some(v) if self.besar(&v.ty) => {
+                self.simpan("%hasil", &v.ty, &v.reg);
+                None
+            }
+            lain => lain,
+        };
         if self.ctx.milik.is_empty() {
             match nilai {
                 Some(v) => {
@@ -345,7 +429,8 @@ impl<'a> Codegen<'a> {
         }
         if self.ctx.epilog.is_none() {
             let l = self.lbl("epilog");
-            let slot = (self.ctx.hasil != Ty::Kosong).then(|| {
+            let bernilai = self.ctx.hasil != Ty::Kosong && !self.besar(&self.ctx.hasil);
+            let slot = bernilai.then(|| {
                 let t = self.llty(&self.ctx.hasil.clone());
                 self.alloca(&t)
             });
@@ -371,7 +456,7 @@ impl<'a> Codegen<'a> {
         let lok: Vec<Lokal> = self.ctx.milik.clone();
         for l in &lok {
             if l.daftar {
-                let v = self.muat(&l.ptr, &l.ty);
+                let v = self.lihat(&l.ptr, &l.ty);
                 self.bebas_nilai(&v, &l.ty.clone());
             }
         }
@@ -411,6 +496,14 @@ impl<'a> Codegen<'a> {
         for n in nama {
             if let Some(l) = skop.get(n) {
                 self.bebas_lokal(l);
+                if l.daur {
+                    let t = self.llty(&l.ty);
+                    self.ctx
+                        .slot_bebas
+                        .entry(t)
+                        .or_default()
+                        .push(l.ptr.clone());
+                }
             }
         }
     }
@@ -428,11 +521,12 @@ impl<'a> Codegen<'a> {
         if l.daftar {
             // Nolkan di blok masuk: blok pembersih bersama boleh membebaskan
             // lokal yang belum diinisialisasi pada jalur tertentu.
-            let t = self.llty(&l.ty);
-            self.ctx.alloca.push_str(&format!(
-                "  store {} zeroinitializer, {}* {}\n",
-                t, t, l.ptr
-            ));
+            let badan = std::mem::take(&mut self.ctx.badan);
+            let buntu = std::mem::replace(&mut self.ctx.buntu, false);
+            self.simpan(&l.ptr, &l.ty, "zeroinitializer");
+            let nol = std::mem::replace(&mut self.ctx.badan, badan);
+            self.ctx.buntu = buntu;
+            self.ctx.alloca.push_str(&nol);
             self.ctx.milik.push(l.clone());
         }
         self.ctx
@@ -465,6 +559,10 @@ impl<'a> Codegen<'a> {
             bantu: Vec::new(),
             bantu_ada: HashSet::new(),
             perlu_bebas_memo: Default::default(),
+            bobot_memo: Default::default(),
+            konst: Vec::new(),
+            tempat_siap: HashMap::new(),
+            dipanggil: HashSet::new(),
         }
     }
 
@@ -599,19 +697,33 @@ impl<'a> Codegen<'a> {
         self.ctx.hasil = f.hasil.clone();
         self.ctx.nama = f.nama.clone();
         let mut sig = Vec::new();
+        let hasil_besar = self.besar(&f.hasil);
+        if hasil_besar {
+            sig.push(format!("{} noalias %hasil", self.llty_nilai(&f.hasil)));
+        }
         for p in &f.params {
-            let t = self.llty(&p.ty);
+            let t = self.llty_nilai(&p.ty);
             let pn = format!("%p.{}", p.nama);
             sig.push(format!("{} {}", t, pn));
-            let a = self.alloca(&t);
-            self.simpan(&a, &p.ty, &pn);
             let daftar = self.perlu_bebas(&p.ty);
+            // Parameter tidak dapat diubah dan pemanggil tidak menulis
+            // cuplikannya selama panggilan, jadi agregat besar tanpa heap
+            // dipakai langsung dari alamat yang dikirim.
+            let ptr = if self.besar(&p.ty) && !daftar {
+                pn
+            } else {
+                let lt = self.llty(&p.ty);
+                let a = self.alloca(&lt);
+                self.simpan(&a, &p.ty, &pn);
+                a
+            };
             self.ikat(
                 &p.nama,
                 Lokal {
-                    ptr: a,
+                    ptr,
                     ty: p.ty.clone(),
                     daftar,
+                    daur: false,
                 },
             );
         }
@@ -629,16 +741,25 @@ impl<'a> Codegen<'a> {
         self.tulis_epilog();
         self.ctx.scope.clear();
         self.tutup_blok();
-        let ret = self.llty(&f.hasil);
-        let teks = format!(
-            "define {} @nusa_{}({}) sanitize_address {{\n{}{}}}\n",
-            ret,
-            f.nama,
-            sig.join(", "),
-            self.ctx.alloca,
-            self.ctx.badan
-        );
-        self.fns.push(teks);
+        self.tulis_blok_gagal();
+        let ret = if hasil_besar {
+            "void".to_string()
+        } else {
+            self.llty(&f.hasil)
+        };
+        self.fns.push(FungsiIr {
+            nama: f.nama.clone(),
+            tanda: format!(
+                "define {} @nusa_{}({}) {}",
+                ret,
+                f.nama,
+                sig.join(", "),
+                ATRIBUT
+            ),
+            alloca: std::mem::take(&mut self.ctx.alloca),
+            badan: std::mem::take(&mut self.ctx.badan),
+            dipanggil: std::mem::take(&mut self.dipanggil),
+        });
     }
 
     fn utama(&mut self) -> String {
@@ -649,13 +770,15 @@ impl<'a> Codegen<'a> {
             .map(|s| s.hasil.clone())
             .unwrap_or(Ty::Kosong);
         if hasil == Ty::Kosong {
-            "define i32 @main() sanitize_address {\n  call void @nusa_utama()\n  ret i32 0\n}\n"
-                .to_string()
+            format!(
+                "define internal i32 @nusa.masuk() {} {{\n  call void @nusa_utama()\n  ret i32 0\n}}\n{}",
+                ATRIBUT, MAIN
+            )
         } else {
             let r = self.tmp();
             format!(
-                "define i32 @main() sanitize_address {{\n  {} = call i64 @nusa_utama()\n  %kode = trunc i64 {} to i32\n  ret i32 %kode\n}}\n",
-                r, r
+                "define internal i32 @nusa.masuk() {} {{\n  {} = call i64 @nusa_utama()\n  %kode = trunc i64 {} to i32\n  ret i32 %kode\n}}\n{}",
+                ATRIBUT, r, r, MAIN
             )
         }
     }
@@ -763,15 +886,56 @@ impl<'a> Codegen<'a> {
                 s
             ));
         }
+        for k in &self.konst {
+            m.push_str(k);
+        }
         m.push('\n');
         m.push_str(&self.ekstern());
         m.push('\n');
-        for f in self.fns.iter().chain(&self.bantu) {
+        for (f, rekursif) in self.fns.iter().zip(self.rekursif()) {
+            let baris = f.badan.lines().count();
+            let blok = f.badan.lines().filter(|b| b.ends_with(':')).count();
+            let raksasa = baris > BARIS_OPT_MAKS || blok > BLOK_OPT_MAKS;
+            m.push_str(&f.tanda);
+            m.push_str(if raksasa {
+                " noinline optnone {\n"
+            } else {
+                " {\n"
+            });
+            m.push_str(&f.alloca);
+            if rekursif {
+                m.push_str(PROLOG_TUMPUKAN);
+            }
+            m.push_str(&f.badan);
+            m.push_str("}\n\n");
+        }
+        for f in &self.bantu {
             m.push_str(f);
             m.push('\n');
         }
         m.push_str(&utama);
         m
+    }
+
+    /// Fungsi yang ikut dalam siklus graf panggilan, seurut `fns`.
+    fn rekursif(&self) -> Vec<bool> {
+        let idx: HashMap<&str, usize> = self
+            .fns
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.nama.as_str(), i))
+            .collect();
+        let graf: Vec<Vec<usize>> = self
+            .fns
+            .iter()
+            .map(|f| {
+                f.dipanggil
+                    .iter()
+                    .filter_map(|n| idx.get(n.as_str()).copied())
+                    .collect()
+            })
+            .collect();
+        crate::graf::dalam_siklus(&graf)
     }
 
     fn ekstern(&self) -> String {
@@ -791,14 +955,20 @@ impl<'a> Codegen<'a> {
                 ));
             }
         }
-        s.push_str("declare void @nusa_gagal(i32, i32)\n");
-        s.push_str("declare void @nusa_tegas(i8*, i64, i32)\n");
-        s.push_str("declare void @nusa_panic(i8*, i64)\n");
+        s.push_str("@nusa_batas_tumpukan = external global i64\n");
+        s.push_str("declare i8* @llvm.stacksave()\n");
+        s.push_str("declare i32 @nusa_mulai(i32 ()*)\n");
+        s.push_str("declare void @nusa_rekursi() cold noreturn\n");
+        s.push_str("declare void @nusa_gagal(i32, i32) cold noreturn\n");
+        s.push_str("declare void @nusa_tegas(i8*, i64, i32) cold noreturn\n");
+        s.push_str("declare void @nusa_panic(i8*, i64) cold noreturn\n");
         s.push_str("declare void @nusa_baris()\n");
         s.push_str("declare void @nusa_daftar_tambah(i8**, i64*, i64*, i8*, i64)\n");
         s.push_str("declare void @nusa_daftar_sisip(i8**, i64*, i64*, i64, i8*, i64)\n");
         s.push_str("declare void @nusa_daftar_hapus(i8**, i64*, i64, i64)\n");
         s.push_str("declare void @nusa_daftar_bebas(i8*)\n");
+        s.push_str("declare void @llvm.memcpy.p0i8.p0i8.i64(i8*, i8*, i64, i1)\n");
+        s.push_str("declare void @llvm.memset.p0i8.i64(i8*, i8, i64, i1)\n");
         s.push_str("declare i128 @llvm.fptosi.sat.i128.f64(double)\n");
         s.push_str("declare i1 @nusa_teks_sama(i8*, i64, i8*, i64)\n");
         s.push_str("declare i32 @nusa_teks_banding(i8*, i64, i8*, i64)\n");

@@ -43,25 +43,57 @@ pub fn jalan(prog: &Prog, sema: &Sema) -> i32 {
     })
 }
 
-/// Jalankan satu sesi REPL. `jumlah_riwayat` pernyataan pertama `utama`
-/// adalah riwayat sesi (diputar ulang tanpa mengulang keluarannya),
-/// sedangkan sesudahnya masukan baru. Bila pernyataan terakhir berupa
-/// ekspresi dan `cetak_terakhir` benar, nilainya dicetak. `peta_baris`
-/// memetakan baris global program sintetis ke baris lokal potongan masukan,
-/// sehingga galat runtime menunjuk kode pengguna.
-pub fn jalan_sesi(
-    prog: &Prog,
-    sema: &Sema,
-    jumlah_riwayat: usize,
-    cetak_terakhir: bool,
-    peta_baris: &[(u32, u32)],
-) -> i32 {
-    dalam_utas(&|anggaran| {
+/// Keadaan sesi REPL di antara dua masukan: nilai semua variabelnya.
+///
+/// Hidup di utas penafsir (lihat [`dengan_sesi`]) karena nilainya berbagi
+/// penyimpanan lewat `Rc`.
+pub struct KeadaanSesi {
+    anggaran: usize,
+    /// `None` bila belum ada atau masukan terakhir gagal di tengah jalan;
+    /// riwayat lalu diputar ulang sekali untuk memulihkannya.
+    bingkai: Option<Vec<nilai::Nilai>>,
+}
+
+impl KeadaanSesi {
+    /// Lupakan semua variabel.
+    pub fn kosongkan(&mut self) {
+        self.bingkai = None;
+    }
+
+    /// Jalankan satu masukan. `jumlah_riwayat` pernyataan pertama `utama`
+    /// adalah masukan sebelumnya yang sudah pernah dijalankan; hanya
+    /// pernyataan sesudahnya yang dijalankan. Bila pernyataan terakhir berupa
+    /// ekspresi dan `cetak_terakhir` benar, nilainya dicetak. `peta_baris`
+    /// memetakan baris global program sintetis ke baris lokal potongan
+    /// masukan, sehingga galat runtime menunjuk kode pengguna.
+    pub fn jalan(
+        &mut self,
+        prog: &Prog,
+        sema: &Sema,
+        jumlah_riwayat: usize,
+        cetak_terakhir: bool,
+        peta_baris: &[(u32, u32)],
+    ) -> i32 {
         let kode = turun::turunkan(prog, sema);
-        let mut m = mesin::Mesin::baru(&kode, sema, anggaran);
+        let mut m = mesin::Mesin::baru(&kode, sema, self.anggaran);
         m.atur_peta_baris(peta_baris);
-        let hasil = m.mulai_sesi(jumlah_riwayat, cetak_terakhir).map(|_| 0);
+        let hasil = m
+            .mulai_sesi(self.bingkai.take(), jumlah_riwayat, cetak_terakhir)
+            .map(|b| {
+                self.bingkai = Some(b);
+                0
+            });
         selesai(&mut m, hasil)
+    }
+}
+
+/// Jalankan `kerja` di utas penafsir dengan keadaan sesi yang masih kosong.
+pub fn dengan_sesi(kerja: &(dyn Fn(&mut KeadaanSesi) -> i32 + Sync)) -> i32 {
+    dalam_utas(&|anggaran| {
+        kerja(&mut KeadaanSesi {
+            anggaran,
+            bingkai: None,
+        })
     })
 }
 

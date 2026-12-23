@@ -15,20 +15,10 @@ impl<'a> Codegen<'a> {
                 reg: v.to_string(),
                 ty: Ty::Huruf,
             },
-            ExprKind::Pecah(v) => {
-                let mut s = format!("{:e}", v);
-                if !s.contains('.') {
-                    if let Some(i) = s.find('e') {
-                        s.insert_str(i, ".0");
-                    } else {
-                        s.push_str(".0e0");
-                    }
-                }
-                Val {
-                    reg: s,
-                    ty: Ty::Pecah,
-                }
-            }
+            ExprKind::Pecah(v) => Val {
+                reg: pecah_llvm(*v),
+                ty: Ty::Pecah,
+            },
             ExprKind::Teks(s) => {
                 let nama = self.teks_konst(s);
                 let len = s.len();
@@ -115,27 +105,7 @@ impl<'a> Codegen<'a> {
                 Val { reg: p, ty: t }
             }
             ExprKind::Indeks { dasar, indeks } => {
-                let (base_awal, len_awal, elemen, alamat_ulang) =
-                    match self.daftar_awal_dan_alamat(dasar) {
-                        Some((base, len, elemen, alamat)) => (base, len, elemen, Some(alamat)),
-                        None => {
-                            let (base, len, elemen) = self.ptr_wadah(dasar);
-                            (base, len, elemen, None)
-                        }
-                    };
-                let ti = self.ekspresi(indeks);
-                let idx = self.ke_i64(&ti);
-                let (base_ptr, len) = match alamat_ulang {
-                    Some(alamat) => self.daftar_dari_alamat(&alamat, &elemen),
-                    None => (base_awal, len_awal),
-                };
-                self.jaga_batas(&idx, &len, e.span.baris);
-                let et = self.llty(&elemen);
-                let p = self.tmp();
-                self.emit(&format!(
-                    "{} = getelementptr inbounds {}, {}* {}, i64 {}",
-                    p, et, et, base_ptr, idx
-                ));
+                let (p, elemen) = self.elemen_ptr(dasar, indeks, e.span.baris);
                 let v = self.muat(&p, &elemen);
                 Val { reg: v, ty: elemen }
             }
@@ -182,6 +152,10 @@ impl<'a> Codegen<'a> {
                 self.konversi(v, ty, e.span.baris)
             }
             ExprKind::StrukLit { nama, medan } => {
+                let ty = Ty::Nama(nama.clone());
+                if self.besar(&ty) {
+                    return self.struk_besar(e, nama, medan, ty);
+                }
                 let info = self.sema.struk.get(nama).cloned();
                 let st = format!("%struk.{}", nama);
                 let mut reg = "undef".to_string();
@@ -217,27 +191,60 @@ impl<'a> Codegen<'a> {
                 self.buat_varian(enumerasi, varian, muatan)
             }
             ExprKind::ArrayLit(isi) => {
+                if let Some(v) = self.literal_global(e, &t) {
+                    return v;
+                }
                 let at = self.llty(&t);
-                let et = match &t {
-                    Ty::Array(d, _) => self.llty(d),
-                    _ => "i64".into(),
+                let el = match &t {
+                    Ty::Array(d, _) => (**d).clone(),
+                    _ => Ty::Bil,
                 };
-                let p = self.alloca(&at);
+                let besar = self.besar(&t);
+                let p = if besar {
+                    self.sementara(&t)
+                } else {
+                    self.alloca(&at)
+                };
                 for (i, x) in isi.iter().enumerate() {
-                    let v = self.ekspresi(x);
+                    let v = self.ekspresi_lihat(x);
                     let ep = self.tmp();
                     self.emit(&format!(
                         "{} = getelementptr inbounds {}, {}* {}, i64 0, i64 {}",
                         ep, at, at, p, i
                     ));
-                    self.emit(&format!("store {} {}, {}* {}", et, v.reg, et, ep));
+                    self.simpan(&ep, &el, &v.reg);
                 }
-                let r = self.tmp();
-                self.emit(&format!("{} = load {}, {}* {}", r, at, at, p));
+                let r = self.lihat(&p, &t);
                 Val { reg: r, ty: t }
             }
             ExprKind::Panggil { nama, args } => self.panggilan(e, nama, args),
         }
+    }
+
+    /// Literal struk berukuran besar: medan ditulis langsung ke slotnya.
+    fn struk_besar(&mut self, e: &Expr, nama: &str, medan: &[(String, Expr)], ty: Ty) -> Val {
+        if let Some(v) = self.literal_global(e, &ty) {
+            return v;
+        }
+        let st = self.llty(&ty);
+        let p = self.sementara(&ty);
+        let nilai: HashMap<&str, &Expr> = medan.iter().map(|(n, v)| (n.as_str(), v)).collect();
+        if let Some(info) = self.sema.struk.get(nama).cloned() {
+            for (i, (mn, mt)) in info.medan.iter().enumerate() {
+                let Some(m) = nilai.get(mn.as_str()).copied() else {
+                    continue;
+                };
+                let v = self.ekspresi_lihat(m);
+                let v = self.ubah_tipe(v, mt);
+                let mp = self.tmp();
+                self.emit(&format!(
+                    "{} = getelementptr inbounds {}, {}* {}, i32 0, i32 {}",
+                    mp, st, st, p, i
+                ));
+                self.simpan(&mp, mt, &v.reg);
+            }
+        }
+        Val { reg: p, ty }
     }
 
     pub(super) fn dan_atau(&mut self, op: BinOp, a: &Expr, b: &Expr) -> Val {
@@ -339,10 +346,17 @@ impl<'a> Codegen<'a> {
                 }
             }
             BinOp::Bagi | BinOp::Sisa => {
-                let nol = self.tmp();
-                self.emit(&format!("{} = icmp ne {} {}, 0", nol, t, b.reg));
-                self.jaga_selalu(&nol, 3, baris);
-                if self.bertanda(&ty) {
+                // Pembagi atau terbagi konstan: penjaga yang pasti lolos
+                // tidak perlu ditulis.
+                let (ka, kb) = (a.reg.parse::<i64>().ok(), b.reg.parse::<i64>().ok());
+                if !kb.is_some_and(|k| k != 0) {
+                    let nol = self.tmp();
+                    self.emit(&format!("{} = icmp ne {} {}, 0", nol, t, b.reg));
+                    self.jaga_selalu(&nol, 3, baris);
+                }
+                let min = batas(&ty).0;
+                let pasti = kb.is_some_and(|k| k != -1) || ka.is_some_and(|k| k != min);
+                if self.bertanda(&ty) && !pasti {
                     let mn = format!(
                         "{}",
                         if w == 64 {
@@ -547,6 +561,19 @@ impl<'a> Codegen<'a> {
             ty: ty.clone(),
         }
     }
+}
+
+/// Literal `double` LLVM.
+pub(super) fn pecah_llvm(v: f64) -> String {
+    let mut s = format!("{:e}", v);
+    if !s.contains('.') {
+        if let Some(i) = s.find('e') {
+            s.insert_str(i, ".0");
+        } else {
+            s.push_str(".0e0");
+        }
+    }
+    s
 }
 
 pub(super) fn batas(t: &Ty) -> (i64, i64) {

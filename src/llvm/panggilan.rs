@@ -9,20 +9,61 @@ impl<'a> Codegen<'a> {
         match jenis {
             Some(Panggilan::Fungsi(n)) => {
                 let sig = self.sema.sig.get(&n).cloned();
+                self.dipanggil.insert(n.clone());
                 let (params, hasil) = match sig {
                     Some(s) => (s.params, s.hasil),
                     None => (vec![], Ty::Kosong),
                 };
                 let mut argv = Vec::new();
+                // Hasil yang dapat menunjuk ke argumen (irisan, rujukan)
+                // hidup lebih lama dari pernyataan ini.
+                let hasil_menunjuk = !matches!(
+                    hasil,
+                    Ty::Kosong
+                        | Ty::Bil
+                        | Ty::Bil32
+                        | Ty::Bil8
+                        | Ty::Nat
+                        | Ty::Nat8
+                        | Ty::Pecah
+                        | Ty::Log
+                        | Ty::Huruf
+                        | Ty::Teks
+                        | Ty::Daftar(_)
+                );
+                // Agregat besar dikirim tanpa cuplikan bila tidak ada yang
+                // dapat mengubah aslinya sebelum fungsi selesai.
+                let tanpa_salinan = !hasil_menunjuk
+                    && args.iter().all(Expr::tanpa_panggilan)
+                    && !params.iter().any(|p| self.dapat_mengubah(p));
                 for (i, a) in args.iter().enumerate() {
                     let simpan = self.ctx.jangan_pindah;
                     self.ctx.jangan_pindah = 0;
-                    let v = self.ekspresi(a);
+                    let v = if tanpa_salinan {
+                        self.ekspresi_lihat(a)
+                    } else {
+                        self.ekspresi(a)
+                    };
                     self.ctx.jangan_pindah = simpan;
                     let harap = params.get(i).cloned().unwrap_or(v.ty.clone());
-                    let v = self.ubah_tipe(v, &harap);
-                    let t = self.llty(&v.ty);
+                    let v = match (&v.ty, &harap) {
+                        (Ty::Array(_, n), Ty::Irisan(_))
+                            if !hasil_menunjuk && self.besar(&v.ty) =>
+                        {
+                            let n = *n;
+                            self.irisan_dari_larik(&v, &harap, n)
+                        }
+                        _ => self.ubah_tipe(v, &harap),
+                    };
+                    let t = self.llty_nilai(&v.ty);
                     argv.push(format!("{} {}", t, v.reg));
+                }
+                if self.besar(&hasil) {
+                    let r = self.sementara(&hasil);
+                    let t = self.llty_nilai(&hasil);
+                    argv.insert(0, format!("{} {}", t, r));
+                    self.emit(&format!("call void @nusa_{}({})", n, argv.join(", ")));
+                    return Val { reg: r, ty: hasil };
                 }
                 let ret = self.llty(&hasil);
                 let r = self.tmp();
@@ -197,11 +238,19 @@ impl<'a> Codegen<'a> {
                     None
                 };
                 let nilai_idx = if nama == "sisip" { 2 } else { 1 };
-                let v = self.ekspresi(&args[nilai_idx]);
+                let v = self.ekspresi_lihat(&args[nilai_idx]);
                 let v = self.ubah_tipe(v, &elemen);
                 let et = self.llty(&elemen);
-                let tmp = self.alloca(&et);
-                self.simpan(&tmp, &elemen, &v.reg);
+                // Runtime menyalin elemen; `realloc` tidak menyentuh asalnya
+                // kecuali elemen daftar itu sendiri, yang karena itu
+                // dicuplik lebih dulu.
+                let tmp = if self.besar(&elemen) {
+                    self.muat(&v.reg, &elemen)
+                } else {
+                    let tmp = self.alloca(&et);
+                    self.simpan(&tmp, &elemen, &v.reg);
+                    tmp
+                };
                 let uk = self.ukuran(&elemen);
                 let bc = self.tmp();
                 self.emit(&format!("{} = bitcast {}* {} to i8*", bc, et, tmp));
@@ -293,27 +342,7 @@ impl<'a> Codegen<'a> {
                 }
             }
             "ambil" => {
-                let (base_awal, len_awal, elemen, alamat_ulang) =
-                    match self.daftar_awal_dan_alamat(&args[0]) {
-                        Some((base, len, elemen, alamat)) => (base, len, elemen, Some(alamat)),
-                        None => {
-                            let (base, len, elemen) = self.ptr_wadah(&args[0]);
-                            (base, len, elemen, None)
-                        }
-                    };
-                let idx = self.ekspresi(&args[1]);
-                let (base_ptr, len) = match alamat_ulang {
-                    Some(alamat) => self.daftar_dari_alamat(&alamat, &elemen),
-                    None => (base_awal, len_awal),
-                };
-                let i64i = self.ke_i64(&idx);
-                self.jaga_batas(&i64i, &len, e.span.baris);
-                let et = self.llty(&elemen);
-                let p = self.tmp();
-                self.emit(&format!(
-                    "{} = getelementptr inbounds {}, {}* {}, i64 {}",
-                    p, et, et, base_ptr, i64i
-                ));
+                let (p, elemen) = self.elemen_ptr(&args[0], &args[1], e.span.baris);
                 let v = self.muat(&p, &elemen);
                 Val { reg: v, ty: elemen }
             }

@@ -242,7 +242,7 @@ impl<'a> Mesin<'a> {
                 }
                 Nilai::Struk {
                     nama: nama.clone(),
-                    medan: isi,
+                    medan: Rc::new(isi),
                 }
             }
             E::Varian {

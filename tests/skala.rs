@@ -302,3 +302,91 @@ fn anggaran_waktu_verifier_dihormati() {
     );
     assert!(keluar.contains("1 tidak diketahui"), "{keluar}");
 }
+
+/// Bangun biner `nama`; `None` bila perakit LLVM tidak ada.
+fn bangun_terukur(nama: &str, isi: &str) -> Option<(PathBuf, std::time::Duration)> {
+    let f = tulis(nama, isi);
+    let biner = f.with_extension("biner");
+    let (o, lama) =
+        jalankan_terukur(&["bangun", f.to_str().unwrap(), "-o", biner.to_str().unwrap()]);
+    if galat(&o).contains("butuh `llc` atau `clang`") {
+        return None;
+    }
+    assert!(o.status.success(), "{nama}: {}", galat(&o));
+    Some((biner, lama))
+}
+
+#[test]
+fn bangun_program_besar_linear() {
+    // Literal larik panjang dulu menjadi rantai nilai agregat di LLVM
+    // (20.000 elemen: 15 detik), dan ribuan `jika` dalam satu fungsi membuat
+    // `llc` kuadratik (4.000 `jika`: di atas satu menit).
+    let larik: Vec<String> = (0..20_000).map(|i| (i % 1000).to_string()).collect();
+    let literal = format!(
+        "fungsi utama() {{\n    ubah a = [{}];\n    a[3] = 5;\n    cetak(a[3] + a[19999]);\n}}\n",
+        larik.join(", ")
+    );
+    let mut jika = String::from("fungsi utama() {\n    ubah t = 0;\n");
+    for i in 0..4000 {
+        jika += &format!("    jika t % {} == 0 {{ t = (t + {i}) % 1000 }}\n", i + 2);
+    }
+    jika += "    cetak(t >= 0);\n}\n";
+    let n = 3000;
+    let varian: Vec<String> = (0..n).map(|i| format!("V{i}")).collect();
+    let kasus: Vec<String> = (0..n)
+        .map(|i| format!("        kasus V{i} {{ kembali {i} }}"))
+        .collect();
+    let cocok = format!(
+        "enumerasi E {{ {} }}\nfungsi f(e: E) -> bil {{\n    cocok e {{\n{}\n    }}\n}}\nfungsi utama() {{ cetak(f(E::V{})) }}\n",
+        varian.join(", "),
+        kasus.join("\n"),
+        n - 1
+    );
+    for (nama, isi, harap) in [
+        ("literal_larik.ns", literal, "1004\n"),
+        ("banyak_jika.ns", jika, "benar\n"),
+        ("banyak_kasus.ns", cocok, "2999\n"),
+    ] {
+        let Some((biner, lama)) = bangun_terukur(nama, &isi) else {
+            return;
+        };
+        assert!(lama < BATAS, "{nama}: {lama:?}");
+        let o = Command::new(&biner).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), harap, "{nama}");
+    }
+}
+
+#[test]
+fn penafsir_tidak_menyalin_struk_saat_menyentuh_satu_medan() {
+    // 5.000 medan × 20.000 penulisan dan pembacaan: dulu setiap akses
+    // menyalin seluruh struk (200 juta salinan nilai).
+    let n = 5000;
+    let medan: Vec<String> = (0..n).map(|i| format!("m{i}: bil")).collect();
+    let isi: Vec<String> = (0..n).map(|i| format!("m{i}: 0")).collect();
+    let s = format!(
+        "struk S {{ {} }}\nfungsi utama() {{\n    ubah s = S {{ {} }};\n    ubah d: Daftar<S> = daftar();\n    d.tambah(s);\n    untuk i dalam 0..20000 {{ s.m1 = s.m2 + i; d[0].m3 = d[0].m3 + 1; }}\n    cetak(s.m1, \" \", d[0].m3);\n}}\n",
+        medan.join(", "),
+        isi.join(", ")
+    );
+    let f = tulis("struk_lebar.ns", &s);
+    let (o, lama) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "19999 20000\n");
+    assert!(lama < BATAS, "{lama:?}");
+}
+
+#[test]
+fn sesi_repl_tidak_memutar_ulang_riwayat() {
+    // Satu masukan mahal diikuti 200 masukan murah: dulu yang mahal
+    // dijalankan ulang di setiap baris.
+    let mut s = String::from(
+        "fungsi berat() -> bil { ubah s = 0; untuk i dalam 0..1000000 { s = s + i % 7 } kembali s }\nubah a = berat()\n",
+    );
+    for _ in 0..200 {
+        s += "a = a + 1\n";
+    }
+    s += "a\n";
+    let (o, lama) = jalankan_terukur(&["-e", &s]);
+    let keluar = String::from_utf8_lossy(&o.stdout);
+    assert!(keluar.ends_with("3000197\n"), "{keluar}{}", galat(&o));
+    assert!(lama < BATAS, "{lama:?}");
+}

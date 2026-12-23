@@ -1,6 +1,7 @@
 //! Penurunan AST + hasil analisis menjadi [`Kode`] terselesaikan.
 
 use super::kode::*;
+use super::nilai::Proyeksi;
 use crate::analisis::{bawaan_kanonik, Panggilan, Sema};
 use crate::sintaks::ast::{self, BinOp, Expr, ExprKind, Prog, Stmt, Ty, UnOp};
 use std::collections::HashMap;
@@ -172,6 +173,18 @@ impl<'a> Penurun<'a> {
                             },
                         ])),
                     },
+                    // `d[0].a[f(&ubah d)] = v`: indeks dapat memindahkan atau
+                    // menghapus elemen yang memuat lariknya, jadi tempatnya
+                    // diurai ulang setelah indeks dievaluasi.
+                    ExprKind::Indeks { dasar, indeks }
+                        if lewat_indeks(dasar) && !indeks.tanpa_panggilan() =>
+                    {
+                        S::TugasTempat {
+                            tempat: self.tempat(target),
+                            nilai,
+                            baris: span.baris,
+                        }
+                    }
                     ExprKind::Indeks { dasar, indeks } => S::TugasIndeks {
                         dasar: self.eks(dasar),
                         indeks: self.eks(indeks),
@@ -186,9 +199,17 @@ impl<'a> Penurun<'a> {
                         nilai,
                         baris: span.baris,
                     },
-                    ExprKind::Medan { dasar, nama } => S::TugasMedan {
-                        tujuan: Box::new(self.tulis_medan(dasar, nama)),
-                        nilai,
+                    ExprKind::Medan { .. } => match self.jalur_medan(target) {
+                        Some((slot, jalur)) => S::TugasMedan {
+                            slot,
+                            jalur: jalur.into(),
+                            nilai,
+                        },
+                        None => S::TugasTempat {
+                            tempat: self.tempat(target),
+                            nilai,
+                            baris: span.baris,
+                        },
                     },
                     _ => S::Ekspresi {
                         e: nilai,
@@ -259,6 +280,23 @@ impl<'a> Penurun<'a> {
                 lainnya,
                 ..
             } => {
+                let mut ty = self.tipe(nilai);
+                while let Ty::Ref { dalam, .. } = ty {
+                    ty = *dalam;
+                }
+                let varian = match ty {
+                    Ty::Nama(n) => self.sema.enumerasi.get(&n),
+                    _ => None,
+                };
+                let mut tabel = vec![None; varian.map_or(0, |e| e.varian.len())];
+                for (i, k) in kasus.iter().enumerate() {
+                    if let Some(t) = varian
+                        .and_then(|e| e.posisi(&k.varian))
+                        .and_then(|p| tabel.get_mut(p))
+                    {
+                        t.get_or_insert(i as u32);
+                    }
+                }
                 let nilai = self.eks(nilai);
                 let kasus = kasus
                     .iter()
@@ -277,6 +315,7 @@ impl<'a> Penurun<'a> {
                     .collect();
                 S::Cocok {
                     nilai,
+                    tabel: tabel.into(),
                     kasus,
                     lainnya: lainnya.as_ref().map(|b| self.blok(b)),
                 }
@@ -299,27 +338,24 @@ impl<'a> Penurun<'a> {
         }
     }
 
-    fn tulis_medan(&mut self, dasar: &'a Expr, nama: &str) -> TulisMedan {
-        let idx = self.medan_indeks(&self.tipe(dasar), nama);
-        let balik = self.tulis_p(dasar);
-        TulisMedan {
-            dasar: self.eks(dasar),
-            balik,
-            nama: self.rc(nama),
-            idx,
-        }
-    }
-
-    fn tulis_p(&mut self, e: &'a Expr) -> TulisP {
-        match &e.kind {
-            ExprKind::Var(n) => match self.cari(n) {
-                Some(s) => TulisP::Var(s),
-                None => TulisP::Abaikan,
-            },
-            ExprKind::Medan { dasar, nama } => {
-                TulisP::Medan(Box::new(self.tulis_medan(dasar, nama)))
+    /// Akar variabel dan jalur medan dari `x.a.b`; `None` bila akarnya bukan
+    /// variabel (nilai sementara: tidak ada yang dapat ditulis).
+    fn jalur_medan(&mut self, e: &'a Expr) -> Option<(u32, Vec<Proyeksi>)> {
+        let mut jalur = Vec::new();
+        let mut kini = e;
+        loop {
+            match &kini.kind {
+                ExprKind::Var(n) => {
+                    jalur.reverse();
+                    return Some((self.cari(n)?, jalur));
+                }
+                ExprKind::Medan { dasar, nama } => {
+                    let i = self.medan_indeks(&self.tipe(dasar), nama)?;
+                    jalur.push(Proyeksi::Medan(i));
+                    kini = dasar;
+                }
+                _ => return None,
             }
-            _ => TulisP::Abaikan,
         }
     }
 

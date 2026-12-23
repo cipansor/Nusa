@@ -10,11 +10,8 @@ impl<'a> Codegen<'a> {
     pub(super) fn blok_ikat(&mut self, b: &Block, ikat: Option<(&str, Ty, String)>) {
         self.masuk();
         if let Some((nama, ty, reg)) = ikat {
-            let llt = self.llty(&ty);
-            let p = self.alloca(&llt);
-            self.simpan(&p, &ty, &reg);
-            let daftar = self.perlu_bebas(&ty);
-            self.ikat(nama, Lokal { ptr: p, ty, daftar });
+            let l = self.slot_lokal(&Val { reg, ty });
+            self.ikat(nama, l);
         }
         for s in &b.stmts {
             self.stmt(s);
@@ -23,6 +20,12 @@ impl<'a> Codegen<'a> {
     }
 
     pub(super) fn stmt(&mut self, st: &Stmt) {
+        let mulai = self.ctx.slot_pakai.len();
+        self.stmt_isi(st);
+        self.lepas_sementara(mulai);
+    }
+
+    fn stmt_isi(&mut self, st: &Stmt) {
         match st {
             Stmt::Ikat {
                 nama,
@@ -31,31 +34,25 @@ impl<'a> Codegen<'a> {
                 span,
                 ..
             } => {
-                let mut v = self.ekspresi(nilai);
+                let mut v = self.ekspresi_lihat(nilai);
                 if let Some(t) = ty {
                     v = self.ubah_tipe(v, t);
                 }
-                let llt = self.llty(&v.ty);
-                let p = self.alloca(&llt);
-                self.simpan(&p, &v.ty, &v.reg);
                 let _ = span;
-                let daftar = self.perlu_bebas(&v.ty);
-                self.ikat(
-                    nama,
-                    Lokal {
-                        ptr: p,
-                        ty: v.ty.clone(),
-                        daftar,
-                    },
-                );
+                let l = self.slot_lokal(&v);
+                self.ikat(nama, l);
             }
             Stmt::Tugas { target, nilai, .. } => {
                 let t_target = self.sema.tipe.get(&target.id).cloned().unwrap_or(Ty::Bil);
-                let mut v = self.ekspresi(nilai);
+                let mut v = if target.tanpa_panggilan() {
+                    self.ekspresi_lihat(nilai)
+                } else {
+                    self.ekspresi(nilai)
+                };
                 v = self.ubah_tipe(v, &t_target);
                 let p = self.tempat_ptr(target);
                 if self.perlu_bebas(&t_target) {
-                    let lama = self.muat(&p, &t_target);
+                    let lama = self.lihat(&p, &t_target);
                     self.bebas_nilai(&lama, &t_target);
                 }
                 self.simpan(&p, &t_target, &v.reg);
@@ -141,6 +138,7 @@ impl<'a> Codegen<'a> {
                         ptr: p.clone(),
                         ty: Ty::Bil,
                         daftar: false,
+                        daur: false,
                     },
                 );
                 self.mulai_loop(&ls, &le);
@@ -152,8 +150,17 @@ impl<'a> Codegen<'a> {
                 self.ctx.badan.push_str(&format!("{}:\n", ls));
                 self.ctx.buntu = false;
                 let i2 = self.muat(&p, &Ty::Bil);
+                if *inklusif {
+                    // Berhenti sebelum menambah: `..=` sampai nilai terbesar
+                    // akan luber dan mengulang selamanya.
+                    let akhir = self.tmp();
+                    let lt = self.lbl("untuk.tambah");
+                    self.emit(&format!("{} = icmp sge i64 {}, {}", akhir, i2, b.reg));
+                    self.emit(&format!("br i1 {}, label %{}, label %{}", akhir, le, lt));
+                    self.label_mulai(&lt);
+                }
                 let i3 = self.tmp();
-                self.emit(&format!("{} = add nuw nsw i64 {}, 1", i3, i2));
+                self.emit(&format!("{} = add nsw i64 {}, 1", i3, i2));
                 self.simpan(&p, &Ty::Bil, &i3);
                 self.emit(&format!("br label %{}", lc));
                 self.ctx.badan.push_str(&format!("{}:\n", le));
@@ -191,9 +198,16 @@ impl<'a> Codegen<'a> {
                     "{} = getelementptr inbounds {}, {}* {}, i64 {}",
                     ep, et, et, ptr, i4
                 ));
-                let el = self.muat(&ep, &elemen);
-                let lp = self.alloca(&et);
-                self.simpan(&lp, &elemen, &el);
+                // Wadahnya terkunci selama loop dan variabel loop tidak dapat
+                // diubah, jadi elemen besar dibaca langsung di tempatnya.
+                let lp = if self.besar(&elemen) {
+                    ep
+                } else {
+                    let el = self.muat(&ep, &elemen);
+                    let lp = self.alloca(&et);
+                    self.simpan(&lp, &elemen, &el);
+                    lp
+                };
                 self.masuk();
                 self.ikat(
                     nama,
@@ -201,6 +215,7 @@ impl<'a> Codegen<'a> {
                         ptr: lp,
                         ty: elemen,
                         daftar: false,
+                        daur: false,
                     },
                 );
                 self.mulai_loop(&ls, &le);
@@ -220,7 +235,7 @@ impl<'a> Codegen<'a> {
                 self.ctx.buntu = false;
             }
             Stmt::Kembali(nilai, _) => {
-                let v = nilai.as_ref().map(|e| self.ekspresi_pindah(e));
+                let v = nilai.as_ref().map(|e| self.ekspresi_lihat(e));
                 self.kembali(v);
             }
             Stmt::Tegas { kond, pesan, span } => {
@@ -262,33 +277,23 @@ impl<'a> Codegen<'a> {
                 let enum_ty = format!("%enum.{}", enum_nama);
                 let akhir = self.lbl("cocok.tamat");
                 let bawaan = self.lbl("cocok.lain");
-                let mut dispatch = vec![self.lbl("cocok.cek")];
-                let mut label_kasus = Vec::new();
-                for _ in kasus {
-                    dispatch.push(self.lbl("cocok.cek"));
-                    label_kasus.push(self.lbl("cocok.kasus"));
-                }
-                self.emit(&format!("br label %{}", dispatch[0]));
-                for (i, k) in kasus.iter().enumerate() {
-                    self.ctx.badan.push_str(&format!("{}:\n", dispatch[i]));
+                let label_kasus: Vec<String> =
+                    kasus.iter().map(|_| self.lbl("cocok.kasus")).collect();
+                // Satu `switch`: rantai perbandingan membuat `llc` lambat dan
+                // programnya mencoba setiap varian berurutan.
+                let mut cabang = String::new();
+                let mut ada = HashSet::new();
+                for (k, l) in kasus.iter().zip(&label_kasus) {
                     let idx = info.as_ref().and_then(|e| e.posisi(&k.varian)).unwrap_or(0);
-                    let c = self.tmp();
-                    self.emit(&format!("{} = icmp eq i32 {}, {}", c, tag, idx));
-                    self.emit(&format!(
-                        "br i1 {}, label %{}, label %{}",
-                        c,
-                        label_kasus[i],
-                        dispatch[i + 1]
-                    ));
+                    if ada.insert(idx) {
+                        cabang.push_str(&format!(" i32 {}, label %{}", idx, l));
+                    }
                 }
-                self.ctx
-                    .badan
-                    .push_str(&format!("{}:\n", dispatch[kasus.len()]));
-                if lainnya.is_some() {
-                    self.emit(&format!("br label %{}", bawaan));
-                } else {
-                    self.emit(&format!("br label %{}", akhir));
-                }
+                let lain = if lainnya.is_some() { &bawaan } else { &akhir };
+                self.emit(&format!(
+                    "switch i32 {}, label %{} [{} ]",
+                    tag, lain, cabang
+                ));
                 for (i, k) in kasus.iter().enumerate() {
                     self.ctx.badan.push_str(&format!("{}:\n", label_kasus[i]));
                     self.ctx.buntu = false;

@@ -4796,3 +4796,273 @@ fungsi utama() -> bil {
     );
     assert_eq!(k, "187\n242 1\n20 6 20\n1\n2\n3\n");
 }
+
+/// Jalankan program yang harus gagal saat jalan di kedua mesin; hasilnya
+/// stdout dan stderr yang sudah dipastikan sama.
+fn gagal_sama_di_dua_mesin(nama: &str, isi: &str) -> (String, String) {
+    let d = dir(nama);
+    let f = tulis(&d, "program.ns", isi);
+    let i = jalankan(&["jalan", f.to_str().unwrap()]);
+    let hasil = (teks_keluar(&i), teks_galat(&i));
+    assert_eq!(i.status.code(), Some(1), "{nama}: {hasil:?}");
+    if ada_llc() {
+        let biner = d.join("program");
+        let b = jalankan(&["bangun", f.to_str().unwrap(), "-o", biner.to_str().unwrap()]);
+        assert!(b.status.success(), "{nama}: {}", teks_galat(&b));
+        let run = Command::new(&biner).output().unwrap();
+        assert_eq!(run.status.code(), Some(1), "{nama}: {}", teks_galat(&run));
+        assert_eq!(hasil, (teks_keluar(&run), teks_galat(&run)), "{nama}");
+    }
+    hasil
+}
+
+#[test]
+fn agregat_besar_tetap_bersemantik_nilai() {
+    // Larik/struk di atas 8 skalar diturunkan lewat alamat (memcpy) di biner.
+    // Salinan, tukar lewat fungsi, dan pinjaman tidak boleh saling memengaruhi.
+    let program = r#"
+struk B { a: [bil; 12], k: bil }
+struk C { b: B, c: B, t: teks }
+struk H { a: [bil; 12], d: Daftar<bil> }
+fungsi ubah_nol(x: &ubah [bil; 12]) -> bil { x[0] = x[0] + 100; kembali x[0] }
+fungsi dua(x: [bil; 12], y: bil) -> bil { kembali x[0] * 1000 + y }
+fungsi tukar(x: [bil; 12]) -> [bil; 12] { ubah y = x; y[1] = x[0]; y[0] = x[1]; kembali y }
+fungsi id(x: [bil; 12]) -> [bil; 12] { kembali x }
+fungsi pot(x: [bil]) -> [bil] { kembali x }
+fungsi jml(x: [bil]) -> bil { ubah s = 0; untuk v dalam x { s = s + v; } kembali s }
+fungsi buat(n: bil) -> B { ubah b = B { a: [n, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], k: n }; jika n > 0 { tetap c = buat(n - 1); b.a[1] = c.a[0] + c.a[1]; } kembali b }
+fungsi bh(n: bil) -> H { ubah d: Daftar<bil> = daftar(); d.tambah(n); kembali H { a: [n, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], d: d } }
+fungsi ph(h: H) -> bil { kembali h.a[0] + h.d[0] + panjang(&h.d) }
+fungsi lewat(h: H) -> H { kembali h }
+fungsi tumbuh(d: &ubah Daftar<B>) -> bil { untuk i dalam 0..20 { tambah(d, buat(1)); } kembali 2 }
+fungsi utama() -> bil {
+    ubah a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    cetak(dua(a, ubah_nol(&ubah a)), " ", a[0])
+    a = tukar(a); cetak(a[0], " ", a[1])
+    a = id(tukar(id(a))); cetak(a[0], " ", a[1])
+    tetap s = pot(a); a[0] = 7; cetak(s[0], " ", a[0], " ", jml(s), " ", jml(a), " ", jml([9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2]))
+    ubah c = C { b: buat(3), c: buat(5), t: "x" };
+    c.b = c.c; c.c.a[0] = -1; cetak(c.b.a[0], " ", c.c.a[0], " ", c.b.a[1], " ", c.b == c.c)
+    ubah z = c; z.b.k = 99; c = z; cetak(c.b.k, " ", z == c)
+    ubah m = [a, tukar(a), a]; m[0] = m[1]; m[1][0] = 55; cetak(m[0][0], " ", m[1][0], " ", m[0] == m[1], " ", m[0] == m[2])
+    untuk r dalam m { ubah q = r; q[2] = 5; cetak(q[0] + q[2], " ", jml(r)) }
+    ubah d: Daftar<B> = daftar();
+    d.tambah(buat(2)); d.tambah(d[0]); untuk i dalam 0..5 { tambah(&ubah d, d[i]); d[i].a[3] = i; }
+    cetak(d[5].a[3], " ", d[0].a[tumbuh(&ubah d)], " ", d.panjang())
+    d[0].a[tumbuh(&ubah d)] = 77; cetak(d[0].a[2])
+    untuk e dalam &d { jika e.a[2] == 77 { cetak(e.k, jml(e.a)) } }
+    ubah h = bh(4); h = bh(5); cetak(ph(lewat(h)))
+    untuk i dalam 0..3 { tetap g = bh(i); jika i == 1 { lanjut } tetap w = lewat(g); cetak(w.a[0], w.d[0]) }
+    tetap k = [[1, 2, 3], [4, 5, 6], [-7, 8, 9]]; cetak(k[2][0], k[1][2])
+    tetap tt = ["a", "bc", "d", "e", "f"]; untuk x dalam tt { tulis(x) } cetak("")
+    ubah lit = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]; lit[0] = 9; cetak(lit[0]); tetap lit2 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]; cetak(lit2 == lit)
+    kembali 0
+}
+"#;
+    let harap = "1101 101\n2 101\n101 2\n101 7 178 84 48\n5 -1 11 salah\n99 benar\n2 55 salah salah\n7 84\n60 137\n12 84\n3 2 27\n77\n2141\n11\n00\n22\n-76\nabcdef\n9\nsalah\n";
+    assert_eq!(sama_di_dua_mesin("agregat-besar", program), harap);
+    if let Some(k) = jalankan_asan("agregat-besar-asan", program) {
+        assert_eq!(k, harap);
+    }
+}
+
+#[test]
+fn indeks_yang_mengubah_daftar_tidak_memakai_alamat_lama() {
+    // Indeks dievaluasi lalu menumbuhkan daftar: alamat elemen yang dihitung
+    // sebelumnya sudah dibebaskan (dulu use-after-free di biner).
+    for (nama, program, harap) in [
+        (
+            "indeks-medan",
+            r#"
+struk T { x: bil, y: bil }
+fungsi tumbuh(d: &ubah Daftar<T>) -> bil { untuk i dalam 0..200 { tambah(d, T { x: i, y: i }); } kembali 1 }
+fungsi utama() { ubah d: Daftar<T> = daftar(); d.tambah(T { x: 1, y: 2 }); d.tambah(T { x: 3, y: 4 }); d[tumbuh(&ubah d)].x = 77; cetak(d[1].x) }
+"#,
+            "77\n",
+        ),
+        (
+            "indeks-daftar",
+            r#"
+fungsi tumbuh(d: &ubah Daftar<bil>) -> bil { untuk i dalam 0..200 { tambah(d, i); } kembali 1 }
+fungsi utama() { ubah d: Daftar<bil> = daftar(); d.tambah(1); d.tambah(2); d[tumbuh(&ubah d)] = 77; cetak(d[1]); d[150] = 5; d[tumbuh(&ubah d) + 149] += 1; cetak(d[150]); cetak(d[1], d.panjang()) }
+"#,
+            "77\n6\n77402\n",
+        ),
+        (
+            "indeks-larik-dalam",
+            r#"
+struk T { a: [bil; 3], k: bil }
+fungsi tumbuh(d: &ubah Daftar<T>) -> bil { untuk i dalam 0..200 { tambah(d, T { a: [i, i, i], k: 1 }); } kembali 1 }
+fungsi utama() { ubah d: Daftar<T> = daftar(); d.tambah(T { a: [1, 2, 3], k: 1 }); d[0].a[tumbuh(&ubah d)] = 77; cetak(d[0].a[1]); cetak(d[0].a[tumbuh(&ubah d)]) }
+"#,
+            "77\n77\n",
+        ),
+        (
+            "indeks-bertingkat",
+            r#"
+struk T { a: [[bil; 5]; 4], k: bil }
+struk W { d: Daftar<T>, z: bil }
+fungsi nol() -> T { kembali T { a: [[1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5]], k: 0 } }
+fungsi tumbuh(d: &ubah Daftar<T>, n: bil) -> bil { untuk i dalam 0..100 { tambah(d, nol()); } kembali n }
+fungsi kosongkan(d: &ubah Daftar<T>) -> bil { selama panjang(d) > 0 { hapus(d, 0); } kembali 0 }
+fungsi lewat(d: &ubah Daftar<T>) { d[1].a[2][3] += 1; cetak(d[1].a[2][3]) }
+fungsi utama() { ubah d: Daftar<T> = daftar(); d.tambah(nol()); cetak(tumbuh(&ubah d, 0)); lewat(&ubah d); d[tumbuh(&ubah d, 1)].a[tumbuh(&ubah d, 2)][tumbuh(&ubah d, 3)] = 80; cetak(d[1].a[2][3]); cetak(d[0].a[1][kosongkan(&ubah d)]); cetak("tak sampai") }
+"#,
+            "0\n5\n80\n1\ntak sampai\n",
+        ),
+    ] {
+        assert_eq!(sama_di_dua_mesin(nama, program), harap);
+        if let Some(k) = jalankan_asan(&format!("{nama}-asan"), program) {
+            assert_eq!(k, harap, "{nama}");
+        }
+    }
+}
+
+#[test]
+fn menulis_ke_elemen_yang_dihapus_indeksnya_ditolak() {
+    // Dulu penafsir diam-diam menulis ke larik yang sudah tidak dimiliki.
+    let (keluar, galat) = gagal_sama_di_dua_mesin(
+        "indeks-mengosongkan",
+        r#"struk T { a: [bil; 3], k: bil }
+fungsi kosongkan(d: &ubah Daftar<T>) -> bil {
+    selama panjang(d) > 0 { hapus(d, 0) }
+    kembali 0
+}
+fungsi utama() {
+    ubah d: Daftar<T> = daftar();
+    d.tambah(T { a: [1, 2, 3], k: 0 });
+    cetak("awal");
+    d[0].a[kosongkan(&ubah d)] = 5;
+    cetak("tak sampai");
+}
+"#,
+    );
+    assert_eq!(keluar, "awal\n");
+    assert_eq!(galat, "Nusa: indeks di luar batas pada baris 10\n");
+}
+
+#[test]
+fn medan_ditulis_lewat_pinjaman_lokal() {
+    // Dulu `r.z = 5` di penafsir menimpa `r`, bukan struk yang dipinjamnya.
+    let k = sama_di_dua_mesin(
+        "medan-pinjaman-lokal",
+        r#"
+struk T { x: bil, y: bil }
+struk S { t: T, a: [bil; 3], z: bil }
+fungsi g(r: &ubah S) { r.t.x = 9; r.a[1] = 8; r.z = 7 }
+fungsi f(r: &ubah S) { g(r); r.t.y = 6; g(r) }
+fungsi utama() {
+    ubah s = S { t: T { x: 1, y: 2 }, a: [1, 2, 3], z: 3 };
+    jika benar {
+        tetap r = &ubah s;
+        r.z = 5;
+        r.t.x = 4;
+        r.a[0] = 10;
+    }
+    cetak(s.z, " ", s.t.x, " ", s.a[0]);
+    tetap k = s;
+    f(&ubah s);
+    cetak(s.z, " ", s.t.x, " ", s.t.y, " ", s.a[1], " ", k.z, " ", k.t.x, " ", k.a[1]);
+}
+"#,
+    );
+    assert_eq!(k, "5 4 10\n7 9 6 8 5 4 2\n");
+}
+
+#[test]
+fn rentang_inklusif_sampai_bilangan_terbesar_berhenti() {
+    // Dulu biner menambah melewati MAX lalu mengulang selamanya.
+    let k = sama_di_dua_mesin(
+        "rentang-maks",
+        r#"
+fungsi utama() {
+    ubah n = 0;
+    untuk i dalam 9223372036854775805..=9223372036854775807 {
+        jika i == 9223372036854775806 { lanjut }
+        n += 1;
+    }
+    untuk i dalam -3..=3 { n += i * i; }
+    untuk i dalam 5..=4 { n += 1000; }
+    cetak(n);
+}
+"#,
+    );
+    assert_eq!(k, "30\n");
+}
+
+#[test]
+fn rekursi_terlalu_dalam_dilaporkan_di_dua_mesin() {
+    // Dulu biner berhenti dengan SIGSEGV dan keluarannya hilang. `besar`
+    // memakai bingkai yang lebih lebar dari satu halaman.
+    for (nama, fungsi) in [
+        (
+            "rekursi-langsung",
+            "fungsi r(n: bil) -> bil { kembali r(n + 1) + 1 }",
+        ),
+        (
+            "rekursi-besar",
+            "struk B { a: [bil; 2000] }\nfungsi r(n: bil) -> bil { ubah d: Daftar<B> = daftar(); jika n < 0 { ubah b = d[0]; b.a[1] = n; d.tambah(b) } kembali s(n + 1, &d) }\nfungsi s(n: bil, d: &Daftar<B>) -> bil { kembali r(n) + panjang(d) }",
+        ),
+    ] {
+        let program = format!("{fungsi}\nfungsi utama() {{ cetak(\"sebelum\"); cetak(r(0)) }}\n");
+        let (keluar, galat) = gagal_sama_di_dua_mesin(nama, &program);
+        assert_eq!(keluar, "sebelum\n");
+        assert_eq!(galat, "Nusa: rekursi terlalu dalam\n");
+    }
+}
+
+#[test]
+fn rekursi_dalam_yang_wajar_tetap_jalan() {
+    let k = sama_di_dua_mesin(
+        "rekursi-wajar",
+        "fungsi r(n: bil) -> bil { jika n == 0 { kembali 0 } kembali r(n - 1) + 1 }\nfungsi utama() { cetak(r(100000)) }\n",
+    );
+    assert_eq!(k, "100000\n");
+}
+
+#[test]
+fn cocok_memilih_kasus_menurut_varian() {
+    let k = sama_di_dua_mesin(
+        "cocok-tabel",
+        r#"
+enumerasi B { Kosong, Lingkaran(bil), Kotak(bil), Kata(teks) }
+fungsi f(b: B) -> bil {
+    cocok b {
+        kasus Kata(t) { kembali panjang(t) }
+        kasus Lingkaran(r) { kembali r * 3 }
+        lainnya { kembali -1 }
+    }
+}
+fungsi utama() {
+    cetak(f(B::Kosong), " ", f(B::Lingkaran(4)), " ", f(B::Kotak(7)), " ", f(B::Kata("nusa")));
+}
+"#,
+    );
+    assert_eq!(k, "-1 12 -1 4\n");
+}
+
+#[test]
+fn sesi_repl_menyimpan_nilai_dan_pulih_setelah_galat() {
+    let sesi = r#"
+struk T { a: bil, b: [bil; 3] }
+ubah t = T { a: 1, b: [1, 2, 3] }
+ubah d: Daftar<bil> = daftar()
+fungsi isi(d: &ubah Daftar<bil>, n: bil) -> bil { tambah(d, n) kembali panjang(d) }
+isi(&ubah d, 7)
+t.a = 5
+t.b[1] = d[0]
+t.b[isi(&ubah d, 100)] = 1
+t.b[isi(&ubah d, 3)] = 9
+cetak(t.a, " ", t.b[1], " ", t.b[2], " ", panjang(d))
+"#;
+    let o = jalankan(&["-e", sesi]);
+    let galat = teks_galat(&o);
+    // `t.b[3] = 9` gagal setelah `d` terlanjur bertambah: entri itu dibatalkan
+    // seluruhnya, jadi `d` kembali berisi dua elemen.
+    assert!(galat.contains("indeks di luar batas"), "{galat}");
+    assert!(
+        teks_keluar(&o).ends_with("5 7 1 2\n"),
+        "{}",
+        teks_keluar(&o)
+    );
+}

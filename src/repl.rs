@@ -3,10 +3,10 @@
 //!
 //! Sesi menyimpan dua jenis masukan: deklarasi tingkat atas (`fungsi`,
 //! `struk`, `enumerasi`, `jenis`) dan riwayat pernyataan. Setiap masukan baru
-//! dibangun ulang bersama riwayat menjadi satu program kecil, diperiksa tipe
-//! dan kepemilikannya, lalu dijalankan oleh penafsir. Riwayat diputar ulang
-//! dalam keadaan senyap sehingga keluarannya tidak berulang, tetapi nilai
-//! variabel tetap berlanjut dari satu baris ke baris berikutnya.
+//! dibangun ulang bersama riwayat menjadi satu program kecil dan diperiksa
+//! tipe serta kepemilikannya, tetapi hanya masukan barunya yang dijalankan:
+//! nilai variabel disimpan di antara dua masukan. Riwayat diputar ulang
+//! (senyap) hanya untuk memulihkan nilai itu setelah masukan yang gagal.
 
 use crate::analisis as sema;
 use crate::diag::{self, Diagnostik};
@@ -24,7 +24,8 @@ struct Segmen {
     teks: String,
 }
 
-pub struct Sesi {
+struct Sesi<'k> {
+    keadaan: &'k mut interp::KeadaanSesi,
     deklarasi: Vec<String>,
     riwayat: Vec<String>,
     stmts_riwayat: usize,
@@ -37,9 +38,22 @@ enum Alur {
     Keluar,
 }
 
-impl Sesi {
-    pub fn baru() -> Self {
+/// Titik masuk `nusa repl`. Selalu keluar dengan kode 0: kesalahan di dalam
+/// sesi dilaporkan, lalu sesi berlanjut.
+pub fn jalankan() -> i32 {
+    interp::dengan_sesi(&|k| Sesi::baru(k).jalankan())
+}
+
+/// Jalankan teks seperti masukan REPL non-interaktif (`nusa -e`).
+/// Kode keluar 1 bila ada entri yang gagal, selain itu 0.
+pub fn jalankan_teks(teks: &str) -> i32 {
+    interp::dengan_sesi(&|k| Sesi::baru(k).jalankan_teks(teks))
+}
+
+impl<'k> Sesi<'k> {
+    fn baru(keadaan: &'k mut interp::KeadaanSesi) -> Self {
         Sesi {
+            keadaan,
             deklarasi: Vec::new(),
             riwayat: Vec::new(),
             stmts_riwayat: 0,
@@ -47,9 +61,7 @@ impl Sesi {
         }
     }
 
-    /// Titik masuk `nusa repl`. Selalu keluar dengan kode 0: kesalahan di
-    /// dalam sesi dilaporkan, lalu sesi berlanjut.
-    pub fn jalankan(&mut self) -> i32 {
+    fn jalankan(&mut self) -> i32 {
         let interaktif = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
         if interaktif {
             self.sambutan();
@@ -70,9 +82,7 @@ impl Sesi {
         0
     }
 
-    /// Jalankan teks seperti masukan REPL non-interaktif (`nusa -e`).
-    /// Kode keluar 1 bila ada entri yang gagal, selain itu 0.
-    pub fn jalankan_teks(&mut self, teks: &str) -> i32 {
+    fn jalankan_teks(&mut self, teks: &str) -> i32 {
         let baris = teks.lines().map(|b| Ok(format!("{}\n", b)));
         self.putar(baris, false);
         if self.gagal > 0 {
@@ -213,6 +223,7 @@ impl Sesi {
                 self.deklarasi.clear();
                 self.riwayat.clear();
                 self.stmts_riwayat = 0;
+                self.keadaan.kosongkan();
                 outln!("sesi dikosongkan.");
                 Alur::Lanjut
             }
@@ -304,7 +315,9 @@ impl Sesi {
                 let peta: Vec<(u32, u32)> = segs.iter().map(|s| (s.mulai, s.n)).collect();
                 cetak_diags(&lunak, &segs, &teks);
                 let _ = std::io::stdout().flush();
-                let kode = interp::jalan_sesi(&prog, &sema, riwayat, cetak_terakhir, &peta);
+                let kode = self
+                    .keadaan
+                    .jalan(&prog, &sema, riwayat, cetak_terakhir, &peta);
                 if kode == 0 && total > riwayat {
                     self.riwayat.push(entri.to_string());
                     self.stmts_riwayat = total;

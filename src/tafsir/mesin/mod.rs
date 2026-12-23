@@ -19,6 +19,7 @@ use crate::analisis::Sema;
 use crate::sintaks::ast::Ty;
 use std::borrow::Cow;
 use std::cell::{Ref, RefMut};
+use std::rc::Rc;
 
 mod ekspresi;
 mod panggilan;
@@ -176,20 +177,28 @@ impl<'a> Mesin<'a> {
     }
 
     /// Jalankan isi `utama` sintetis REPL pernyataan demi pernyataan.
-    /// `jumlah_riwayat` pernyataan pertama diputar ulang secara senyap; bila
-    /// pernyataan terakhir berupa ekspresi dan `cetak_terakhir`, nilainya
-    /// dicetak.
-    pub fn mulai_sesi(&mut self, jumlah_riwayat: usize, cetak_terakhir: bool) -> Hasil<()> {
+    /// `bingkai` berisi variabel hasil `jumlah_riwayat` pernyataan pertama;
+    /// bila tidak ada, riwayat itu diputar ulang secara senyap. Slot dibagikan
+    /// berurutan, jadi awalan program yang sama selalu memakai slot yang sama.
+    /// Bila pernyataan terakhir berupa ekspresi dan `cetak_terakhir`, nilainya
+    /// dicetak. Hasilnya bingkai untuk masukan berikutnya.
+    pub fn mulai_sesi(
+        &mut self,
+        bingkai: Option<Vec<Nilai>>,
+        jumlah_riwayat: usize,
+        cetak_terakhir: bool,
+    ) -> Hasil<Vec<Nilai>> {
         let Some(ui) = self.kode.utama else {
             return Err(self.mati("tidak ada fungsi `utama()` untuk dijalankan"));
         };
         let kode = self.kode;
         let f = &kode.fungsi[ui as usize];
-        self.dasar = self.bingkai.len();
-        self.bingkai
-            .resize(self.dasar + f.jumlah_slot as usize, Nilai::Kosong);
+        let lewati = if bingkai.is_some() { jumlah_riwayat } else { 0 };
+        self.bingkai = bingkai.unwrap_or_default();
+        self.dasar = 0;
+        self.bingkai.resize(f.jumlah_slot as usize, Nilai::Kosong);
         let n = f.badan.len();
-        for (i, st) in f.badan.iter().enumerate() {
+        for (i, st) in f.badan.iter().enumerate().skip(lewati) {
             self.senyap = i < jumlah_riwayat;
             let tampil = !self.senyap && cetak_terakhir && i + 1 == n;
             if tampil {
@@ -210,7 +219,8 @@ impl<'a> Mesin<'a> {
             }
         }
         self.senyap = false;
-        Ok(())
+        self.bingkai.truncate(f.jumlah_slot as usize);
+        Ok(std::mem::take(&mut self.bingkai))
     }
 
     // ---- galat dan penjaga -----------------------------------------------
@@ -330,11 +340,6 @@ impl<'a> Mesin<'a> {
             Nilai::Kotak(c) => *pinjam_ubah(c)? = v,
             t => *t = v,
         }
-        Ok(())
-    }
-
-    fn tulis_sel(&self, s: &Sel, v: Nilai) -> Hasil<()> {
-        *self.pinjam_ubah(s)? = v;
         Ok(())
     }
 

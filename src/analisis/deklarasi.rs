@@ -553,8 +553,6 @@ pub(super) fn kumpul_nama_langsung<'a>(t: &'a Ty, keluar: &mut Vec<&'a str>) {
 }
 
 /// Nama struk yang ikut dalam siklus tipe (berurutan sesuai deklarasi).
-/// Komponen terhubung kuat dicari dengan algoritme Tarjan iteratif: linear
-/// terhadap jumlah struk dan medan, dan tidak bergantung tumpukan panggilan.
 pub(super) fn siklus_struk(prog: &Prog) -> Vec<String> {
     let n = prog.struk.len();
     let idx: HashMap<&str, usize> = prog
@@ -576,62 +574,7 @@ pub(super) fn siklus_struk(prog: &Prog) -> Vec<String> {
                 .collect(),
         );
     }
-    const BELUM: usize = usize::MAX;
-    let mut indeks = vec![BELUM; n];
-    let mut rendah = vec![0usize; n];
-    let mut di_tumpukan = vec![false; n];
-    let mut tumpukan: Vec<usize> = Vec::new();
-    let mut dalam_siklus = vec![false; n];
-    let mut nomor = 0usize;
-    for akar in 0..n {
-        if indeks[akar] != BELUM {
-            continue;
-        }
-        indeks[akar] = nomor;
-        rendah[akar] = nomor;
-        nomor += 1;
-        tumpukan.push(akar);
-        di_tumpukan[akar] = true;
-        // (simpul, posisi sisi berikutnya)
-        let mut panggilan: Vec<(usize, usize)> = vec![(akar, 0)];
-        while let Some(puncak) = panggilan.last_mut() {
-            let v = puncak.0;
-            if puncak.1 < graf[v].len() {
-                let w = graf[v][puncak.1];
-                puncak.1 += 1;
-                if indeks[w] == BELUM {
-                    indeks[w] = nomor;
-                    rendah[w] = nomor;
-                    nomor += 1;
-                    tumpukan.push(w);
-                    di_tumpukan[w] = true;
-                    panggilan.push((w, 0));
-                } else if di_tumpukan[w] {
-                    rendah[v] = rendah[v].min(indeks[w]);
-                }
-                continue;
-            }
-            panggilan.pop();
-            if let Some(&(u, _)) = panggilan.last() {
-                rendah[u] = rendah[u].min(rendah[v]);
-            }
-            if rendah[v] == indeks[v] {
-                let mut anggota = Vec::new();
-                while let Some(w) = tumpukan.pop() {
-                    di_tumpukan[w] = false;
-                    anggota.push(w);
-                    if w == v {
-                        break;
-                    }
-                }
-                if anggota.len() > 1 || graf[v].contains(&v) {
-                    for w in anggota {
-                        dalam_siklus[w] = true;
-                    }
-                }
-            }
-        }
-    }
+    let dalam_siklus = crate::graf::dalam_siklus(&graf);
     prog.struk
         .iter()
         .enumerate()

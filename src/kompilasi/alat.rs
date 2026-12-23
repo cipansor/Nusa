@@ -109,6 +109,21 @@ pub fn perakit() -> Option<Perakit> {
         .map(Perakit::Clang)
 }
 
+/// `opt` pasangan `llc`: `NUSA_OPT`, atau berkas di direktori yang sama
+/// dengan akhiran versi yang sama (`llc-18` → `opt-18`), supaya bitcode-nya
+/// pasti dapat dibaca. `NUSA_OPT` kosong mematikannya.
+pub fn opt(llc: &Path) -> Option<PathBuf> {
+    if let Some(v) = std::env::var_os("NUSA_OPT") {
+        return if v.is_empty() { None } else { cari_os(&v) };
+    }
+    let pasangan = |p: &Path| {
+        let nama = p.file_name()?.to_str()?.strip_prefix("llc")?;
+        let calon = p.with_file_name(format!("opt{}", nama));
+        dapat_dieksekusi(&calon).then_some(calon)
+    };
+    pasangan(llc).or_else(|| pasangan(&std::fs::canonicalize(llc).ok()?))
+}
+
 /// Kompiler C/penaut: `NUSA_CC`, lalu `cc`, `gcc`, `clang`.
 pub fn cc() -> Option<PathBuf> {
     pertama("NUSA_CC", &["cc", "gcc", "clang"])

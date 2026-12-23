@@ -97,6 +97,12 @@ pub fn bangun(p: &Program, o: &OpsiBangun) -> Result<HasilBangun, String> {
     )?;
     let cc = alat::cc().ok_or("butuh `cc`/`gcc`/`clang` di PATH (atau setel NUSA_CC)")?;
     let obj = dir.path().join("program.o");
+    let ir_path = match &perakit {
+        Perakit::Llc(llc) if o.opt > 0 => {
+            optimasi(llc, &ir_path, teks_ir.len(), o.opt, dir.path()).unwrap_or(ir_path)
+        }
+        _ => ir_path,
+    };
     let mut cmd = Command::new(perakit.jalur());
     let opt = format!("-O{}", o.opt);
     match &perakit {
@@ -105,6 +111,10 @@ pub fn bangun(p: &Program, o: &OpsiBangun) -> Result<HasilBangun, String> {
         }
         Perakit::Clang(_) => {
             cmd.args([opt.as_str(), "-c", "-Wno-override-module"]);
+            if teks_ir.len() > OPT_PENUH_MAKS {
+                // Lihat `PASS_LINEAR`: tanpa ini clang super-linear.
+                cmd.args(["-fno-unroll-loops", "-mllvm", "-inline-threshold=0"]);
+            }
         }
     }
     cmd.arg(&ir_path).arg("-o").arg(&obj);
@@ -115,6 +125,7 @@ pub fn bangun(p: &Program, o: &OpsiBangun) -> Result<HasilBangun, String> {
     taut.arg(&obj)
         .arg(&rt)
         .arg("-lm")
+        .arg("-pthread")
         .arg("-o")
         .arg(&o.keluaran);
     jalankan(&mut taut, "penautan")?;
@@ -124,6 +135,52 @@ pub fn bangun(p: &Program, o: &OpsiBangun) -> Result<HasilBangun, String> {
         ukuran,
         milidetik: t0.elapsed().as_millis(),
     })
+}
+
+/// IR sampai ukuran ini (byte) memakai pipeline `opt` penuh.
+const OPT_PENUH_MAKS: usize = 512 << 10;
+
+/// Pipeline untuk IR besar: hanya pass per fungsi yang waktunya linear.
+/// Pipeline penuh menumpuk semua pemanggil ke satu fungsi lalu pembukaan
+/// loop-nya menjadi super-linear (800 fungsi kecil: lebih dari semenit).
+const PASS_LINEAR: &str = "function(sroa,early-cse<memssa>,instcombine,simplifycfg,\
+                           loop-mssa(loop-rotate,licm),loop(indvars),gvn,instcombine,simplifycfg)";
+
+/// Tata letak data target (= mesin ini, sama dengan bawaan `llc`). IR sengaja
+/// tidak memuatnya supaya tetap portabel, tetapi `opt` wajib tahu: bawaannya
+/// meratakan `i64` ke 4 byte, sehingga ofset medan yang dilipatnya berbeda
+/// dari yang dipakai `llc`. Target yang tidak dikenal melewati `opt`.
+fn tata_letak() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("e-i64:64-i128:128-f80:128-n8:16:32:64-S128"),
+        "aarch64" | "riscv64" => Some("e-i64:64-i128:128-n32:64-S128"),
+        _ => None,
+    }
+}
+
+/// Jalankan `opt` bila tersedia. `llc` sendiri tidak memindahkan variabel ke
+/// register, meng-inline, atau mengeluarkan kode dari loop. Gagal di sini
+/// tidak fatal: IR aslinya tetap sah untuk `llc`.
+fn optimasi(llc: &Path, ir: &Path, ukuran: usize, tingkat: u8, dir: &Path) -> Option<PathBuf> {
+    let tata = tata_letak()?;
+    let opt = alat::opt(llc)?;
+    let keluar = dir.join("program.bc");
+    let pipa = if ukuran <= OPT_PENUH_MAKS {
+        format!("-O{}", tingkat)
+    } else {
+        format!("-passes={}", PASS_LINEAR)
+    };
+    let status = Command::new(opt)
+        .arg(pipa)
+        .arg(format!("--data-layout={}", tata))
+        .arg(ir)
+        .arg("-o")
+        .arg(&keluar)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    matches!(status, Ok(s) if s.success()).then_some(keluar)
 }
 
 fn jalankan(cmd: &mut Command, langkah: &str) -> Result<(), String> {

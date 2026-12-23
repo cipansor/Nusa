@@ -351,119 +351,91 @@ impl<'a> Mesin<'a> {
         }
     }
 
-    pub(super) fn akar_tulis(&self, s: &Sel) -> Hasil<Sel> {
-        let mut s = s.clone();
-        for _ in 0..64 {
-            let v = self.pinjam(&s)?.clone();
-            match v {
-                Nilai::Ref(d) => s = d,
-                Nilai::RefTempat(t) if t.proyeksi.is_empty() => s = t.akar,
-                Nilai::RefTempat(_) => {
-                    return Err(self.mati("tidak dapat menulis menembus rujukan bersarang"))
-                }
-                _ => return Ok(s),
-            }
-        }
-        Err(self.mati("rantai rujukan terlalu panjang"))
-    }
-
-    pub(super) fn tulis_proyeksi(
-        &self,
-        wadah: Nilai,
-        proyeksi: &[Proyeksi],
-        v: Nilai,
-        baris: u32,
-    ) -> Hasil<Nilai> {
+    /// Tulis `v` ke `t` menembus `proyeksi`, langsung di penyimpanannya:
+    /// biayanya sebanding panjang jalur, bukan ukuran struk yang dilewati.
+    fn tulis_di(&self, t: &mut Nilai, proyeksi: &[Proyeksi], v: Nilai, baris: u32) -> Hasil<()> {
         let Some((p, sisa)) = proyeksi.split_first() else {
-            return Ok(v);
+            *t = v;
+            return Ok(());
         };
-        match wadah {
-            Nilai::Ref(s) => {
-                let dalam = self.pinjam(&s)?.clone();
-                let baru = self.tulis_proyeksi(dalam, proyeksi, v, baris)?;
-                *self.pinjam_ubah(&s)? = baru.clone();
-                Ok(baru)
+        let (data, mulai, i, panjang) = match (&mut *t, p) {
+            (Nilai::Ref(s), _) => {
+                let s = s.clone();
+                let mut dalam = self.pinjam_ubah(&s)?;
+                return self.tulis_di(&mut dalam, proyeksi, v, baris);
             }
-            Nilai::RefTempat(mut t) => {
-                t.proyeksi.extend_from_slice(proyeksi);
-                self.tulis_ref(&t, v, baris)?;
-                self.baca_ref(&t, baris)
+            (Nilai::RefTempat(r), _) => {
+                let mut r = r.clone();
+                r.proyeksi.extend_from_slice(proyeksi);
+                return self.tulis_ref(&r, v, baris);
             }
-            Nilai::Struk { nama, mut medan } => {
-                let Proyeksi::Medan(i) = p else {
-                    return Err(self.mati("indeks pada struk tidak didukung"));
+            (Nilai::Struk { medan, .. }, Proyeksi::Medan(i)) => {
+                return match Rc::make_mut(medan).get_mut(*i) {
+                    Some(anak) => self.tulis_di(anak, sisa, v, baris),
+                    None => Ok(()),
                 };
-                if let Some(slot) = medan.get_mut(*i) {
-                    let anak = std::mem::replace(slot, Nilai::Kosong);
-                    *slot = self.tulis_proyeksi(anak, sisa, v, baris)?;
-                }
-                Ok(Nilai::Struk { nama, medan })
             }
-            Nilai::Larik(d) => {
-                let Proyeksi::Indeks(i) = p else {
-                    return Err(self.mati("medan pada larik tidak didukung"));
-                };
-                self.tulis_proyeksi_wadah(&d, *i, sisa, v, baris)?;
-                Ok(Nilai::Larik(d))
+            (Nilai::Larik(d) | Nilai::Daftar(d), Proyeksi::Indeks(i)) => {
+                let n = self.isi(d)?.len();
+                (&*d, 0, *i, n)
             }
-            Nilai::Daftar(d) => {
-                let Proyeksi::Indeks(i) = p else {
-                    return Err(self.mati("medan pada daftar tidak didukung"));
-                };
-                self.tulis_proyeksi_wadah(&d, *i, sisa, v, baris)?;
-                Ok(Nilai::Daftar(d))
-            }
-            Nilai::Irisan {
-                data,
-                mulai,
-                panjang,
-            } => {
-                let Proyeksi::Indeks(i) = p else {
-                    return Err(self.mati("medan pada irisan tidak didukung"));
-                };
-                let idx = self.batas(*i, panjang, baris)?;
-                let anak = self
-                    .isi(&data)?
-                    .get(mulai + idx)
-                    .cloned()
-                    .unwrap_or(Nilai::Kosong);
-                let baru = self.tulis_proyeksi(anak, sisa, v, baris)?;
-                if let Some(slot) = self.isi_ubah(&data)?.get_mut(mulai + idx) {
-                    *slot = baru;
-                }
-                Ok(Nilai::Irisan {
+            (
+                Nilai::Irisan {
                     data,
                     mulai,
                     panjang,
-                })
-            }
-            _ => Err(self.mati("tempat ini tidak dapat ditulis")),
+                },
+                Proyeksi::Indeks(i),
+            ) => (&*data, *mulai, *i, *panjang),
+            _ => return Err(self.mati("tempat ini tidak dapat ditulis")),
+        };
+        let idx = self.batas(i, panjang, baris)?;
+        match self.isi_ubah(data)?.get_mut(mulai + idx) {
+            Some(anak) => self.tulis_di(anak, sisa, v, baris),
+            None => Ok(()),
         }
-    }
-
-    pub(super) fn tulis_proyeksi_wadah(
-        &self,
-        d: &Wadah,
-        i: i64,
-        sisa: &[Proyeksi],
-        v: Nilai,
-        baris: u32,
-    ) -> Hasil<()> {
-        let n = self.isi(d)?.len();
-        let idx = self.batas(i, n, baris)?;
-        let anak = self.isi(d)?.get(idx).cloned().unwrap_or(Nilai::Kosong);
-        let baru = self.tulis_proyeksi(anak, sisa, v, baris)?;
-        if let Some(slot) = self.isi_ubah(d)?.get_mut(idx) {
-            *slot = baru;
-        }
-        Ok(())
     }
 
     pub(super) fn tulis_ref(&self, t: &TempatRef, v: Nilai, baris: u32) -> Hasil<()> {
-        let akar = self.akar_tulis(&t.akar)?;
-        let wadah = self.baca_sel(&akar)?;
-        let baru = self.tulis_proyeksi(wadah, &t.proyeksi, v, baris)?;
-        self.tulis_sel(&akar, baru)
+        let (mut akar, mut proyeksi) = (t.akar.clone(), t.proyeksi.clone());
+        for _ in 0..64 {
+            let lanjut = match &*self.pinjam(&akar)? {
+                Nilai::Ref(d) => d.clone(),
+                Nilai::RefTempat(r) => {
+                    proyeksi.splice(0..0, r.proyeksi.iter().cloned());
+                    r.akar.clone()
+                }
+                _ => break,
+            };
+            akar = lanjut;
+        }
+        let mut isi = self.pinjam_ubah(&akar)?;
+        self.tulis_di(&mut isi, &proyeksi, v, baris)
+    }
+
+    /// `x.a.b = v` dengan akar variabel: ditulis langsung di slotnya, atau di
+    /// tempat yang dipinjam bila `x` rujukan.
+    #[inline(never)]
+    pub(super) fn tulis_medan(&mut self, slot: u32, jalur: &[Proyeksi], v: Nilai) -> Hasil<()> {
+        let akar = match self.slot(slot)? {
+            Nilai::Kotak(c) | Nilai::Ref(c) => c.clone(),
+            Nilai::RefTempat(r) => {
+                let mut r = r.clone();
+                r.proyeksi.extend_from_slice(jalur);
+                return self.tulis_ref(&r, v, 0);
+            }
+            _ => {
+                let mut isi = std::mem::replace(self.slot_ubah(slot)?, Nilai::Kosong);
+                let hasil = self.tulis_di(&mut isi, jalur, v, 0);
+                *self.slot_ubah(slot)? = isi;
+                return hasil;
+            }
+        };
+        let t = TempatRef {
+            akar,
+            proyeksi: jalur.to_vec(),
+        };
+        self.tulis_ref(&t, v, 0)
     }
 
     pub(super) fn tulis_unsur(&self, wadah: &Nilai, i: i64, v: Nilai, baris: u32) -> Hasil<()> {
@@ -499,30 +471,4 @@ impl<'a> Mesin<'a> {
             _ => Err(self.mati("nilai ini tidak dapat diindeks")),
         }
     }
-
-    /// Penugasan medan `dasar.nama = v` beserta tulis-balik ke tempat dasar.
-    pub(super) fn tulis_medan(&mut self, t: &TulisMedan, v: Nilai, pernyataan: bool) -> Hasil<()> {
-        let mut w = self.eks(&t.dasar)?;
-        let mut berubah = false;
-        if let Nilai::Struk { nama: sn, medan } = &mut w {
-            if let Some(idx) = t.idx.or_else(|| self.medan_idx(sn, &t.nama)) {
-                if let Some(slot) = medan.get_mut(idx) {
-                    *slot = v;
-                    berubah = true;
-                }
-            }
-        }
-        // Pernyataan tingkat atas hanya menulis balik bila medan ditemukan;
-        // tingkat bersarang selalu menulis balik (seperti penafsir lama).
-        if pernyataan && !berubah {
-            return Ok(());
-        }
-        match &t.balik {
-            TulisP::Var(s) => self.tulis_var(*s, w),
-            TulisP::Medan(dalam) => self.tulis_medan(dalam, w, false),
-            TulisP::Abaikan => Ok(()),
-        }
-    }
-
-    // ---- pemanggilan -----------------------------------------------------
 }

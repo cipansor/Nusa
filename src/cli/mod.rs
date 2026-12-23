@@ -43,7 +43,7 @@ pub fn utama_dengan_tumpukan() -> i32 {
 pub fn utama(arg: &[String]) -> i32 {
     if arg.is_empty() {
         if std::io::stdin().is_terminal() {
-            return repl::Sesi::baru().jalankan();
+            return repl::jalankan();
         }
         bantuan(None);
         return 2;
@@ -72,10 +72,10 @@ pub fn utama(arg: &[String]) -> i32 {
             outln!("nusa {}", crate::VERSI);
             0
         }
-        Perintah::Repl => repl::Sesi::baru().jalankan(),
+        Perintah::Repl => repl::jalankan(),
         Perintah::Baru => baru(&o),
         Perintah::Jalan => match &o.eval {
-            Some(kode) => repl::Sesi::baru().jalankan_teks(kode),
+            Some(kode) => repl::jalankan_teks(kode),
             None => jalan(&o),
         },
         Perintah::Periksa => periksa(&o),
@@ -360,7 +360,7 @@ Kompilasi ke biner native lewat LLVM (butuh llc atau clang, dan cc).
   --simpan-ir             simpan IR sebagai <keluar>.ll
   --bebas-jaga            buang penjaga runtime, hanya bila semua tugas terbukti Z3
   --boleh-takaman         izinkan blok `takaman`
-Variabel lingkungan: NUSA_LLC, NUSA_CC (alat), NUSA_TANPA_CACHE=1 (matikan
+Variabel lingkungan: NUSA_LLC, NUSA_OPT, NUSA_CC (alat), NUSA_TANPA_CACHE=1 (matikan
 cache runtime di ~/.cache/nusa)."
         }
         Perintah::Jalankan => {

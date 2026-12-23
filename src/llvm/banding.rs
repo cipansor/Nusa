@@ -27,8 +27,8 @@ impl<'a> Codegen<'a> {
                 r
             }
             Ty::Ref { dalam, .. } => {
-                let px = self.muat(x, dalam);
-                let py = self.muat(y, dalam);
+                let px = self.lihat(x, dalam);
+                let py = self.lihat(y, dalam);
                 self.sama_nilai(&px, &py, dalam)
             }
             Ty::Nama(n) if self.sema.enumerasi.contains_key(n) => {
@@ -52,7 +52,7 @@ impl<'a> Codegen<'a> {
                 r
             }
             Ty::Nama(n) => {
-                let st = self.llty(ty);
+                let st = self.llty_nilai(ty);
                 let f = self.fungsi_sama_struk(n);
                 let r = self.tmp();
                 self.emit(&format!(
@@ -65,8 +65,13 @@ impl<'a> Codegen<'a> {
                 let at = self.llty(ty);
                 let mut ptr = Vec::with_capacity(2);
                 for v in [x, y] {
-                    let a = self.alloca(&at);
-                    self.emit(&format!("store {} {}, {}* {}", at, v, at, a));
+                    let a = if self.besar(ty) {
+                        v.to_string()
+                    } else {
+                        let a = self.alloca(&at);
+                        self.simpan(&a, ty, v);
+                        a
+                    };
                     let p = self.tmp();
                     self.emit(&format!(
                         "{} = getelementptr inbounds {}, {}* {}, i64 0, i64 0",
@@ -102,7 +107,8 @@ impl<'a> Codegen<'a> {
     /// `@nusa.sama.<Struk>`: kesetaraan per medan, satu fungsi per struk.
     fn fungsi_sama_struk(&mut self, n: &str) -> String {
         let nama = format!("@nusa.sama.{}", n);
-        let st = self.llty(&Ty::Nama(n.to_string()));
+        let ty = Ty::Nama(n.to_string());
+        let st = self.llty_nilai(&ty);
         let tanda = format!("i1 {}({} %x, {} %y)", nama, st, st);
         self.fungsi_bantu(&nama, &tanda, |g| {
             let medan: Vec<Ty> = g
@@ -113,10 +119,8 @@ impl<'a> Codegen<'a> {
                 .unwrap_or_default();
             let mut hasil = "true".to_string();
             for (i, mt) in medan.iter().enumerate() {
-                let ex = g.tmp();
-                let ey = g.tmp();
-                g.emit(&format!("{} = extractvalue {} %x, {}", ex, st, i));
-                g.emit(&format!("{} = extractvalue {} %y, {}", ey, st, i));
+                let ex = g.komponen("%x", &ty, i, mt);
+                let ey = g.komponen("%y", &ty, i, mt);
                 let r = g.sama_nilai(&ex, &ey, mt);
                 let gabung = g.tmp();
                 g.emit(&format!("{} = and i1 {}, {}", gabung, hasil, r));
@@ -168,8 +172,8 @@ impl<'a> Codegen<'a> {
             "{} = getelementptr inbounds {}, {}* {}, i64 {}",
             ey, et, et, py, i2
         ));
-        let vx = self.muat(&ex, el);
-        let vy = self.muat(&ey, el);
+        let vx = self.lihat(&ex, el);
+        let vy = self.lihat(&ey, el);
         let r = self.sama_nilai(&vx, &vy, el);
         self.emit(&format!("store i1 {}, i1* {}", r, hasil));
         let i3 = self.tmp();
@@ -184,8 +188,14 @@ impl<'a> Codegen<'a> {
 
     pub(super) fn bandingkan(&mut self, op: BinOp, a: &Expr, b: &Expr, _baris: u32) -> Val {
         // Membandingkan tidak memindahkan kepemilikan operan.
-        let x = self.nilai_tanpa_pindah(a);
-        let y = self.nilai_tanpa_pindah(b);
+        self.ctx.jangan_pindah += 1;
+        let x = if b.tanpa_panggilan() {
+            self.ekspresi_lihat(a)
+        } else {
+            self.ekspresi(a)
+        };
+        let y = self.ekspresi_lihat(b);
+        self.ctx.jangan_pindah -= 1;
         let ty = x.ty.clone();
         let struktural = matches!(
             ty,

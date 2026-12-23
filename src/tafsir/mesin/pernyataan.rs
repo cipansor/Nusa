@@ -56,10 +56,10 @@ impl<'a> Mesin<'a> {
                 let i = self.eks_i(indeks)?;
                 self.tulis_unsur(&w, i, v, *baris)?;
             }
-            S::TugasMedan { tujuan, nilai } => {
+            S::TugasMedan { slot, jalur, nilai } => {
                 let v = self.eks(nilai)?;
                 let v = salin(&v);
-                self.tulis_medan(tujuan, v, true)?;
+                self.tulis_medan(*slot, jalur, v)?;
             }
             S::TugasTempat {
                 tempat,
@@ -193,37 +193,30 @@ impl<'a> Mesin<'a> {
             }
             S::Cocok {
                 nilai,
+                tabel,
                 kasus,
                 lainnya,
             } => {
                 let v = self.eks(nilai)?;
-                let Nilai::Varian {
-                    nama,
-                    indeks,
-                    muatan,
-                } = v
-                else {
+                let Nilai::Varian { indeks, muatan, .. } = v else {
                     return Err(self.mati("`cocok` memerlukan nilai enumerasi"));
                 };
-                let sema = self.sema;
-                let varian = sema
-                    .enumerasi
-                    .get(&*nama)
-                    .and_then(|e| e.varian.get(indeks))
-                    .map(String::as_str);
-                for k in kasus.iter() {
-                    if Some(&*k.varian) == varian {
-                        if let Some(slot) = k.ikat {
-                            match &muatan {
-                                Some(m) => self.ikat(slot, salin(m)),
-                                None => {
-                                    return Err(self
-                                        .mati(format!("varian `{}` tidak punya muatan", k.varian)))
-                                }
+                let kasus = tabel
+                    .get(indeks)
+                    .and_then(|k| *k)
+                    .and_then(|k| kasus.get(k as usize));
+                if let Some(k) = kasus {
+                    if let Some(slot) = k.ikat {
+                        match &muatan {
+                            Some(m) => self.ikat(slot, salin(m)),
+                            None => {
+                                return Err(
+                                    self.mati(format!("varian `{}` tidak punya muatan", k.varian))
+                                )
                             }
                         }
-                        return self.blok(&k.badan);
                     }
+                    return self.blok(&k.badan);
                 }
                 return match lainnya {
                     Some(b) => self.blok(b),
