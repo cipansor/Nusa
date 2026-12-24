@@ -173,10 +173,11 @@ impl Vc<'_> {
         let luar = jj.env.get(nama).cloned();
         self.binder_mulai(nama, &jj);
         for k in 0..*n {
+            let ty = elemen(&wadah.ty);
             let el = Nl {
                 term: format!("(select {} {})", wadah.term, k),
-                ty: elemen(&wadah.ty),
-                panjang: None,
+                panjang: self.panjang_segar(nama, &ty),
+                ty,
                 rentang: None,
             };
             jj.env.insert(nama.to_string(), el);
@@ -216,7 +217,7 @@ impl Vc<'_> {
                 j.pc.push(format!("(and (>= {} 0) (<= {} 9223372036854775807))", l, l));
                 Some(l)
             }
-            _ => None,
+            lain => self.panjang_segar(nama, lain),
         };
         j.env.insert(
             nama.to_string(),
@@ -240,6 +241,7 @@ impl Vc<'_> {
         }
         let panjang = match &lama.ty {
             Ty::Array(_, n) => Some(n.to_string()),
+            Ty::Teks => self.panjang_segar(nama, &Ty::Teks),
             _ => lama.panjang.clone(),
         };
         let elemen_domain = match &lama.ty {

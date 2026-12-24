@@ -19,6 +19,37 @@ impl Pemeriksa<'_> {
         }
     }
 
+    /// Operan `==`/`!=` hanya dilihat, tidak dipindahkan. Isi operan kiri
+    /// dibaca setelah operan kanan dievaluasi, jadi selama itu ia dipinjam:
+    /// `d == f(&ubah d)` ditolak, bukan membaca memori yang sudah berpindah.
+    fn dua_dibandingkan(&mut self, a: &Expr, b: &Expr) -> (Ty, Ty) {
+        self.ctx.jangan_pindah += 1;
+        let hasil = if b.tanpa_panggilan() || literal_bulat(a) {
+            self.dua_operan(a, b, None)
+        } else {
+            let ta = self.eks(a, None);
+            let tempat = if self.s.boleh_salin(&ta) {
+                None
+            } else {
+                self.tempat(a)
+            };
+            let posisi = tempat.as_ref().and_then(|t| {
+                let p = Pinjaman {
+                    ubah: false,
+                    oleh: Some("perbandingan".into()),
+                    jalur: t.jalur.clone(),
+                    kedalaman: self.kedalaman(),
+                };
+                self.dorong_pinjaman(t.id, &t.akar, p, a.span)
+            });
+            let tb = self.eks(b, Some(&ta));
+            self.lepas_pinjam_baca(&tempat, posisi);
+            (ta, tb)
+        };
+        self.ctx.jangan_pindah -= 1;
+        hasil
+    }
+
     pub(super) fn eks(&mut self, e: &Expr, harap: Option<&Ty>) -> Ty {
         // Hanya rantai proyeksi (`a.b[i].c`) yang menyerahkan pemeriksaan
         // dasarnya ke simpul terluar. Ekspresi lain di dalamnya, mis. argumen
@@ -35,6 +66,15 @@ impl Pemeriksa<'_> {
         self.ctx.sebagai_dasar = simpan;
         self.catat_tipe(e.id, t.clone());
         t
+    }
+
+    /// Tipe yang punya bentuk teks (`x sebagai teks`): sama dengan yang dapat
+    /// dicetak `cetak`, dengan keluaran yang sama pula.
+    fn dapat_diteks(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Nama(n) => self.s.enumerasi.contains_key(n),
+            t => self.angka(t) || matches!(t, Ty::Log | Ty::Huruf | Ty::Teks),
+        }
     }
 
     /// Indeks sebuah proyeksi adalah ekspresi mandiri.
@@ -165,7 +205,7 @@ impl Pemeriksa<'_> {
                         Ty::Log
                     }
                     BinOp::Sama | BinOp::TidakSama => {
-                        let (ta, tb) = self.dua_operan(a, b, None);
+                        let (ta, tb) = self.dua_dibandingkan(a, b);
                         let setara = ta == tb;
                         if !setara {
                             self.galat(
@@ -218,6 +258,24 @@ impl Pemeriksa<'_> {
                     }
                     _ => {
                         let (ta, tb) = self.dua_operan(a, b, harap);
+                        if *op == BinOp::Tambah && (ta == Ty::Teks || tb == Ty::Teks) {
+                            let lain = |t: &Ty| !matches!(t, Ty::Teks | Ty::Huruf);
+                            if let Some((x, t)) =
+                                [(a, &ta), (b, &tb)].into_iter().find(|(_, t)| lain(t))
+                            {
+                                self.galat_saran(
+                                    x.span,
+                                    format!(
+                                        "`+` pada teks hanya menyambung `teks` dan `huruf`, bukan `{}`",
+                                        t.sebutan()
+                                    ),
+                                    "E0327",
+                                    "ubah dulu dengan `sebagai teks`, mis. `\"n = \" + n sebagai teks`"
+                                        .into(),
+                                );
+                            }
+                            return Ty::Teks;
+                        }
                         if ta != tb {
                             self.galat(
                                 b.span,
@@ -386,6 +444,40 @@ impl Pemeriksa<'_> {
                     }
                 }
             }
+            ExprKind::Potong {
+                dasar,
+                dari,
+                sampai,
+                ..
+            } => {
+                self.ctx.jangan_pindah += 1;
+                let td = self.eks(dasar, None);
+                self.ctx.jangan_pindah -= 1;
+                if td != Ty::Teks {
+                    self.galat(
+                        dasar.span,
+                        format!(
+                            "potongan `[a..b]` hanya untuk `teks`, bukan `{}`",
+                            td.sebutan()
+                        ),
+                        "E0394",
+                    );
+                }
+                for x in dari.iter().chain(sampai) {
+                    let t = self.eks_indeks(x);
+                    if !self.bulat(&t) {
+                        self.galat(
+                            x.span,
+                            format!(
+                                "batas potongan harus bilangan bulat, bukan `{}`",
+                                t.sebutan()
+                            ),
+                            "E0335",
+                        );
+                    }
+                }
+                Ty::Teks
+            }
             ExprKind::Medan { dasar, nama } => {
                 self.ctx.jangan_pindah += 1;
                 self.ctx.sebagai_dasar += 1;
@@ -489,7 +581,11 @@ impl Pemeriksa<'_> {
                 ty_medan
             }
             ExprKind::Sebagai { nilai, ty } => {
+                // Bentuk teksnya hanya membaca nilainya, seperti `cetak`.
+                let lihat = u32::from(*ty == Ty::Teks);
+                self.ctx.jangan_pindah += lihat;
                 let asal = self.eks(nilai, None);
+                self.ctx.jangan_pindah -= lihat;
                 if !self.s.tipe_sah(ty) {
                     self.galat(e.span, self.s.pesan_tipe("", ty), "E0203");
                 }
@@ -500,6 +596,7 @@ impl Pemeriksa<'_> {
                     || (self.bulat(&asal) && *ty == Ty::Pecah)
                     || (asal == Ty::Huruf && self.bulat(ty))
                     || (self.bulat(&asal) && *ty == Ty::Huruf)
+                    || (*ty == Ty::Teks && self.dapat_diteks(&asal))
                     || asal == *ty;
                 if !sah {
                     self.galat(

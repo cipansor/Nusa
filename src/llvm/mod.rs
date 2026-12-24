@@ -13,6 +13,7 @@ mod ekspresi;
 mod enumerasi;
 mod panggilan;
 mod pernyataan;
+mod teks;
 mod tempat;
 
 /// Opsi pembangkitan IR.
@@ -34,7 +35,9 @@ struct Val {
 struct Lokal {
     ptr: String,
     ty: Ty,
-    daftar: bool,
+    /// Slot ini memiliki isinya: `Daftar` dan teks di dalamnya dilepas saat
+    /// lingkupnya berakhir.
+    pemilik: bool,
     /// Slotnya boleh dipakai ulang setelah cakupannya berakhir.
     daur: bool,
 }
@@ -62,6 +65,8 @@ pub struct Codegen<'a> {
     bantu_ada: HashSet<String>,
     /// Memo `perlu_bebas` per nama struk.
     perlu_bebas_memo: std::cell::RefCell<HashMap<String, bool>>,
+    /// Memo `berteks` per nama struk.
+    berteks_memo: std::cell::RefCell<HashMap<String, bool>>,
     /// Memo `bobot` per nama struk.
     bobot_memo: std::cell::RefCell<HashMap<String, u64>>,
     /// Literal agregat konstan sebagai global hanya-baca.
@@ -96,6 +101,12 @@ const BARIS_OPT_MAKS: usize = 30_000;
 /// Batas serupa untuk jumlah blok: penyederhanaan graf alir juga super-linear
 /// terhadap banyaknya blok (`cocok` dengan ribuan `kasus`).
 const BLOK_OPT_MAKS: usize = 3_000;
+
+/// Panggilan berturut-turut paling banyak dalam satu blok. Alokasi register
+/// `llc` kuadratik terhadap pemakaian satu alamat dalam satu blok: 1.600
+/// pernyataan lurus yang memanggil fungsi dengan struk yang sama dulu butuh
+/// 60 detik.
+const PANGGILAN_LURUS_MAKS: u32 = 64;
 
 /// Titik masuk biner: runtime menyiapkan tumpukan lalu memanggil program.
 const MAIN: &str = "
@@ -153,6 +164,18 @@ struct FnCtx {
     slot_pakai: Vec<(String, String)>,
     /// Blok gagal penjaga yang dirujuk: (kode, baris).
     gagal: BTreeSet<(i32, u32)>,
+    /// Nilai baru berhitungan rujukan yang dilepas di akhir pernyataan.
+    sisa: Vec<teks::Sisa>,
+    /// Pernyataan yang sedang diturunkan dapat menimpa atau membuang teks
+    /// yang sudah dibacanya (lihat `lindungi`).
+    bahaya: bool,
+    /// Lingkup variabel irisan yang sedang ditugasi: teks di larik sementara
+    /// yang ditunjuknya harus hidup selama variabel itu.
+    lingkup_irisan: Option<usize>,
+    /// Slot hasil bersama untuk fungsi runtime pembuat teks.
+    slot_teks: Option<String>,
+    /// Panggilan sejak percabangan terakhir, lihat `PANGGILAN_LURUS_MAKS`.
+    panggilan_lurus: u32,
 }
 
 impl FnCtx {
@@ -171,12 +194,25 @@ impl FnCtx {
             slot_bebas: HashMap::new(),
             slot_pakai: Vec::new(),
             gagal: BTreeSet::new(),
+            sisa: Vec::new(),
+            bahaya: false,
+            lingkup_irisan: None,
+            slot_teks: None,
+            panggilan_lurus: 0,
         }
     }
 }
 
 impl<'a> Codegen<'a> {
     fn emit(&mut self, s: &str) {
+        if s.starts_with("br ") || s.starts_with("ret ") {
+            self.ctx.panggilan_lurus = 0;
+        } else if s.starts_with("call ") || s.contains(" = call ") {
+            self.ctx.panggilan_lurus += 1;
+            if self.ctx.panggilan_lurus > PANGGILAN_LURUS_MAKS {
+                self.pecah_blok();
+            }
+        }
         if self.ctx.buntu {
             let l = self.lbl("buntu");
             self.ctx.badan.push_str(&format!("{}:\n", l));
@@ -185,6 +221,16 @@ impl<'a> Codegen<'a> {
         self.ctx.badan.push_str("  ");
         self.ctx.badan.push_str(s);
         self.ctx.badan.push('\n');
+    }
+
+    /// Akhiri blok yang terlalu panjang dengan cabang yang tidak bisa dilebur
+    /// `opt`. Aman di mana saja: IR ini tidak memakai `phi`.
+    fn pecah_blok(&mut self) {
+        self.ctx.panggilan_lurus = 0;
+        let (n, c) = (self.tmp(), self.tmp());
+        self.emit(&format!("{} = load volatile i8, i8* @nusa.pisah", n));
+        self.emit(&format!("{} = icmp eq i8 {}, 0", c, n));
+        self.jaga_selalu(&c, 0, 0);
     }
 
     fn alloca(&mut self, ty: &str) -> String {
@@ -225,7 +271,7 @@ impl<'a> Codegen<'a> {
         self.ctx.scope.push(HashMap::new());
     }
 
-    /// Tipe yang memerlukan pembebasan otomatis di akhir cakupan.
+    /// Tipe yang memuat `Daftar`: nilainya berpindah, tidak disalin.
     fn perlu_bebas(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Daftar(_) => true,
@@ -265,62 +311,12 @@ impl<'a> Codegen<'a> {
         ));
     }
 
-    /// `@nusa.bebas.<Struk>`: bebaskan medan pemilik heap sebuah struk.
-    fn fungsi_bebas_struk(&mut self, n: &str) -> String {
-        let nama = format!("@nusa.bebas.{}", n);
-        let ty = Ty::Nama(n.to_string());
-        let st = self.llty_nilai(&ty);
-        let tanda = format!("void {}({} %nilai)", nama, st);
-        self.fungsi_bantu(&nama, &tanda, |g| {
-            let medan: Vec<Ty> = g
-                .sema
-                .struk
-                .get(n)
-                .map(|s| s.medan.iter().map(|(_, t)| t.clone()).collect())
-                .unwrap_or_default();
-            for (i, fty) in medan.iter().enumerate() {
-                if g.perlu_bebas(fty) {
-                    let p = g.komponen("%nilai", &ty, i, fty);
-                    g.bebas_nilai(&p, fty);
-                }
-            }
-            g.emit("ret void");
-        });
-        nama
-    }
-
-    fn bebas_nilai(&mut self, reg: &str, ty: &Ty) {
-        match ty {
-            Ty::Daftar(_) => {
-                let t = self.llty(ty);
-                let p = self.tmp();
-                self.emit(&format!("{} = extractvalue {} {}, 0", p, t, reg));
-                self.emit(&format!("call void @nusa_daftar_bebas(i8* {})", p));
-            }
-            Ty::Array(d, n) => {
-                for i in 0..*n {
-                    let p = self.komponen(reg, ty, i, d);
-                    self.bebas_nilai(&p, d);
-                }
-            }
-            Ty::Nama(n) => {
-                if !self.sema.struk.contains_key(n) || !self.perlu_bebas(ty) {
-                    return;
-                }
-                let t = self.llty_nilai(ty);
-                let f = self.fungsi_bebas_struk(n);
-                self.emit(&format!("call void {}({} {})", f, t, reg));
-            }
-            _ => {}
-        }
-    }
-
     /// Bebaskan memori lokal lalu nolkan slotnya, sehingga pembebasan
     /// berikutnya (blok bersama `kembali`/`henti`/`lanjut`) tidak ganda.
     fn bebas_lokal(&mut self, l: &Lokal) {
-        if l.daftar {
+        if l.pemilik {
             let v = self.lihat(&l.ptr, &l.ty);
-            self.bebas_nilai(&v, &l.ty.clone());
+            self.lepas_nilai(&v, &l.ty);
             self.simpan(&l.ptr, &l.ty, "zeroinitializer");
         }
     }
@@ -455,9 +451,9 @@ impl<'a> Codegen<'a> {
         self.ctx.buntu = false;
         let lok: Vec<Lokal> = self.ctx.milik.clone();
         for l in &lok {
-            if l.daftar {
+            if l.pemilik {
                 let v = self.lihat(&l.ptr, &l.ty);
-                self.bebas_nilai(&v, &l.ty.clone());
+                self.lepas_nilai(&v, &l.ty);
             }
         }
         match slot {
@@ -508,6 +504,17 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Lingkup tempat variabel akar tempat `e` dideklarasikan.
+    fn lingkup_akar(&self, e: &Expr) -> Option<usize> {
+        match &e.kind {
+            ExprKind::Var(n) => self.ctx.scope.iter().rposition(|s| s.contains_key(n)),
+            ExprKind::Medan { dasar, .. } | ExprKind::Indeks { dasar, .. } => {
+                self.lingkup_akar(dasar)
+            }
+            _ => None,
+        }
+    }
+
     fn cari(&self, nama: &str) -> Option<Lokal> {
         for s in self.ctx.scope.iter().rev() {
             if let Some(l) = s.get(nama) {
@@ -518,7 +525,12 @@ impl<'a> Codegen<'a> {
     }
 
     fn ikat(&mut self, nama: &str, l: Lokal) {
-        if l.daftar {
+        let lingkup = self.ctx.scope.len() - 1;
+        self.ikat_di(lingkup, nama, l);
+    }
+
+    fn ikat_di(&mut self, lingkup: usize, nama: &str, l: Lokal) {
+        if l.pemilik {
             // Nolkan di blok masuk: blok pembersih bersama boleh membebaskan
             // lokal yang belum diinisialisasi pada jalur tertentu.
             let badan = std::mem::take(&mut self.ctx.badan);
@@ -529,11 +541,7 @@ impl<'a> Codegen<'a> {
             self.ctx.alloca.push_str(&nol);
             self.ctx.milik.push(l.clone());
         }
-        self.ctx
-            .scope
-            .last_mut()
-            .unwrap()
-            .insert(nama.to_string(), l);
+        self.ctx.scope[lingkup].insert(nama.to_string(), l);
     }
 
     pub fn baru(prog: &'a Prog, sema: &'a Sema, opsi: Opsi) -> Self {
@@ -559,6 +567,7 @@ impl<'a> Codegen<'a> {
             bantu: Vec::new(),
             bantu_ada: HashSet::new(),
             perlu_bebas_memo: Default::default(),
+            berteks_memo: Default::default(),
             bobot_memo: Default::default(),
             konst: Vec::new(),
             tempat_siap: HashMap::new(),
@@ -705,11 +714,13 @@ impl<'a> Codegen<'a> {
             let t = self.llty_nilai(&p.ty);
             let pn = format!("%p.{}", p.nama);
             sig.push(format!("{} {}", t, pn));
-            let daftar = self.perlu_bebas(&p.ty);
+            // Nilai pindah menjadi milik fungsi ini; nilai salin (termasuk
+            // teksnya) tetap milik pemanggil selama panggilan.
+            let pemilik = self.perlu_bebas(&p.ty);
             // Parameter tidak dapat diubah dan pemanggil tidak menulis
             // cuplikannya selama panggilan, jadi agregat besar tanpa heap
             // dipakai langsung dari alamat yang dikirim.
-            let ptr = if self.besar(&p.ty) && !daftar {
+            let ptr = if self.besar(&p.ty) && !pemilik {
                 pn
             } else {
                 let lt = self.llty(&p.ty);
@@ -722,7 +733,7 @@ impl<'a> Codegen<'a> {
                 Lokal {
                     ptr,
                     ty: p.ty.clone(),
-                    daftar,
+                    pemilik,
                     daur: false,
                 },
             );
@@ -797,7 +808,7 @@ impl<'a> Codegen<'a> {
         // mesin tuan rumah, sehingga IR yang sama dapat dirakit di Linux,
         // macOS, x86-64, maupun AArch64.
         m.push('\n');
-        m.push_str("%teks = type { i8*, i64 }\n");
+        m.push_str("%teks = type { i8*, i64, i8* }\n");
         let mut enum_muatan: Vec<String> = self
             .sema
             .enumerasi
@@ -807,7 +818,16 @@ impl<'a> Codegen<'a> {
             .collect();
         enum_muatan.sort();
         for n in enum_muatan {
-            m.push_str(&format!("%enum.{} = type {{ i32, i64, i64 }}\n", n));
+            // Kata terakhir: pemilik muatan `teks`, null untuk varian lain.
+            let pemilik = if self.berteks(&Ty::Nama(n.clone())) {
+                ", i8*"
+            } else {
+                ""
+            };
+            m.push_str(&format!(
+                "%enum.{} = type {{ i32, i64, i64{} }}\n",
+                n, pemilik
+            ));
         }
         let mut struk_urut: Vec<(String, Arc<StrukInfo>)> = self
             .sema
@@ -861,7 +881,7 @@ impl<'a> Codegen<'a> {
             let mut isi = Vec::new();
             for v in &varian {
                 let l = self.teks_konst(v);
-                isi.push(format!("%teks {{ i8* {}, i64 {} }}", l, v.len()));
+                isi.push(format!("%teks {{ i8* {}, i64 {}, i8* null }}", l, v.len()));
             }
             m.push_str(&format!(
                 "{} = private unnamed_addr constant [{} x %teks] [{}]\n",
@@ -886,6 +906,12 @@ impl<'a> Codegen<'a> {
                 s
             ));
         }
+        let huruf: String = (0..=255u8).map(|b| format!("\\{:02X}", b)).collect();
+        m.push_str(&format!(
+            "{} = private unnamed_addr constant [256 x i8] c\"{}\"\n",
+            teks::TABEL_HURUF,
+            huruf
+        ));
         for k in &self.konst {
             m.push_str(k);
         }
@@ -913,6 +939,8 @@ impl<'a> Codegen<'a> {
             m.push_str(f);
             m.push('\n');
         }
+        m.push_str("@nusa.pisah = internal global i8 0\n");
+        m.push_str(teks::HITUNGAN);
         m.push_str(&utama);
         m
     }
@@ -965,13 +993,18 @@ impl<'a> Codegen<'a> {
         s.push_str("declare void @nusa_baris()\n");
         s.push_str("declare void @nusa_daftar_tambah(i8**, i64*, i64*, i8*, i64)\n");
         s.push_str("declare void @nusa_daftar_sisip(i8**, i64*, i64*, i64, i8*, i64)\n");
-        s.push_str("declare void @nusa_daftar_hapus(i8**, i64*, i64, i64)\n");
+        s.push_str("declare void @nusa_daftar_hapus(i8**, i64*, i64, i8*, i64)\n");
         s.push_str("declare void @nusa_daftar_bebas(i8*)\n");
         s.push_str("declare void @llvm.memcpy.p0i8.p0i8.i64(i8*, i8*, i64, i1)\n");
         s.push_str("declare void @llvm.memset.p0i8.i64(i8*, i8, i64, i1)\n");
         s.push_str("declare i128 @llvm.fptosi.sat.i128.f64(double)\n");
         s.push_str("declare i1 @nusa_teks_sama(i8*, i64, i8*, i64)\n");
         s.push_str("declare i32 @nusa_teks_banding(i8*, i64, i8*, i64)\n");
+        s.push_str("declare void @nusa_teks_bebas(i8*) cold\n");
+        s.push_str("declare void @nusa_teks_sambung(%teks*, i8*, i64, i8*, i8*, i64, i8*)\n");
+        s.push_str("declare void @nusa_teks_bil(%teks*, i64)\n");
+        s.push_str("declare void @nusa_teks_nat(%teks*, i64)\n");
+        s.push_str("declare void @nusa_teks_pecah(%teks*, double)\n");
         s.push_str("declare i32 @nusa_banding_memori(i8*, i8*, i64)\n");
         for e in ["cetak", "tulis"] {
             s.push_str(&format!("declare void @nusa_{}_bil(i64)\n", e));

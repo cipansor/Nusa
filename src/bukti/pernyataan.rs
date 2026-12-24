@@ -298,7 +298,7 @@ impl Vc<'_> {
                     Ty::Array(t, _) | Ty::Irisan(t) => Nl {
                         term: format!("(select {} {})", w.term, i_sym),
                         ty: (**t).clone(),
-                        panjang: None,
+                        panjang: self.panjang_segar(nama, t),
                         rentang: None,
                     },
                     Ty::Teks => self.buram(nama, &Ty::Huruf),

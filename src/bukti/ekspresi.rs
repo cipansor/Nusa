@@ -13,10 +13,7 @@ impl Vc<'_> {
             Ty::Kosong => "0".to_string(),
             _ => self.segar_nilai(dasar, ty),
         };
-        let panjang = match ty {
-            Ty::Array(_, n) => Some(n.to_string()),
-            _ => None,
-        };
+        let panjang = self.panjang_segar(&term, ty);
         Nl {
             term,
             ty: ty.clone(),
@@ -179,6 +176,9 @@ impl Vc<'_> {
                         panjang: None,
                         rentang: None,
                     };
+                }
+                if t == Ty::Teks {
+                    return self.sambungan(&x, &y, j);
                 }
                 if bool_ty(&t)
                     && !matches!(op, BinOp::Dan | BinOp::Atau)
@@ -429,11 +429,13 @@ impl Vc<'_> {
                 let i = self.eks(indeks, j);
                 self.baca_ulang(&mut d, dasar, indeks, j);
                 let len = self.panj(d.clone());
+                let elemen = elemen(&d.ty);
+                let panjang = self.panjang_segar("elemen", &elemen);
                 if self.spek {
                     return Nl {
                         term: format!("(select {} {})", d.term, i.term),
-                        ty: elemen(&d.ty),
-                        panjang: panjang_tipe(&elemen(&d.ty)),
+                        ty: elemen,
+                        panjang,
                         rentang: None,
                     };
                 }
@@ -451,9 +453,89 @@ impl Vc<'_> {
                 }
                 Nl {
                     term: format!("(select {} {})", d.term, i.term),
-                    ty: elemen(&d.ty),
-                    panjang: panjang_tipe(&elemen(&d.ty)),
+                    ty: elemen,
+                    panjang,
                     rentang: None,
+                }
+            }
+            ExprKind::Potong {
+                dasar,
+                dari,
+                sampai,
+                inklusif,
+            } => {
+                let mut d = self.eks(dasar, j);
+                self.lengkapi_panjang(&mut d, j);
+                let len = self.panj(d);
+                let a = match dari {
+                    Some(x) => self.eks(x, j).term,
+                    None => "0".into(),
+                };
+                let b = match sampai {
+                    Some(x) => {
+                        let n = self.eks(x, j).term;
+                        match n.parse::<i128>() {
+                            Ok(k) => (k + *inklusif as i128).to_string(),
+                            _ if *inklusif => format!("(+ {} 1)", n),
+                            _ => n,
+                        }
+                    }
+                    None => len.clone(),
+                };
+                let angka = |s: &str| s.parse::<i128>().ok();
+                let pasti = match (angka(&a), angka(&b), angka(&len)) {
+                    (Some(a), Some(b), Some(n)) => 0 <= a && a <= b && b <= n,
+                    _ => a == "0" && b == len,
+                };
+                let syarat = format!("(and (<= 0 {a}) (<= {a} {b}) (<= {b} {len}))");
+                let selisih = match (angka(&a), angka(&b)) {
+                    (Some(a), Some(b)) => num(b - a),
+                    (Some(0), _) => b.clone(),
+                    _ => format!("(- {} {})", b, a),
+                };
+                let panjang = if pasti {
+                    selisih
+                } else if self.spek {
+                    // Klausa kontrak tidak dijalankan, jadi batasnya tidak
+                    // pernah diperiksa: potongan yang tidak sah dianggap
+                    // kosong supaya panjangnya tetap tidak negatif.
+                    let ite = format!("(ite {} {} 0)", syarat, selisih);
+                    self.definisi("potong_panjang", &Ty::Bil, ite)
+                } else {
+                    self.definisi("potong_panjang", &Ty::Bil, selisih)
+                };
+                if !self.spek {
+                    let desk = format!("potongan di dalam teks (0 <= a <= b <= {})", len);
+                    if pasti {
+                        self.tugas_pasti(desk, e.span.baris);
+                    } else {
+                        let pc = j.pc.clone();
+                        self.tugas(desk, e.span.baris, syarat.clone(), &pc);
+                        // Batas potongan selalu diperiksa saat jalan, jadi
+                        // sesudahnya pasti benar.
+                        j.pc.push(syarat);
+                    }
+                }
+                Nl {
+                    term: "0".into(),
+                    ty: Ty::Teks,
+                    panjang: Some(panjang),
+                    rentang: None,
+                }
+            }
+            ExprKind::Sebagai { nilai, ty } if *ty == Ty::Teks => {
+                // Tidak pernah menjebak; panjangnya tidak dimodelkan kecuali
+                // untuk teks (tetap) dan huruf (satu byte).
+                let x = self.eks(nilai, j);
+                match x.ty {
+                    Ty::Teks => x,
+                    Ty::Huruf => Nl {
+                        term: "0".into(),
+                        ty: Ty::Teks,
+                        panjang: Some("1".into()),
+                        rentang: None,
+                    },
+                    _ => self.buram("teks", &Ty::Teks),
                 }
             }
             ExprKind::Sebagai { nilai, ty } if *ty == Ty::Pecah => {
@@ -605,6 +687,37 @@ impl Vc<'_> {
         }
     }
 
+    /// `x + y` pada teks: isinya tidak dimodelkan, panjangnya jumlah
+    /// keduanya. Jumlah itu tidak dapat melewati `bil`: memorinya sudah habis
+    /// jauh sebelumnya.
+    fn sambungan(&mut self, x: &Nl, y: &Nl, j: &mut Jalur) -> Nl {
+        let mut panjang = Vec::with_capacity(2);
+        for n in [x, y] {
+            let mut n = n.clone();
+            if n.ty == Ty::Huruf {
+                panjang.push("1".to_string());
+            } else {
+                self.lengkapi_panjang(&mut n, j);
+                panjang.push(self.panj(n));
+            }
+        }
+        let l = match (panjang[0].parse::<i128>(), panjang[1].parse::<i128>()) {
+            (Ok(a), Ok(b)) => (a + b).to_string(),
+            _ => {
+                let jumlah = format!("(+ {} {})", panjang[0], panjang[1]);
+                let l = self.definisi("sambung_panjang", &Ty::Bil, jumlah);
+                j.pc.push(rentang_panjang(&l));
+                l
+            }
+        };
+        Nl {
+            term: "0".into(),
+            ty: Ty::Teks,
+            panjang: Some(l),
+            rentang: None,
+        }
+    }
+
     /// `&ubah dasar`: peminjamnya boleh menulis apa saja ke sana.
     ///
     /// Sebagai argumen, nilai lamanya masih boleh dibaca argumen berikutnya,
@@ -723,10 +836,11 @@ impl Vc<'_> {
                             &pc,
                         );
                     }
+                    let ty = elemen(&a.ty);
                     return Nl {
                         term: format!("(select {} {})", a.term, i.term),
-                        ty: elemen(&a.ty),
-                        panjang: None,
+                        panjang: self.panjang_segar("elemen", &ty),
+                        ty,
                         rentang: None,
                     };
                 }
@@ -746,7 +860,11 @@ impl Vc<'_> {
         let sig = self.sema.sig.get(nama).cloned();
         let mut argv_nl = Vec::new();
         for a in args {
-            argv_nl.push(self.eks(a, j));
+            let mut n = self.eks(a, j);
+            if n.ty == Ty::Teks {
+                self.lengkapi_panjang(&mut n, j);
+            }
+            argv_nl.push(n);
         }
         let argv: Vec<String> = argv_nl.iter().map(|x| x.term.clone()).collect();
         let _ = &argv;
@@ -786,7 +904,7 @@ impl Vc<'_> {
                 j.pc.push(rentang_panjang(&l));
                 Some(l)
             }
-            _ => None,
+            lain => self.panjang_segar(&res, lain),
         };
         if bisa {
             let mut jj = j.clone();

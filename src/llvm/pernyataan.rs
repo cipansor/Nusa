@@ -21,11 +21,18 @@ impl<'a> Codegen<'a> {
 
     pub(super) fn stmt(&mut self, st: &Stmt) {
         let mulai = self.ctx.slot_pakai.len();
-        self.stmt_isi(st);
+        let sisa = self.ctx.sisa.len();
+        let bahaya = self.pernyataan_berbahaya(st);
+        let bahaya = std::mem::replace(&mut self.ctx.bahaya, bahaya);
+        self.stmt_isi(st, sisa);
+        self.kuras(sisa);
+        self.ctx.bahaya = bahaya;
         self.lepas_sementara(mulai);
     }
 
-    fn stmt_isi(&mut self, st: &Stmt) {
+    /// `sisa`: titipan pernyataan ini dimulai di sini. Pernyataan yang
+    /// bercabang melepas titipan kondisinya sebelum bercabang.
+    fn stmt_isi(&mut self, st: &Stmt, sisa: usize) {
         match st {
             Stmt::Ikat {
                 nama,
@@ -44,16 +51,20 @@ impl<'a> Codegen<'a> {
             }
             Stmt::Tugas { target, nilai, .. } => {
                 let t_target = self.sema.tipe.get(&target.id).cloned().unwrap_or(Ty::Bil);
+                self.ctx.lingkup_irisan = self.lingkup_akar(target);
                 let mut v = if target.tanpa_panggilan() {
                     self.ekspresi_lihat(nilai)
                 } else {
                     self.ekspresi(nilai)
                 };
                 v = self.ubah_tipe(v, &t_target);
+                self.ctx.lingkup_irisan = None;
+                // Ditahan sebelum isi lama dilepas: `s = s[1..]`.
+                self.miliki(&v);
                 let p = self.tempat_ptr(target);
-                if self.perlu_bebas(&t_target) {
+                if self.perlu_rawat(&t_target) {
                     let lama = self.lihat(&p, &t_target);
-                    self.bebas_nilai(&lama, &t_target);
+                    self.lepas_nilai(&lama, &t_target);
                 }
                 self.simpan(&p, &t_target, &v.reg);
             }
@@ -61,6 +72,7 @@ impl<'a> Codegen<'a> {
                 kond, maka, lain, ..
             } => {
                 let k = self.ekspresi(kond);
+                self.kuras(sisa);
                 let lt = self.lbl("jika.maka");
                 let le = self.lbl("jika.lain");
                 let lm = self.lbl("jika.tamat");
@@ -96,6 +108,7 @@ impl<'a> Codegen<'a> {
                 self.ctx.badan.push_str(&format!("{}:\n", lc));
                 self.ctx.buntu = false;
                 let k = self.ekspresi(kond);
+                self.kuras(sisa);
                 self.emit(&format!("br i1 {}, label %{}, label %{}", k.reg, lb, le));
                 self.ctx.badan.push_str(&format!("{}:\n", lb));
                 self.ctx.buntu = false;
@@ -115,6 +128,7 @@ impl<'a> Codegen<'a> {
             } => {
                 let a = self.ekspresi(dari);
                 let b = self.ekspresi(sampai);
+                self.kuras(sisa);
                 let p = self.alloca("i64");
                 self.simpan(&p, &Ty::Bil, &a.reg);
                 let lc = self.lbl("untuk.cek");
@@ -137,7 +151,7 @@ impl<'a> Codegen<'a> {
                     Lokal {
                         ptr: p.clone(),
                         ty: Ty::Bil,
-                        daftar: false,
+                        pemilik: false,
                         daur: false,
                     },
                 );
@@ -175,7 +189,10 @@ impl<'a> Codegen<'a> {
                     .get(&wadah.id)
                     .cloned()
                     .unwrap_or(Ty::Bil);
+                // Wadah sementara (`untuk x dalam buat()`) hidup selama loop.
+                self.masuk();
                 let (ptr, len) = self.ptr_dan_panjang(wadah);
+                self.simpan_titipan(sisa);
                 let p = self.alloca("i64");
                 self.simpan(&p, &Ty::Bil, "0");
                 let lc = self.lbl("isi.cek");
@@ -214,7 +231,7 @@ impl<'a> Codegen<'a> {
                     Lokal {
                         ptr: lp,
                         ty: elemen,
-                        daftar: false,
+                        pemilik: false,
                         daur: false,
                     },
                 );
@@ -233,13 +250,19 @@ impl<'a> Codegen<'a> {
                 self.emit(&format!("br label %{}", lc));
                 self.ctx.badan.push_str(&format!("{}:\n", le));
                 self.ctx.buntu = false;
+                self.keluar();
             }
             Stmt::Kembali(nilai, _) => {
                 let v = nilai.as_ref().map(|e| self.ekspresi_lihat(e));
+                if let Some(v) = &v {
+                    self.miliki(v);
+                }
+                self.kuras(sisa);
                 self.kembali(v);
             }
             Stmt::Tegas { kond, pesan, span } => {
                 let k = self.ekspresi(kond);
+                self.kuras(sisa);
                 let lo = self.lbl("tegas.ok");
                 let lg = self.lbl("tegas.gagal");
                 self.emit(&format!("br i1 {}, label %{}, label %{}", k.reg, lo, lg));
@@ -267,7 +290,10 @@ impl<'a> Codegen<'a> {
                 lainnya,
                 ..
             } => {
+                // Nilai sementara (`cocok f()`) hidup sampai semua kasus selesai.
+                self.masuk();
                 let v = self.ekspresi(nilai);
+                self.simpan_titipan(sisa);
                 let enum_nama = match self.sema.tipe.get(&nilai.id).cloned() {
                     Some(Ty::Nama(n)) => n,
                     _ => String::new(),
@@ -320,6 +346,7 @@ impl<'a> Codegen<'a> {
                 }
                 self.ctx.badan.push_str(&format!("{}:\n", akhir));
                 self.ctx.buntu = false;
+                self.keluar();
             }
             Stmt::Blok(b) => self.blok(b),
             Stmt::Takaman(b) => {

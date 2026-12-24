@@ -119,7 +119,7 @@ impl<'a> Mesin<'a> {
                             }
                             _ => None,
                         };
-                        sajian::tulis_nilai(&mut self.keluar, &v, *s, nama.as_deref());
+                        sajian::tulis_nilai(self.keluar.buf(), &v, *s, nama.as_deref());
                     }
                 }
                 if !self.senyap {
@@ -178,7 +178,9 @@ impl<'a> Mesin<'a> {
             }
             Bawaan::Gagal(e) => {
                 let v = self.eks(e)?;
-                Err(galat(self.ke_teks(&v)?))
+                let t = self.ke_teks(&v, Sajian::Biasa)?;
+                let pesan = t.byte().to_vec();
+                Err(galat(pesan))
             }
         }
     }

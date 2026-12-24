@@ -161,9 +161,7 @@ impl<'a> Mesin<'a> {
             }
             Nilai::Teks(t) => {
                 let idx = self.batas(i, t.len(), baris)?;
-                Ok(Nilai::Bulat(
-                    t.as_bytes().get(idx).copied().unwrap_or(0) as i64
-                ))
+                Ok(Nilai::Bulat(t.ke(idx) as i64))
             }
             Nilai::Ref(s) => {
                 let dalam = self.pinjam(s)?.clone();

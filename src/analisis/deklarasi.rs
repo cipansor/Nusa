@@ -13,8 +13,8 @@ impl Sema {
         match t {
             Ty::Bil8 | Ty::Nat8 | Ty::Huruf | Ty::Log => (1, 1),
             Ty::Bil32 => (4, 4),
-            Ty::Teks | Ty::Irisan(_) => (16, 8),
-            Ty::Daftar(_) => (24, 8),
+            Ty::Irisan(_) => (16, 8),
+            Ty::Teks | Ty::Daftar(_) => (24, 8),
             Ty::Kosong => (0, 1),
             Ty::Bil | Ty::Nat | Ty::Pecah | Ty::Ref { .. } => (8, 8),
             Ty::Array(d, n) => {
@@ -25,7 +25,13 @@ impl Sema {
             }
             Ty::Nama(n) => {
                 if let Some(e) = self.enumerasi.get(n) {
-                    return if e.muatan.is_empty() { (4, 4) } else { (24, 8) };
+                    return if e.muatan.is_empty() {
+                        (4, 4)
+                    } else if e.muatan.values().any(|t| *t == Ty::Teks) {
+                        (32, 8)
+                    } else {
+                        (24, 8)
+                    };
                 }
                 let mut memo = self.memo_ukuran.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(&u) = memo.get(n) {

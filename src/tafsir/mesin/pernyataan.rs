@@ -136,8 +136,16 @@ impl<'a> Mesin<'a> {
                         panjang,
                     } => (data.clone(), *mulai, *panjang),
                     Nilai::Teks(t) => {
-                        let bytes: Vec<Nilai> = t.bytes().map(|b| Nilai::Bulat(b as i64)).collect();
-                        (wadah(bytes), 0, t.len())
+                        for i in 0..t.len() {
+                            self.langkah()?;
+                            self.ikat(*slot, Nilai::Bulat(t.ke(i) as i64));
+                            match self.blok(badan)? {
+                                Aliran::Henti => break,
+                                Aliran::Kembali(v) => return Ok(Aliran::Kembali(v)),
+                                _ => {}
+                            }
+                        }
+                        return Ok(Aliran::Normal);
                     }
                     _ => return Err(self.mati("nilai ini tidak dapat diulang")),
                 };

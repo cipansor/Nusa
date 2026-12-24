@@ -30,18 +30,19 @@ mod tempat;
 ///
 /// Dikotakkan agar `Hasil<i64>` cukup dua register: jalur sukses yang panas
 /// tidak membayar ukuran pesan galat.
-#[allow(clippy::box_collection)] // sengaja: penunjuk tipis, bukan String 24 byte
-pub(crate) struct Mati(Box<String>);
+#[allow(clippy::box_collection)] // sengaja: penunjuk tipis, bukan Vec 24 byte
+pub(crate) struct Mati(Box<Vec<u8>>);
 
 impl Mati {
-    pub fn pesan(&self) -> &str {
+    /// Isi pesan apa adanya: `gagal(s)` boleh memuat teks yang bukan UTF-8.
+    pub fn byte(&self) -> &[u8] {
         &self.0
     }
 }
 
 #[cold]
 #[inline(never)]
-fn galat(pesan: impl Into<String>) -> Mati {
+fn galat(pesan: impl Into<Vec<u8>>) -> Mati {
     Mati(Box::new(pesan.into()))
 }
 
@@ -116,6 +117,9 @@ pub(crate) struct Mesin<'a> {
     senyap: bool,
     /// Rentang baris global tiap potongan masukan REPL: `(mulai, jumlah)`.
     peta_baris: Vec<(u32, u32)>,
+    /// Ke-256 byte berurutan, dibuat saat pertama diperlukan: teks satu
+    /// huruf adalah potongannya, tanpa alokasi.
+    huruf: Option<Teks>,
     pub keluar: Keluaran,
 }
 
@@ -135,6 +139,7 @@ impl<'a> Mesin<'a> {
             dasar: 0,
             senyap: false,
             peta_baris: Vec::new(),
+            huruf: None,
             keluar: Keluaran::baru(),
         }
     }
@@ -237,7 +242,7 @@ impl<'a> Mesin<'a> {
     // ---- galat dan penjaga -----------------------------------------------
 
     #[inline]
-    fn mati(&self, pesan: impl Into<String>) -> Mati {
+    fn mati(&self, pesan: impl Into<Vec<u8>>) -> Mati {
         galat(pesan)
     }
 
@@ -265,6 +270,7 @@ impl<'a> Mesin<'a> {
             2 => "indeks di luar batas",
             3 => "pembagian dengan nol",
             4 => "geser tidak sah",
+            6 => "potongan teks di luar batas",
             _ => "pelanggaran runtime",
         };
         galat(format!("{} pada baris {}", pesan, self.baris_lokal(baris)))
@@ -454,26 +460,29 @@ impl<'a> Mesin<'a> {
         }
     }
 
-    fn ke_teks(&self, v: &Nilai) -> Hasil<String> {
-        Ok(match self.baca(v)? {
-            Nilai::Teks(t) => t.to_string(),
-            lain => self.sajian_biasa(&lain),
-        })
-    }
-
-    fn sajian_biasa(&self, v: &Nilai) -> String {
-        let mut k = Vec::new();
-        match v {
-            Nilai::Teks(t) => return t.to_string(),
-            Nilai::Log(b) => return if *b { "benar" } else { "salah" }.into(),
-            Nilai::Pecah(f) => return fmt_pecah(*f),
-            Nilai::Bulat(n) => return n.to_string(),
-            Nilai::Varian { nama, indeks, .. } => {
-                k.extend_from_slice(self.nama_varian(nama, *indeks).as_bytes())
+    /// Teks dari nilai yang sudah dievaluasi, sama persis dengan yang
+    /// dicetak `cetak`.
+    #[inline(never)]
+    fn ke_teks(&mut self, v: &Nilai, s: Sajian) -> Hasil<Teks> {
+        let v = self.baca(v)?;
+        match (&v, s) {
+            (Nilai::Teks(t), _) => return Ok(t.clone()),
+            (Nilai::Bulat(n), Sajian::Huruf) => {
+                let c = *n as u8 as usize;
+                let semua = self
+                    .huruf
+                    .get_or_insert_with(|| Teks::dari((0..=255).collect()));
+                return Ok(semua.potong(c, c + 1));
             }
             _ => {}
         }
-        String::from_utf8_lossy(&k).into_owned()
+        let nama = match &v {
+            Nilai::Varian { nama, indeks, .. } => Some(self.nama_varian(nama, *indeks)),
+            _ => None,
+        };
+        let mut isi = Vec::new();
+        sajian::tulis_nilai(&mut isi, &v, s, nama.as_deref());
+        Ok(Teks::dari(isi))
     }
 
     // ---- aritmetika ------------------------------------------------------
@@ -487,7 +496,7 @@ impl<'a> Mesin<'a> {
             t => t,
         };
         Ok(match (&v, ty) {
-            (Nilai::Teks(s), _) => format!("{:?}", &**s),
+            (Nilai::Teks(s), _) => format!("{:?}", String::from_utf8_lossy(&s.byte())),
             (Nilai::Bulat(n), Ty::Huruf) => format!("{:?}", (*n as u64 as u8) as char),
             (Nilai::Bulat(n), Ty::Nat | Ty::Nat8) => (*n as u64).to_string(),
             (Nilai::Pecah(f), _) => {

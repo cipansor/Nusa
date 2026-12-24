@@ -127,7 +127,7 @@ impl Vc<'_> {
                     pc.push(rentang_panjang(&l));
                     Some(l)
                 }
-                _ => None,
+                lain => self.panjang_segar(&s, lain),
             };
             if let Some(d) = domain(&p.ty, &s) {
                 pc.push(d);

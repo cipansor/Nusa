@@ -13,6 +13,7 @@ mod kode;
 mod mesin;
 mod nilai;
 mod sajian;
+mod teks;
 mod turun;
 
 use crate::analisis::Sema;
@@ -121,7 +122,7 @@ pub fn jalan_uji(prog: &Prog, sema: &Sema, langkah: u64) -> HasilUji {
         let keluaran = m.keluar.ambil_tampungan();
         let (kode, galat) = match r {
             Ok(k) => (k, None),
-            Err(e) => (1, Some(e.pesan().to_string())),
+            Err(e) => (1, Some(String::from_utf8_lossy(e.byte()).into_owned())),
         };
         if let Ok(mut h) = hasil.lock() {
             *h = Some(HasilUji {
@@ -168,7 +169,10 @@ fn selesai(m: &mut mesin::Mesin<'_>, hasil: mesin::Hasil<i32>) -> i32 {
     match hasil {
         Ok(kode) => kode,
         Err(e) => {
-            let _ = writeln!(std::io::stderr().lock(), "Nusa: {}", e.pesan());
+            let mut pesan = b"Nusa: ".to_vec();
+            pesan.extend_from_slice(e.byte());
+            pesan.push(b'\n');
+            let _ = std::io::stderr().lock().write_all(&pesan);
             1
         }
     }

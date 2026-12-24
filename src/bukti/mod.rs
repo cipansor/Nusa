@@ -507,9 +507,15 @@ fn anggaran_program() -> std::time::Duration {
 
 fn boleh_verifikasi(t: &Ty) -> bool {
     match t {
-        Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Nat | Ty::Nat8 | Ty::Huruf | Ty::Log | Ty::Kosong => {
-            true
-        }
+        Ty::Bil
+        | Ty::Bil32
+        | Ty::Bil8
+        | Ty::Nat
+        | Ty::Nat8
+        | Ty::Huruf
+        | Ty::Log
+        | Ty::Teks
+        | Ty::Kosong => true,
         Ty::Array(d, _) => boleh_verifikasi(d),
         Ty::Irisan(d) => boleh_verifikasi(d),
         _ => false,
@@ -592,6 +598,19 @@ impl Vc<'_> {
             self.skrip.push_str(&format!("(assert {})\n", d));
         }
         s
+    }
+
+    /// Panjang nilai segar bertipe `ty`: tetap untuk larik, simbol bebas
+    /// yang tidak negatif untuk teks. Fakta itu selalu benar, jadi boleh
+    /// diasumsikan secara global.
+    fn panjang_segar(&mut self, nama: &str, ty: &Ty) -> Option<String> {
+        if *ty != Ty::Teks {
+            return panjang_tipe(ty);
+        }
+        let l = self.segar(&format!("{}_panjang", nama), &Ty::Bil);
+        self.skrip
+            .push_str(&format!("(assert {})\n", rentang_panjang(&l)));
+        Some(l)
     }
 
     fn deklarasi(&mut self, nama: &str, srt: &str) {
@@ -694,7 +713,10 @@ impl Vc<'_> {
                 j.pc.push(rentang_panjang(&l));
                 n.panjang = Some(l);
             }
-            _ => {}
+            ty => {
+                let ty = ty.clone();
+                n.panjang = self.panjang_segar("teks", &ty);
+            }
         }
     }
 

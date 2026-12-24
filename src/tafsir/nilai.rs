@@ -7,6 +7,7 @@
 //! diwujudkan oleh [`salin`] pada saat pengikatan, penugasan, dan
 //! pemanggilan, persis seperti pada hasil kompilasi LLVM.
 
+pub(crate) use super::teks::Teks;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -25,7 +26,7 @@ pub(crate) enum Nilai {
     Bulat(i64),
     Pecah(f64),
     Log(bool),
-    Teks(Rc<str>),
+    Teks(Teks),
     Larik(Wadah),
     Irisan {
         data: Wadah,

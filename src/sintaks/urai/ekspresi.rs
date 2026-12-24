@@ -128,6 +128,18 @@ impl Pengurai<'_> {
                 dasar: a,
                 indeks: b,
             } => self.tinggi_eks(a).max(self.tinggi_eks(b)),
+            ExprKind::Potong {
+                dasar,
+                dari,
+                sampai,
+                ..
+            } => {
+                let mut t = self.tinggi_eks(dasar);
+                for a in dari.iter().chain(sampai) {
+                    t = t.max(self.tinggi_eks(a));
+                }
+                t
+            }
             ExprKind::Uner(_, a)
             | ExprKind::Medan { dasar: a, .. }
             | ExprKind::Alamat { dasar: a, .. }
@@ -446,16 +458,14 @@ impl Pengurai<'_> {
                 }
                 Tok::LBracket => {
                     let sp = self.maju().1;
-                    let idx = self.ekspresi_terkurung();
+                    let awal = e.span;
+                    let kind = self.indeks_atau_potong(e);
                     let akhir = self.harap(Tok::RBracket, "indeks").unwrap_or(sp);
-                    let span = e.span.gabung(&akhir);
+                    let span = awal.gabung(&akhir);
                     e = Expr {
                         id: self.id_baru(),
                         span,
-                        kind: ExprKind::Indeks {
-                            dasar: Box::new(e),
-                            indeks: Box::new(idx),
-                        },
+                        kind,
                     };
                 }
                 Tok::Titik => {
@@ -513,6 +523,40 @@ impl Pengurai<'_> {
                 }
                 _ => return e,
             }
+        }
+    }
+
+    /// Isi kurung siku setelah `dasar[`: indeks tunggal atau potongan
+    /// (`a..b`, `a..=b`, `a..`, `..b`, `..`).
+    fn indeks_atau_potong(&mut self, dasar: Expr) -> ExprKind {
+        let dasar = Box::new(dasar);
+        let mut dari = None;
+        if !matches!(self.intip(), Tok::Titik2 | Tok::Titik2Sama) {
+            let e = Box::new(self.ekspresi_terkurung());
+            if !matches!(self.intip(), Tok::Titik2 | Tok::Titik2Sama) {
+                return ExprKind::Indeks { dasar, indeks: e };
+            }
+            dari = Some(e);
+        }
+        let (tok, sp) = self.maju();
+        let inklusif = tok == Tok::Titik2Sama;
+        let mut sampai = None;
+        if self.intip() != &Tok::RBracket {
+            sampai = Some(Box::new(self.ekspresi_terkurung()));
+        } else if inklusif {
+            self.diag.push(Diagnostik::galat(
+                self.berkas,
+                sp,
+                "`..=` memerlukan batas akhir, mis. `s[0..=3]`; untuk sampai ujung tulis `s[0..]`"
+                    .into(),
+                "E0123",
+            ));
+        }
+        ExprKind::Potong {
+            dasar,
+            dari,
+            sampai,
+            inklusif,
         }
     }
 

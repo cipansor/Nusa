@@ -304,6 +304,17 @@ fn substitusi_alias(prog: &mut Prog) {
                 eks(dasar, map);
                 eks(indeks, map);
             }
+            ExprKind::Potong {
+                dasar,
+                dari,
+                sampai,
+                ..
+            } => {
+                eks(dasar, map);
+                for x in dari.iter_mut().chain(sampai) {
+                    eks(x, map);
+                }
+            }
             ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => eks(dasar, map),
             ExprKind::Sebagai { nilai, ty } => {
                 eks(nilai, map);

@@ -7,7 +7,7 @@
 //! Mesin tidak pernah lagi mencari nama, menyalin `Ty`, atau membaca tabel
 //! hash per ekspresi.
 
-use super::nilai::Proyeksi;
+use super::nilai::{Proyeksi, Teks};
 use crate::sintaks::ast::Ty;
 use std::rc::Rc;
 
@@ -162,9 +162,18 @@ pub(crate) enum Sajian {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Konversi {
     Sama,
-    KePecah { dari: Num },
-    DariPecah { ke: Num },
-    Bulat { dari: Num, ke: Num },
+    KePecah {
+        dari: Num,
+    },
+    DariPecah {
+        ke: Num,
+    },
+    Bulat {
+        dari: Num,
+        ke: Num,
+    },
+    /// `x sebagai teks`: sama dengan yang dicetak `cetak(x)`.
+    KeTeks(Sajian),
 }
 
 /// Ekspresi.
@@ -172,7 +181,11 @@ pub(crate) enum E {
     Bulat(i64),
     Pecah(f64),
     Log(bool),
-    Teks(Rc<str>),
+    Teks(Teks),
+    /// `a + b` pada teks.
+    Sambung(Box<E>, Box<E>),
+    /// `dasar[dari..sampai]` pada teks.
+    Potong(Box<Potong>),
     /// Baca variabel (mengikuti satu lapis rujukan).
     Var(u32),
     /// Medan, indeks, atau alamat sebagai nilai.
@@ -248,6 +261,14 @@ pub(crate) enum E {
     Bawaan(Box<Bawaan>),
     /// Galat runtime yang sudah diketahui saat penurunan.
     Galat(Rc<str>),
+}
+
+pub(crate) struct Potong {
+    pub dasar: E,
+    pub dari: Option<E>,
+    pub sampai: Option<E>,
+    pub inklusif: bool,
+    pub baris: u32,
 }
 
 /// Tempat (lvalue) beserta sifat stabilnya: tempat stabil dapat diuraikan

@@ -145,7 +145,7 @@ impl Pinjaman {
         let tempat = sebutan_tempat(akar, &self.jalur);
         match &self.oleh {
             None => format!("`{}{}` sementara", tanda, tempat),
-            Some(v) if v.starts_with("iterasi ") => {
+            Some(v) if v.starts_with("iterasi ") || v == "perbandingan" => {
                 format!("`{}{}` yang dipakai {}", tanda, tempat, v)
             }
             Some(v) => format!("`{}{}` yang disimpan di `{}`", tanda, tempat, v),

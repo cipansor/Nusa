@@ -22,20 +22,7 @@ impl<'a> Codegen<'a> {
             ExprKind::Teks(s) => {
                 let nama = self.teks_konst(s);
                 let len = s.len();
-                let r1 = self.tmp();
-                let r2 = self.tmp();
-                self.emit(&format!(
-                    "{} = insertvalue %teks undef, i8* {}, 0",
-                    r1, nama
-                ));
-                self.emit(&format!(
-                    "{} = insertvalue %teks {}, i64 {}, 1",
-                    r2, r1, len
-                ));
-                Val {
-                    reg: r2,
-                    ty: Ty::Teks,
-                }
+                self.buat_teks(&nama, &len.to_string(), "null")
             }
             ExprKind::Log(b) => Val {
                 reg: b.to_string(),
@@ -43,11 +30,13 @@ impl<'a> Codegen<'a> {
             },
             ExprKind::Var(n) => match self.cari(n) {
                 Some(l) => {
-                    let v = self.muat(&l.ptr, &l.ty);
-                    if l.daftar && self.ctx.jangan_pindah == 0 {
-                        self.simpan(&l.ptr, &l.ty, "zeroinitializer");
+                    let reg = self.muat(&l.ptr, &l.ty);
+                    let v = Val { reg, ty: l.ty };
+                    if l.pemilik && self.ctx.jangan_pindah == 0 && self.perlu_bebas(&v.ty) {
+                        self.simpan(&l.ptr, &v.ty, "zeroinitializer");
                     }
-                    Val { reg: v, ty: l.ty }
+                    self.lindungi(&v);
+                    v
                 }
                 None => Val {
                     reg: "0".into(),
@@ -62,6 +51,7 @@ impl<'a> Codegen<'a> {
                 | BinOp::KecilSama
                 | BinOp::Besar
                 | BinOp::BesarSama => self.bandingkan(*op, a, b, e.span.baris),
+                BinOp::Tambah if t == Ty::Teks => self.sambung(a, b),
                 _ => {
                     let x = self.ekspresi(a);
                     let y = self.ekspresi(b);
@@ -106,9 +96,23 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::Indeks { dasar, indeks } => {
                 let (p, elemen) = self.elemen_ptr(dasar, indeks, e.span.baris);
-                let v = self.muat(&p, &elemen);
-                Val { reg: v, ty: elemen }
+                let reg = self.muat(&p, &elemen);
+                let v = Val { reg, ty: elemen };
+                self.lindungi(&v);
+                v
             }
+            ExprKind::Potong {
+                dasar,
+                dari,
+                sampai,
+                inklusif,
+            } => self.potong(
+                dasar,
+                dari.as_deref(),
+                sampai.as_deref(),
+                *inklusif,
+                e.span.baris,
+            ),
             ExprKind::Medan { dasar, nama } => {
                 let dt = self.sema.tipe.get(&dasar.id).cloned().unwrap_or(Ty::Bil);
                 match dt {
@@ -127,19 +131,23 @@ impl<'a> Codegen<'a> {
                         };
                         let _ = nama_struk;
                         let p = self.tempat_ptr(e);
-                        let v = self.muat(&p, &ty_medan);
-                        Val {
-                            reg: v,
-                            ty: ty_medan,
-                        }
+                        let reg = self.muat(&p, &ty_medan);
+                        let v = Val { reg, ty: ty_medan };
+                        self.lindungi(&v);
+                        v
                     }
                     Ty::Nama(_) => {
                         let p = self.tempat_ptr(e);
-                        let v = self.muat(&p, &t);
-                        if self.ctx.jangan_pindah == 0 && self.sema.pindah.contains(&e.id) {
+                        let reg = self.muat(&p, &t);
+                        if self.ctx.jangan_pindah == 0
+                            && self.sema.pindah.contains(&e.id)
+                            && self.perlu_bebas(&t)
+                        {
                             self.simpan(&p, &t, "zeroinitializer");
                         }
-                        Val { reg: v, ty: t }
+                        let v = Val { reg, ty: t };
+                        self.lindungi(&v);
+                        v
                     }
                     _ => Val {
                         reg: "0".into(),
@@ -149,6 +157,9 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::Sebagai { nilai, ty } => {
                 let v = self.ekspresi(nilai);
+                if *ty == Ty::Teks {
+                    return self.ke_teks(v);
+                }
                 self.konversi(v, ty, e.span.baris)
             }
             ExprKind::StrukLit { nama, medan } => {
@@ -159,6 +170,7 @@ impl<'a> Codegen<'a> {
                 let info = self.sema.struk.get(nama).cloned();
                 let st = format!("%struk.{}", nama);
                 let mut reg = "undef".to_string();
+                let pindah = self.ctx.jangan_pindah == 0 && self.perlu_bebas(&ty);
                 if let Some(info) = info {
                     let nilai: HashMap<&str, &Expr> =
                         medan.iter().map(|(n, v)| (n.as_str(), v)).collect();
@@ -167,6 +179,9 @@ impl<'a> Codegen<'a> {
                         if let Some(v) = nil {
                             let mut vv = self.ekspresi(v);
                             vv = self.ubah_tipe(vv, mty);
+                            if pindah {
+                                self.miliki(&vv);
+                            }
                             let mt = self.llty(mty);
                             let r = self.tmp();
                             self.emit(&format!(
@@ -229,6 +244,7 @@ impl<'a> Codegen<'a> {
         }
         let st = self.llty(&ty);
         let p = self.sementara(&ty);
+        let pindah = self.ctx.jangan_pindah == 0 && self.perlu_bebas(&ty);
         let nilai: HashMap<&str, &Expr> = medan.iter().map(|(n, v)| (n.as_str(), v)).collect();
         if let Some(info) = self.sema.struk.get(nama).cloned() {
             for (i, (mn, mt)) in info.medan.iter().enumerate() {
@@ -237,6 +253,9 @@ impl<'a> Codegen<'a> {
                 };
                 let v = self.ekspresi_lihat(m);
                 let v = self.ubah_tipe(v, mt);
+                if pindah {
+                    self.miliki(&v);
+                }
                 let mp = self.tmp();
                 self.emit(&format!(
                     "{} = getelementptr inbounds {}, {}* {}, i32 0, i32 {}",
@@ -262,7 +281,10 @@ impl<'a> Codegen<'a> {
         }
         self.ctx.badan.push_str(&format!("{}:\n", lk));
         self.ctx.buntu = false;
+        // Sisi kanan belum tentu dijalankan, jadi titipannya dilepas di sini.
+        let mulai = self.ctx.sisa.len();
         let r = self.ekspresi(b);
+        self.kuras(mulai);
         self.simpan(&p, &Ty::Log, &r.reg);
         self.emit(&format!("br label %{}", lt));
         self.ctx.badan.push_str(&format!("{}:\n", lt));

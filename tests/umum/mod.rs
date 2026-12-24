@@ -154,7 +154,74 @@ pub struct Generator<'a> {
     /// Panjang `Deret` (larik) program ini: 3, atau 12 agar larik dan `Titik`
     /// yang memuatnya lewat jalur agregat besar (di memori) pada biner.
     panjang: usize,
+    /// `Titik` punya medan `s: teks`, sehingga setiap larik, daftar, dan
+    /// struk yang memuatnya ikut memiliki teks dinamis.
+    berteks: bool,
 }
+
+/// Fungsi tetap yang memindahkan, meminjam, dan mengembalikan teks dinamis.
+const PEMBANTU_TEKS: &str = "\
+struk Paket { nama: teks, isi: Daftar<teks>, dua: [teks; 2], n: bil }
+
+fungsi satukan(r: [teks]) -> teks {
+    ubah h = \"\";
+    untuk x dalam r { jika panjang(h) < 300 { h += x + \",\" } }
+    kembali h
+}
+
+fungsi rakit(s: teks, n: bil) -> Paket {
+    ubah d: Daftar<teks> = daftar();
+    untuk i dalam 0..n % 4 { d.tambah(s + i sebagai teks) }
+    kembali Paket { nama: \"<\" + s + '>', isi: d, dua: [s, s + s], n: n % 4 }
+}
+
+fungsi habiskan(p: Paket, s: teks) -> teks {
+    jika panjang(s) > 40 { kembali s[..5] }
+    kembali s + p.nama + satukan(&p.isi) + p.dua[1]
+}
+
+fungsi ganti_nama(p: &ubah Paket, s: teks) -> teks {
+    tetap lama = p.nama;
+    p.nama = s + \"!\";
+    p.dua[0] = lama + p.dua[1][..0];
+    p.isi.tambah(lama);
+    kembali lama
+}
+
+// Isi lamanya dibuang, tidak dikembalikan.
+fungsi kosongkan(p: &ubah Paket, s: teks) -> teks {
+    p.nama = s + p.n sebagai teks;
+    p.dua = [p.nama[1..], s];
+    p.isi = daftar();
+    p.isi.tambah(p.nama);
+    p.isi.tambah(s);
+    kembali s
+}
+
+fungsi hitung(s: teks, d: Daftar<teks>) -> teks {
+    kembali panjang(d) sebagai teks + s
+}
+
+fungsi telan(s: teks, p: Paket) -> teks {
+    kembali s + p.nama
+}
+
+fungsi jadikan(s: teks, n: bil) -> Bentuk {
+    jika n % 3 == 0 { kembali Bentuk::Angka(n) }
+    jika n % 3 == 1 { kembali Bentuk::Kata(s + \"#\") }
+    kembali Bentuk::Kata(s)
+}
+
+fungsi isi_bentuk(b: Bentuk) -> teks {
+    tetap nama = b sebagai teks;
+    cocok b {
+        kasus Kata(k) { kembali k + nama + k }
+        kasus Angka(n) { kembali n sebagai teks }
+        lainnya { kembali nama }
+    }
+}
+
+";
 
 /// Hasilkan satu program acak lengkap.
 pub fn program(r: &mut Acak) -> String {
@@ -171,22 +238,33 @@ pub fn program(r: &mut Acak) -> String {
         dalam_loop: 0,
         hasil: T::Bil,
         panjang: 3,
+        berteks: false,
     };
+    g.berteks = g.r.peluang(60);
     g.panjang = *g.r.pilih(&[3, 12]);
     g.jebakan = *g.r.pilih(&[0, 1, 2, 4, 8, 15]);
     let deret = format!("[bil; {}]", g.panjang);
     g.keluar.push_str(&format!("jenis Deret = {deret}\n"));
+    let (medan, salin) = if g.berteks {
+        (", s: teks", "    p.s = q.s + p.s[..0] + \"t\";\n")
+    } else {
+        ("", "")
+    };
+    g.keluar.push_str(&format!(
+        "struk Titik {{ x: bil, y: bil8, z: Deret{medan} }}\n\n"
+    ));
     g.keluar
-        .push_str("struk Titik { x: bil, y: bil8, z: Deret }\n\nenumerasi Bentuk { Kosong, Angka(bil), Kecil(bil8), Kata(teks) }\n\n");
+        .push_str("enumerasi Bentuk { Kosong, Angka(bil), Kecil(bil8), Kata(teks) }\n\n");
+    g.keluar.push_str(PEMBANTU_TEKS);
     g.keluar.push_str(
         "fungsi tumbuh(l: &ubah Daftar<Titik>) -> bil {\n    untuk i dalam 0..9 { tambah(l, l[0]) }\n    kembali 1\n}\n\n",
     );
     // Pinjaman per medan dan per elemen: dua medan satu struk dipakai sekaligus.
-    g.keluar.push_str(
-        "struk Gudang { a: Daftar<bil>, b: Daftar<bil>, t: Titik, u: [Titik; 2], n: bil }\n\n\
-         fungsi isi_dua(p: &ubah Daftar<bil>, q: &ubah Daftar<bil>, e: bil) -> bil {\n    p.tambah(e);\n    q.tambah(panjang(p));\n    kembali panjang(q)\n}\n\n\
-         fungsi timpa(p: &ubah Titik, q: Titik) -> bil {\n    p.x = q.y sebagai bil;\n    p.z[1] = q.z[0];\n    kembali q.x\n}\n\n",
-    );
+    g.keluar.push_str(&format!(
+        "struk Gudang {{ a: Daftar<bil>, b: Daftar<bil>, t: Titik, u: [Titik; 2], n: bil }}\n\n\
+         fungsi isi_dua(p: &ubah Daftar<bil>, q: &ubah Daftar<bil>, e: bil) -> bil {{\n    p.tambah(e);\n    q.tambah(panjang(p));\n    kembali panjang(q)\n}}\n\n\
+         fungsi timpa(p: &ubah Titik, q: Titik) -> bil {{\n    p.x = q.y sebagai bil;\n    p.z[1] = q.z[0];\n{salin}    kembali q.x\n}}\n\n",
+    ));
     let n_fungsi = g.r.bawah(4);
     for _ in 0..n_fungsi {
         g.fungsi_acak();
@@ -308,24 +386,20 @@ impl Generator<'_> {
             t if t.bulat() => self.eks_bulat(t, d, dalam),
             T::Log => self.eks_log(d, dalam),
             T::Pecah => self.eks_pecah(d, dalam),
-            T::Teks => {
-                let v = self.vars(T::Teks);
-                if !v.is_empty() && self.r.peluang(50) {
-                    return self.r.pilih(&v).nama.clone();
-                }
-                format!("\"{}\"", self.r.pilih(&["", "a", "halo", "dunia", "Nusa!"]))
-            }
+            T::Teks => self.eks_teks(d, dalam),
             T::Struk => {
                 let v = self.nilai_utuh(T::Struk);
                 if !v.is_empty() && self.r.peluang(50) {
                     return self.r.pilih(&v).nama.clone();
                 }
-                format!(
-                    "Titik {{ x: {}, y: {}, z: {} }}",
-                    self.eks(T::Bil, d + 1),
-                    self.eks(T::Bil8, d + 1),
-                    self.eks(T::Larik, d + 1)
-                )
+                let (x, y) = (self.eks(T::Bil, d + 1), self.eks(T::Bil8, d + 1));
+                let z = self.eks(T::Larik, d + 1);
+                let s = if self.berteks {
+                    format!(", s: {}", self.eks(T::Teks, d + 1))
+                } else {
+                    String::new()
+                };
+                format!("Titik {{ x: {x}, y: {y}, z: {z}{s} }}")
             }
             T::Larik => {
                 let v = self.nilai_utuh(T::Larik);
@@ -616,6 +690,79 @@ impl Generator<'_> {
         }
     }
 
+    fn eks_teks(&mut self, d: usize, dalam: bool) -> String {
+        let vars = self.vars(T::Teks);
+        if dalam {
+            if !vars.is_empty() && self.r.peluang(60) {
+                return self.r.pilih(&vars).nama.clone();
+            }
+            return format!("\"{}\"", self.r.pilih(&["", "a", "halo", "dunia", "Nusa!"]));
+        }
+        match self.r.bawah(11) {
+            0..=2 => format!(
+                "({} + {})",
+                self.eks(T::Teks, d + 1),
+                self.eks(T::Teks, d + 1)
+            ),
+            3 => {
+                let t = self.eks(T::Teks, d + 1);
+                let h = self.r.pilih(&["'x'", "'('", "\"abc\"[1]"]).to_string();
+                if self.r.peluang(50) {
+                    format!("({} + {})", t, h)
+                } else {
+                    format!("({} + {})", h, t)
+                }
+            }
+            4 | 5 => {
+                let t = self.eks(T::Teks, d + 1);
+                if self.r.peluang(self.jebakan * 4) {
+                    let (a, b) = (self.eks(T::Bil, d + 1), self.eks(T::Bil, d + 1));
+                    let op = *self.r.pilih(&["..", "..="]);
+                    return match self.r.bawah(3) {
+                        0 => format!("{}[{}{}{}]", t, a, op, b),
+                        1 => format!("{}[{}..]", t, a),
+                        _ => format!("{}[{}{}]", t, op, b),
+                    };
+                }
+                let a = self.r.bawah(4);
+                let b = a + self.r.bawah(5 - a);
+                match self.r.bawah(4) {
+                    0 => format!("({} + \"abcd\")[{}..{}]", t, a, b),
+                    1 => format!("(\"abcd\" + {})[{}..={}]", t, a, a),
+                    2 => format!("(\"abcd\" + {})[{}..]", t, a),
+                    _ => format!("({} + \"abcd\")[..{}]", t, b),
+                }
+            }
+            6 => {
+                let t = *self.r.pilih(&SKALAR);
+                format!("({} sebagai teks)", self.eks(t, d + 1))
+            }
+            7 if self.berteks => match self.vars(T::Struk).last() {
+                Some(v) => format!("{}.s", v.nama),
+                None => "\"s\"".into(),
+            },
+            8 => {
+                let (s, n) = (self.eks(T::Teks, d + 1), self.r.bawah(9));
+                match self.r.bawah(4) {
+                    0 => format!("isi_bentuk(jadikan({}, {}))", s, n),
+                    1 => format!(
+                        "habiskan(rakit({}, {}), {})",
+                        s,
+                        n,
+                        self.eks(T::Teks, d + 1)
+                    ),
+                    2 => format!("rakit({}, {}).nama", s, n),
+                    _ => format!("satukan([{}, {}])", s, self.eks(T::Teks, d + 1)),
+                }
+            }
+            _ => match self.panggilan(T::Teks, d) {
+                Some(p) => p,
+                None if !vars.is_empty() => self.r.pilih(&vars).nama.clone(),
+                None => "\"kata\"".into(),
+            },
+        }
+    }
+
     /// Panggilan ke fungsi yang sudah dideklarasikan dan bertipe hasil `ty`.
     fn panggilan(&mut self, ty: T, d: usize) -> Option<String> {
         let calon: Vec<usize> = (0..self.fungsi.len())
@@ -847,7 +994,13 @@ impl Generator<'_> {
 
     /// Tulis salah satu medan `Titik` di tempat `t`.
     fn tugas_medan(&mut self, t: &str) {
-        let (m, e) = match self.r.bawah(4) {
+        let (m, e) = match self.r.bawah(if self.berteks { 6 } else { 4 }) {
+            4 => ("s".to_string(), self.eks(T::Teks, 0)),
+            // Kadang tumbuh dari isinya sendiri, tetapi tidak berlipat.
+            5 => (
+                "s".to_string(),
+                format!("{t}.s[..0] + {}", self.eks(T::Teks, 1)),
+            ),
             0 => ("x".to_string(), self.eks(T::Bil, 0)),
             1 => ("y".to_string(), self.eks(T::Bil8, 0)),
             2 => ("z".to_string(), self.eks(T::Larik, 0)),
@@ -963,8 +1116,109 @@ impl Generator<'_> {
         ));
     }
 
+    /// `Daftar<teks>`: tumbuh, disisip, dihapus, ditimpa, lalu dipinjam atau
+    /// dipindahkan ke fungsi.
+    fn daftar_teks(&mut self) {
+        let l = self.baru("k");
+        self.baris(&format!("ubah {l}: Daftar<teks> = daftar();"));
+        for _ in 0..2 {
+            let e = self.eks(T::Teks, 1);
+            self.baris(&format!("{l}.tambah({e});"));
+        }
+        for _ in 0..1 + self.r.bawah(4) {
+            let i = self.r.bawah(2);
+            let e = self.eks(T::Teks, 1);
+            let baris = match self.r.bawah(7) {
+                0 => format!("{l}.tambah({l}[{i}] + {e});"),
+                1 => format!("{l}.sisip({i}, {l}[{}]);", 1 - i),
+                2 => format!("jika panjang({l}) > 2 {{ {l}.hapus({i}); }}"),
+                3 => format!("{l}[{i}] = {e} + {l}[{}][..0];", 1 - i),
+                4 => format!(
+                    "jika panjang({l}[{i}]) < 90 {{ {l}[{i}] += {l}[{}]; }}",
+                    1 - i
+                ),
+                5 => format!("{l}[{i}] = {l}[{i}];"),
+                _ => format!("{l}[{i}] = satukan(&{l});"),
+            };
+            self.baris(&baris);
+        }
+        let x = self.baru("x");
+        self.baris(&format!(
+            "untuk {x} dalam {l} {{ jika {x} == {l}[1] {{ lanjut }} tulis({x}, \"|\"); }}"
+        ));
+        let e = self.eks(T::Teks, 1);
+        if self.r.peluang(40) {
+            self.baris(&format!("cetak({l}[0] + hitung({l}[1] + {e}, {l}));"));
+            return;
+        }
+        self.baris(&format!(
+            "cetak(habiskan(Paket {{ nama: {l}[0], isi: {l}, dua: [{e}, \"z\"], n: 1 }}, {e}));"
+        ));
+    }
+
+    /// Struk pemilik `Daftar<teks>` dan teks: medannya diubah lewat pinjaman
+    /// di tengah ekspresi yang sudah membacanya, disalin, lalu dipindahkan.
+    fn paket(&mut self) {
+        let g = self.baru("g");
+        let (s, n) = (self.eks(T::Teks, 1), self.r.bawah(8));
+        self.baris(&format!("ubah {g} = rakit({s}, {n});"));
+        for _ in 0..1 + self.r.bawah(4) {
+            let e = self.eks(T::Teks, 1);
+            let i = self.r.bawah(2);
+            let baris = match self.r.bawah(12) {
+                8 => format!("cetak({g}.nama + kosongkan(&ubah {g}, {e}) + {g}.dua[{i}]);"),
+                9 => format!(
+                    "{g}.nama = satukan([{g}.nama, {g}.dua[{i}], kosongkan(&ubah {g}, {g}.nama + {e})]);"
+                ),
+                10 => format!(
+                    "cetak({g}.nama < kosongkan(&ubah {g}, {g}.nama + 'k'), {g}.dua == [kosongkan(&ubah {g}, {e}), {g}.nama]);"
+                ),
+                11 => format!("tulis([{g}.nama, {e}, kosongkan(&ubah {g}, {e})][{i}]);"),
+                0 => format!("cetak({g}.nama + ganti_nama(&ubah {g}, {e}) + {g}.nama);"),
+                1 => format!("{g}.nama = ganti_nama(&ubah {g}, {g}.dua[{i}] + {e})[..0] + {e};"),
+                2 => format!("{g}.dua = [{g}.dua[{i}], {e}];"),
+                3 => format!("{g}.isi.tambah({g}.nama + {e});"),
+                4 => format!("{g}.dua[{i}] = {g}.dua[{}];", 1 - i),
+                5 => format!("{g} = rakit({g}.dua[{i}][..0] + {e}, {n} + {i});"),
+                6 => format!("tulis([{g}.dua, {g}.dua][1][{i}], panjang(rakit({e}, 3).isi));"),
+                _ => format!(
+                    "untuk c dalam {g}.nama + {e} {{ jika c == 'a' {{ henti }} tulis(c); }}"
+                ),
+            };
+            self.baris(&baris);
+        }
+        let x = self.baru("x");
+        match self.r.bawah(5) {
+            0 => self.baris(&format!("cetak(habiskan({g}, \"p\"));")),
+            4 => self.baris(&format!("cetak({g}.nama + telan({g}.dua[1], {g}));")),
+            1 => {
+                self.baris(&format!("tetap {x} = {g}.isi;"));
+                self.baris(&format!("cetak({g}.nama, satukan(&{x}), {g}.dua[0]);"));
+            }
+            2 => self.baris(&format!(
+                "untuk {x} dalam rakit({g}.nama, 3).isi {{ tulis({x}) }}"
+            )),
+            _ => self.baris(&format!(
+                "cetak({g}.nama, satukan(&{g}.isi), satukan({g}.dua));"
+            )),
+        }
+    }
+
     fn stmt(&mut self, d: usize) {
-        match self.r.bawah(27) {
+        match self.r.bawah(32) {
+            27 | 28 => self.daftar_teks(),
+            29 | 30 => self.paket(),
+            31 => {
+                let v = self.var_tulis(T::Teks);
+                if v.is_empty() {
+                    return self.deklarasi();
+                }
+                let n = self.r.pilih(&v).nama.clone();
+                let e = self.eks(T::Teks, 0);
+                let op = *self.r.pilih(&["=", "+="]);
+                // Batas panjang: `s += s` di dalam loop berlipat dua.
+                self.baris(&format!("jika panjang({n}) < 200 {{ {n} {op} {e} }}"));
+            }
             24 => self.lewat_pinjaman(),
             25 => self.daftar_struk(),
             26 => self.pinjam_medan(),
@@ -1258,13 +1512,19 @@ impl Generator<'_> {
 
     fn fungsi_acak(&mut self) {
         let nama = self.baru("f");
-        let hasil = *self.r.pilih(&SKALAR);
+        let hasil = if self.r.peluang(35) {
+            T::Teks
+        } else {
+            *self.r.pilih(&SKALAR)
+        };
         let mut params = Vec::new();
         let mut teks_param = Vec::new();
         self.lingkup.push(Vec::new());
         for _ in 0..self.r.bawah(4) {
             let p = self.baru("p");
-            let jenis = match self.r.bawah(9) {
+            let jenis = match self.r.bawah(11) {
+                9 => Param::Nilai(T::Teks),
+                10 => Param::Nilai(*self.r.pilih(&[T::Struk, T::Larik])),
                 0 => Param::RujukStruk,
                 1 => Param::RujukLarik,
                 2 | 3 => Param::Irisan,

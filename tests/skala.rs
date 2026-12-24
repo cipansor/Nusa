@@ -187,7 +187,7 @@ fn struk_bersarang_dag_linear_di_pemeriksa_dan_ir() {
     assert!(lama < BATAS, "ir: {lama:?}");
     let ir = String::from_utf8_lossy(&o.stdout);
     assert!(ir.len() < 200_000, "IR {} byte", ir.len());
-    assert!(ir.contains("@nusa.bebas.A0"), "pembebas per struk");
+    assert!(ir.contains("@nusa.lepas.A0"), "pembebas per struk");
     assert!(ir.contains("@nusa.sama.A0"), "kesetaraan per struk");
 }
 
@@ -350,8 +350,18 @@ fn bangun_program_besar_linear() {
         kasus.join("\n"),
         n - 1
     );
+    // Satu blok lurus yang ribuan kali memakai alamat struk yang sama:
+    // alokasi register `llc` kuadratik (60 detik).
+    let mut lurus = String::from(
+        "struk P { a: teks, b: teks, c: teks }\nfungsi f(p: &ubah P) -> P { p.a += \"z\"; kembali P { a: p.a, b: p.b + \"q\", c: p.a[..1] } }\nfungsi utama() {\n    ubah p = P { a: \"a\", b: \"b\", c: \"c\" };\n    ubah sama = salah;\n",
+    );
+    for _ in 0..2000 {
+        lurus += "    p = f(&ubah p);\n    sama = p.a + f(&ubah p).b == p.c;\n";
+    }
+    lurus += "    cetak(sama, panjang(p.a));\n}\n";
     for (nama, isi, harap) in [
         ("literal_larik.ns", literal, "1004\n"),
+        ("blok_lurus.ns", lurus, "salah4001\n"),
         ("banyak_jika.ns", jika, "benar\n"),
         ("banyak_kasus.ns", cocok, "2999\n"),
     ] {

@@ -22,7 +22,8 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    /// Kemas muatan menjadi dua kata `i64`: `(kata0, kata1)`.
+    /// Kemas muatan menjadi dua kata `i64`. Pemilik muatan `teks` disimpan
+    /// terpisah oleh `buat_varian`.
     pub(super) fn kemas_muatan(&mut self, v: &Val, ty: &Ty) -> (String, String) {
         match ty {
             Ty::Bil | Ty::Nat => (v.reg.clone(), "0".into()),
@@ -52,10 +53,7 @@ impl<'a> Codegen<'a> {
                 (r, "0".into())
             }
             Ty::Teks => {
-                let p = self.tmp();
-                let l = self.tmp();
-                self.emit(&format!("{} = extractvalue %teks {}, 0", p, v.reg));
-                self.emit(&format!("{} = extractvalue %teks {}, 1", l, v.reg));
+                let [p, l, _] = self.urai_teks(&v.reg);
                 let pi = self.tmp();
                 self.emit(&format!("{} = ptrtoint i8* {} to i64", pi, p));
                 (pi, l)
@@ -105,12 +103,10 @@ impl<'a> Codegen<'a> {
             }
             Ty::Teks => {
                 let p = self.tmp();
+                let o = self.tmp();
                 self.emit(&format!("{} = inttoptr i64 {} to i8*", p, a));
-                let v1 = self.tmp();
-                self.emit(&format!("{} = insertvalue %teks undef, i8* {}, 0", v1, p));
-                let v2 = self.tmp();
-                self.emit(&format!("{} = insertvalue %teks {}, i64 {}, 1", v2, v1, b));
-                v2
+                self.emit(&format!("{} = extractvalue {} {}, 3", o, enum_ty, reg));
+                self.buat_teks(&p, &b, &o).reg
             }
             Ty::Ref { dalam, .. } => {
                 let pt = self.llty(dalam);
@@ -138,9 +134,14 @@ impl<'a> Codegen<'a> {
                 ty: Ty::Nama(enumerasi.to_string()),
             };
         }
+        let mut pemilik = "null".to_string();
         let (a, b) = match (pt, muatan) {
             (Some(pt), Some(v)) => {
                 let v = self.ubah_tipe(v, &pt);
+                if pt == Ty::Teks {
+                    pemilik = self.tmp();
+                    self.emit(&format!("{} = extractvalue %teks {}, 2", pemilik, v.reg));
+                }
                 self.kemas_muatan(&v, &pt)
             }
             _ => ("0".into(), "0".into()),
@@ -165,9 +166,15 @@ impl<'a> Codegen<'a> {
             r2, st, reg, b
         ));
         reg = r2;
-        Val {
-            reg,
-            ty: Ty::Nama(enumerasi.to_string()),
+        let ty = Ty::Nama(enumerasi.to_string());
+        if self.berteks(&ty) {
+            let r3 = self.tmp();
+            self.emit(&format!(
+                "{} = insertvalue {} {}, i8* {}, 3",
+                r3, st, reg, pemilik
+            ));
+            reg = r3;
         }
+        Val { reg, ty }
     }
 }

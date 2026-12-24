@@ -32,10 +32,13 @@ impl<'a> Codegen<'a> {
                         | Ty::Daftar(_)
                 );
                 // Agregat besar dikirim tanpa cuplikan bila tidak ada yang
-                // dapat mengubah aslinya sebelum fungsi selesai.
+                // dapat mengubah atau membuang aslinya sebelum fungsi selesai
+                // (`f(d[0], d)` memindahkan `d` ke fungsi yang membuangnya).
                 let tanpa_salinan = !hasil_menunjuk
                     && args.iter().all(Expr::tanpa_panggilan)
-                    && !params.iter().any(|p| self.dapat_mengubah(p));
+                    && !params
+                        .iter()
+                        .any(|p| self.dapat_mengubah(p) || self.perlu_bebas(p));
                 for (i, a) in args.iter().enumerate() {
                     let simpan = self.ctx.jangan_pindah;
                     self.ctx.jangan_pindah = 0;
@@ -47,10 +50,14 @@ impl<'a> Codegen<'a> {
                     self.ctx.jangan_pindah = simpan;
                     let harap = params.get(i).cloned().unwrap_or(v.ty.clone());
                     let v = match (&v.ty, &harap) {
-                        (Ty::Array(_, n), Ty::Irisan(_))
-                            if !hasil_menunjuk && self.besar(&v.ty) =>
-                        {
+                        (Ty::Array(_, n), Ty::Irisan(_)) if !hasil_menunjuk => {
                             let n = *n;
+                            let v = if self.besar(&v.ty) {
+                                v
+                            } else {
+                                let reg = self.nilai_di_slot(&v);
+                                Val { reg, ty: v.ty }
+                            };
                             self.irisan_dari_larik(&v, &harap, n)
                         }
                         _ => self.ubah_tipe(v, &harap),
@@ -63,7 +70,9 @@ impl<'a> Codegen<'a> {
                     let t = self.llty_nilai(&hasil);
                     argv.insert(0, format!("{} {}", t, r));
                     self.emit(&format!("call void @nusa_{}({})", n, argv.join(", ")));
-                    return Val { reg: r, ty: hasil };
+                    let v = Val { reg: r, ty: hasil };
+                    self.hasil_baru(&v);
+                    return v;
                 }
                 let ret = self.llty(&hasil);
                 let r = self.tmp();
@@ -82,7 +91,9 @@ impl<'a> Codegen<'a> {
                         n,
                         argv.join(", ")
                     ));
-                    Val { reg: r, ty: hasil }
+                    let v = Val { reg: r, ty: hasil };
+                    self.hasil_baru(&v);
+                    v
                 }
             }
             Some(Panggilan::Bawaan(n)) => self.bawaan(e, &n, args),
@@ -90,6 +101,14 @@ impl<'a> Codegen<'a> {
                 reg: "0".into(),
                 ty: Ty::Kosong,
             },
+        }
+    }
+
+    /// Hasil fungsi membawa hitungannya sendiri. Nilai pindah diterima
+    /// pemakainya, kecuali di konteks yang hanya melihat (`panjang(buat())`).
+    fn hasil_baru(&mut self, v: &Val) {
+        if self.ctx.jangan_pindah > 0 || !self.perlu_bebas(&v.ty) {
+            self.titip(&v.reg, &v.ty);
         }
     }
 
@@ -123,10 +142,7 @@ impl<'a> Codegen<'a> {
                 self.emit(&format!("call void @nusa_{}_log(i32 {})", etiket, r));
             }
             Ty::Teks => {
-                let p = self.tmp();
-                let l = self.tmp();
-                self.emit(&format!("{} = extractvalue %teks {}, 0", p, v.reg));
-                self.emit(&format!("{} = extractvalue %teks {}, 1", l, v.reg));
+                let [p, l, _] = self.urai_teks(&v.reg);
                 self.emit(&format!(
                     "call void @nusa_{}_teks(i8* {}, i64 {})",
                     etiket, p, l
@@ -251,6 +267,10 @@ impl<'a> Codegen<'a> {
                     self.simpan(&tmp, &elemen, &v.reg);
                     tmp
                 };
+                self.miliki(&Val {
+                    reg: v.reg,
+                    ty: elemen.clone(),
+                });
                 let uk = self.ukuran(&elemen);
                 let bc = self.tmp();
                 self.emit(&format!("{} = bitcast {}* {} to i8*", bc, et, tmp));
@@ -309,10 +329,24 @@ impl<'a> Codegen<'a> {
                 let lv = self.muat(&lp, &Ty::Bil);
                 self.jaga_batas(&idx64, &lv, e.span.baris);
                 let uk = self.ukuran(&elemen);
+                // Elemen berteks disalin keluar oleh runtime (setelah batasnya
+                // diperiksa) lalu dilepas di sini.
+                let buang = self.berteks(&elemen).then(|| {
+                    let et = self.llty(&elemen);
+                    let p = self.alloca(&et);
+                    let b = self.tmp();
+                    self.emit(&format!("{} = bitcast {}* {} to i8*", b, et, p));
+                    (p, b)
+                });
+                let tujuan = buang.as_ref().map_or("null", |(_, b)| b.as_str());
                 self.emit(&format!(
-                    "call void @nusa_daftar_hapus(i8** {}, i64* {}, i64 {}, i64 {})",
-                    dp, lp, idx64, uk
+                    "call void @nusa_daftar_hapus(i8** {}, i64* {}, i64 {}, i8* {}, i64 {})",
+                    dp, lp, idx64, tujuan, uk
                 ));
+                if let Some((p, _)) = buang {
+                    let v = self.lihat(&p, &elemen);
+                    self.lepas_nilai(&v, &elemen);
+                }
                 Val {
                     reg: "0".into(),
                     ty: Ty::Kosong,
@@ -343,15 +377,14 @@ impl<'a> Codegen<'a> {
             }
             "ambil" => {
                 let (p, elemen) = self.elemen_ptr(&args[0], &args[1], e.span.baris);
-                let v = self.muat(&p, &elemen);
-                Val { reg: v, ty: elemen }
+                let reg = self.muat(&p, &elemen);
+                let v = Val { reg, ty: elemen };
+                self.lindungi(&v);
+                v
             }
             "gagal" => {
                 let v = self.ekspresi(&args[0]);
-                let p = self.tmp();
-                let l = self.tmp();
-                self.emit(&format!("{} = extractvalue %teks {}, 0", p, v.reg));
-                self.emit(&format!("{} = extractvalue %teks {}, 1", l, v.reg));
+                let [p, l, _] = self.urai_teks(&v.reg);
                 self.emit(&format!("call void @nusa_panic(i8* {}, i64 {})", p, l));
                 self.emit("unreachable");
                 self.ctx.buntu = true;

@@ -74,9 +74,10 @@ impl<'a> Mesin<'a> {
         Ok(num.dari_i128(r))
     }
 
-    pub(super) fn konversi(&self, v: Nilai, k: Konversi, baris: u32) -> Hasil<Nilai> {
+    pub(super) fn konversi(&mut self, v: Nilai, k: Konversi, baris: u32) -> Hasil<Nilai> {
         match k {
             Konversi::Sama => Ok(v),
+            Konversi::KeTeks(s) => Ok(Nilai::Teks(self.ke_teks(&v, s)?)),
             Konversi::KePecah { dari } => Ok(Nilai::Pecah(match self.baca(&v)? {
                 Nilai::Pecah(f) => f,
                 Nilai::Bulat(n) => dari.ke_i128(n) as f64,
@@ -199,6 +200,8 @@ impl<'a> Mesin<'a> {
             E::Pecah(f) => Nilai::Pecah(*f),
             E::Log(b) => Nilai::Log(*b),
             E::Teks(t) => Nilai::Teks(t.clone()),
+            E::Sambung(a, b) => return self.sambung(a, b),
+            E::Potong(p) => return self.potong(p),
             E::Var(s) => return self.baca_var(*s),
             E::Tempat(p) => return self.nilai_p(p),
             E::Simpan(p) => return self.simpan(p),
@@ -265,11 +268,11 @@ impl<'a> Mesin<'a> {
         let y = self.eks(b)?;
         Ok(match jenis {
             JenisBanding::Teks => {
-                let (x, y) = (self.baca(&x)?, self.baca(&y)?);
-                match (&x, &y) {
-                    (Nilai::Teks(p), Nilai::Teks(q)) => op.uji(&**p, &**q),
-                    _ => op.uji(self.ke_teks(&x)?, self.ke_teks(&y)?),
-                }
+                let (p, q) = (
+                    self.ke_teks(&x, Sajian::Biasa)?,
+                    self.ke_teks(&y, Sajian::Biasa)?,
+                );
+                op.uji(p, q)
             }
             JenisBanding::Pecah => op.uji(self.ke_pecah(&x)?, self.ke_pecah(&y)?),
             JenisBanding::Log => {
@@ -412,6 +415,40 @@ impl<'a> Mesin<'a> {
             nama: nama.clone(),
             medan: Rc::new(isi),
         })
+    }
+
+    #[inline(never)]
+    fn sambung(&mut self, a: &E, b: &E) -> Hasil<Nilai> {
+        let (Nilai::Teks(x), Nilai::Teks(y)) = (self.eks(a)?, self.eks(b)?) else {
+            return Err(self.mati("`+` memerlukan dua teks"));
+        };
+        let Some((t, salin)) = x.sambung(&y) else {
+            return Err(self.mati("memori habis"));
+        };
+        self.pakai_langkah(salin as u64 / 64)?;
+        Ok(Nilai::Teks(t))
+    }
+
+    /// Batasnya selalu diperiksa, juga di `takaman`: potongan yang tidak sah
+    /// tidak punya arti apa pun.
+    #[inline(never)]
+    fn potong(&mut self, p: &Potong) -> Hasil<Nilai> {
+        let Nilai::Teks(t) = self.eks(&p.dasar)? else {
+            return Err(self.mati("hanya teks yang dapat dipotong"));
+        };
+        let n = t.len() as i64;
+        let a = match &p.dari {
+            Some(e) => self.eks_i(e)?,
+            None => 0,
+        };
+        let b = match &p.sampai {
+            Some(e) => self.eks_i(e)?.wrapping_add(p.inklusif as i64),
+            None => n,
+        };
+        if !(0 <= a && a <= b && b <= n) {
+            return Err(self.pelanggaran(6, p.baris));
+        }
+        Ok(Nilai::Teks(t.potong(a as usize, b as usize)))
     }
 
     #[inline(never)]

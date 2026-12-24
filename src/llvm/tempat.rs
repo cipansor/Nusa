@@ -62,8 +62,10 @@ impl<'a> Codegen<'a> {
     pub(super) fn nilai_ref(&mut self, v: Val) -> Val {
         match v.ty {
             Ty::Ref { dalam, .. } => {
-                let r = self.muat(&v.reg, &dalam);
-                Val { reg: r, ty: *dalam }
+                let reg = self.muat(&v.reg, &dalam);
+                let v = Val { reg, ty: *dalam };
+                self.lindungi(&v);
+                v
             }
             _ => v,
         }
@@ -101,10 +103,7 @@ impl<'a> Codegen<'a> {
             Ty::Teks => {
                 let v = self.nilai_tanpa_pindah(e);
                 let v = self.nilai_ref(v);
-                let p = self.tmp();
-                let l = self.tmp();
-                self.emit(&format!("{} = extractvalue %teks {}, 0", p, v.reg));
-                self.emit(&format!("{} = extractvalue %teks {}, 1", l, v.reg));
+                let [p, l, _] = self.urai_teks(&v.reg);
                 (p, l)
             }
             Ty::Daftar(d) => {
@@ -192,9 +191,17 @@ impl<'a> Codegen<'a> {
             }
             _ => {
                 let v = self.ekspresi(e);
-                let t = self.llty(&v.ty);
-                let p = self.alloca(&t);
-                self.simpan(&p, &v.ty, &v.reg);
+                // Agregat besar sudah berupa alamat cuplikan milik sendiri.
+                let p = if self.besar(&v.ty) {
+                    v.reg.clone()
+                } else {
+                    self.nilai_di_slot(&v)
+                };
+                // Nilai pindah yang belum bertuan (`buat().medan`): sisanya
+                // dilepas dari slot ini setelah medannya dipakai.
+                if self.ctx.jangan_pindah == 0 && self.perlu_bebas(&v.ty) {
+                    self.titip_slot(&p, &v.ty);
+                }
                 p
             }
         }
@@ -449,10 +456,7 @@ impl<'a> Codegen<'a> {
             Ty::Teks => {
                 let v = self.nilai_tanpa_pindah(e);
                 let v = self.nilai_ref(v);
-                let p = self.tmp();
-                let l = self.tmp();
-                self.emit(&format!("{} = extractvalue %teks {}, 0", p, v.reg));
-                self.emit(&format!("{} = extractvalue %teks {}, 1", l, v.reg));
+                let [p, l, _] = self.urai_teks(&v.reg);
                 (p, l, Ty::Huruf)
             }
             _ => {
@@ -518,7 +522,7 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    /// Irisan ke larik besar `v` tanpa salinan.
+    /// Irisan ke larik di alamat `v.reg`, tanpa salinan.
     pub(super) fn irisan_dari_larik(&mut self, v: &Val, t: &Ty, n: usize) -> Val {
         let at = self.llty(&v.ty);
         let et = match &v.ty {
@@ -576,30 +580,26 @@ impl<'a> Codegen<'a> {
         }
         if let (Ty::Array(d, n), Ty::Irisan(td)) = (&v.ty, t) {
             if **d == **td {
-                let at = self.llty(&v.ty);
-                let et = self.llty(d);
-                let p = self.alloca(&at);
-                self.simpan(&p, &v.ty, &v.reg);
-                let ep = self.tmp();
-                self.emit(&format!(
-                    "{} = getelementptr inbounds {}, {}* {}, i64 0, i64 0",
-                    ep, at, at, p
-                ));
-                let it = self.llty(t);
-                let r1 = self.tmp();
-                let r2 = self.tmp();
-                self.emit(&format!(
-                    "{} = insertvalue {} undef, {}* {}, 0",
-                    r1, it, et, ep
-                ));
-                self.emit(&format!("{} = insertvalue {} {}, i64 {}, 1", r2, it, r1, n));
-                return Val {
-                    reg: r2,
-                    ty: t.clone(),
+                let n = *n;
+                // Irisannya dapat hidup lebih lama dari pernyataan ini, jadi
+                // teks di elemennya ditahan selama lingkupnya.
+                let p = if self.perlu_rawat(&v.ty) {
+                    self.tahan_selingkup(&v)
+                } else {
+                    self.nilai_di_slot(&v)
                 };
+                return self.irisan_dari_larik(&Val { reg: p, ty: v.ty }, t, n);
             }
         }
         v
+    }
+
+    /// Alamat slot baru berisi `v`.
+    pub(super) fn nilai_di_slot(&mut self, v: &Val) -> String {
+        let at = self.llty(&v.ty);
+        let p = self.alloca(&at);
+        self.simpan(&p, &v.ty, &v.reg);
+        p
     }
 
     pub(super) fn buat_irisan(&mut self, t: &Ty, et: &str, ptr: &str, panjang: &str) -> Val {

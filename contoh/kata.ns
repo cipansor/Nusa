@@ -1,0 +1,66 @@
+// Menyusun teks: potong kalimat menjadi kata, hitung kemunculannya, lalu
+// gabungkan kembali. Semua memori dibebaskan otomatis.
+struk Hitungan { kata: teks, jumlah: bil }
+
+fungsi besar(c: huruf) -> huruf {
+    tetap n = c sebagai bil;
+    // 97..122 ialah kode 'a'..'z'
+    jika n >= 97 dan n <= 122 { kembali (n - 32) sebagai huruf }
+    kembali c
+}
+
+// Potongan `s[a..b]` memakai byte yang sama dengan `s`, tanpa menyalin.
+fungsi pisah(s: teks, batas: huruf) -> Daftar<teks> {
+    ubah hasil_pisah: Daftar<teks> = daftar();
+    ubah awal = 0;
+    untuk i dalam 0..panjang(s) {
+        jika s[i] == batas {
+            jika i > awal { hasil_pisah.tambah(s[awal..i]) }
+            awal = i + 1
+        }
+    }
+    jika awal < panjang(s) { hasil_pisah.tambah(s[awal..]) }
+    kembali hasil_pisah
+}
+
+fungsi gabung(bagian: [teks], sela: teks) -> teks {
+    ubah s = "";
+    untuk i dalam 0..panjang(bagian) {
+        jika i > 0 { s += sela }
+        s += bagian[i]
+    }
+    kembali s
+}
+
+fungsi judul(s: teks) -> teks {
+    jika panjang(s) == 0 { kembali s }
+    kembali besar(s[0]) + s[1..]
+}
+
+fungsi utama() {
+    tetap kalimat = "padi menguning, padi merunduk, padi dipanen";
+    ubah kata = pisah(kalimat, ' ');
+
+    untuk i dalam 0..panjang(kata) {
+        tetap k = kata[i];
+        jika k[panjang(k) - 1] == ',' { kata[i] = k[..panjang(k) - 1] }
+    }
+    cetak(panjang(kata), " kata: ", gabung(&kata, " | "))
+
+    ubah tabel: Daftar<Hitungan> = daftar();
+    untuk k dalam kata {
+        ubah ada = salah;
+        untuk i dalam 0..panjang(tabel) {
+            jika tabel[i].kata == k {
+                tabel[i].jumlah += 1;
+                ada = benar
+            }
+        }
+        jika bukan ada { tabel.tambah(Hitungan { kata: k, jumlah: 1 }) }
+    }
+    untuk h dalam tabel { cetak(judul(h.kata) + ": " + h.jumlah sebagai teks) }
+
+    ubah garis = "";
+    untuk i dalam 1..=5 { garis = "<" + garis + i sebagai teks + ">" }
+    cetak(garis)
+}

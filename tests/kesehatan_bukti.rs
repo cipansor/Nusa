@@ -81,6 +81,10 @@ fungsi rek(x: bil) -> bil jamin hasil >= 0 { jika x <= 0 { kembali 0 } jika x > 
 fungsi takaman_x() { }
 fungsi ubahan() -> bil { kembali 2 }
 fungsi a2(x: bil) { }
+fungsi ekor(t: teks) -> teks { kembali t + "zz" }
+fungsi awal(t: teks, n: bil) -> teks perlu n >= 0 dan n <= panjang(t) jamin panjang(hasil) == n { kembali t[..n] }
+struk N { t: teks, n: bil }
+fungsi panjangi(x: &ubah N) -> bil { x.t += "abc"; kembali 0 }
 "#;
 
 /// Badan `utama()` yang melanggar penjaga saat dijalankan (`b` hanya dua
@@ -196,6 +200,35 @@ const PELANGGAR: &[&str] = &[
     "ubah x = 1; untuk i dalam 0..500 { x = 6; ubah x = 1; x = 1; } cetak(b[x])",
     "ubah x = 1; untuk i dalam 0..500 { jika i == 4 { x = 6 } lain { a2(3) } } cetak(b[x])",
     "ubah x = 1; takaman_x(); cetak(b[x + 1])",
+    r#"ubah t = "a"; t += "b"; cetak(b[panjang(t)])"#,
+    r#"ubah t = "a"; t = "b" + t + 'c'; cetak(b[panjang(t) - 1])"#,
+    r#"ubah t = "ab"; cetak(t[1..3])"#,
+    r#"ubah t = "ab"; ubah i = 2; cetak(t[i..1])"#,
+    r#"ubah t = "ab"; ubah i = -1; cetak(t[i..])"#,
+    r#"ubah t = "ab"; cetak(t[..=2])"#,
+    r#"ubah t = "ab"; ubah i = 9223372036854775807; cetak(t[0..=i])"#,
+    r#"ubah t = "abcd"; t = t[1..]; cetak(t[3])"#,
+    r#"ubah t = "abcd"; t = t[1..=2]; cetak(t[..3])"#,
+    r#"ubah t = ""; untuk i dalam 0..500 { t += "x" } cetak(b[panjang(t)])"#,
+    r#"ubah t = ""; untuk i dalam 0..3 { t += "x" } cetak(b[panjang(t)])"#,
+    r#"ubah t = ""; selama panjang(t) < 400 { t += "ab" } cetak(b[panjang(t)])"#,
+    r#"tetap t = ekor("a"); cetak(b[panjang(t)])"#,
+    r#"tetap t = ekor("a"); cetak(t[..1][1])"#,
+    r#"ubah n = 12; tetap t = n sebagai teks; cetak(b[panjang(t)])"#,
+    r#"ubah n = 12; tetap t = n sebagai teks; cetak(t[2])"#,
+    r#"cetak(awal("ab", 3))"#,
+    r#"cetak(b[panjang(awal("abc", 2))])"#,
+    r#"ubah x = N { t: "a", n: 0 }; tetap k = panjangi(&ubah x); cetak(b[panjang(x.t)])"#,
+    r#"ubah x = N { t: "a", n: 0 }; tetap k = panjang(x.t) + panjangi(&ubah x) + panjang(x.t); cetak(b[k - 2])"#,
+    r#"ubah x = N { t: "a", n: 0 }; x.t = x.t + "b"; cetak(b[panjang(x.t)])"#,
+    r#"ubah x = N { t: "a", n: 0 }; untuk i dalam 0..400 { x.t = "abc" } cetak(b[panjang(x.t)])"#,
+    r#"ubah l = ["a", "b"]; l[1] = "abc"; cetak(b[panjang(l[1])])"#,
+    r#"ubah l = ["a", "b"]; untuk i dalam 0..400 { l[1] += "c" } cetak(b[panjang(l[1])])"#,
+    r#"ubah l: Daftar<teks> = daftar(); l.tambah("abc"); cetak(b[panjang(l[0])])"#,
+    r#"ubah t = "ab"; ubah u = t; t += "c"; jika panjang(u) == 2 { cetak(b[panjang(t) - 1]) }"#,
+    r#"ubah t = "ab"; { ubah t = "x"; t += "y"; } t = t[2..]; cetak(b[panjang(t) + 2])"#,
+    r#"jika "ab" + "c" == "abc" { cetak(b[2]) }"#,
+    r#"ubah t = "a"; jika t + "b" != "ba" { cetak(b[2]) }"#,
 ];
 
 #[test]
@@ -239,6 +272,11 @@ fn pola_wajar_tetap_terbukti() {
         "tetap m = [[1; 2]; 2]; cetak(b[m[1][0]])",
         "ubah s = bs(); isi(&ubah s.a); jika s.a[0] == 1 { cetak(b[1]) }",
         "jika b[0] == 1 atau b[1] == 2 { cetak(b[0]) }",
+        r#"ubah t = "a"; t += "b"; cetak(b[panjang(t) - 1], t[1], t[1..], t[..2])"#,
+        r#"tetap t = ekor("a"); untuk i dalam 0..=panjang(t) { cetak(t[i..], t[..i]) }"#,
+        r#"tetap t = ekor("a"); untuk i dalam 0..panjang(t) { cetak(t[i], t[i..=i]) }"#,
+        r#"tetap t = awal("abc", 1); cetak(b[panjang(t)], (t + 'x')[1])"#,
+        r#"tetap t = 5 sebagai teks; jika panjang(t) >= 2 { cetak(t[1..][0]) }"#,
     ];
     let keluhan = paralel(WAJAR.len(), |k| {
         let f = kerja().join(format!("wajar{k}.ns"));
@@ -397,7 +435,46 @@ impl Gen {
             panjang,
             ubah,
         };
-        match self.r.bawah(100) {
+        match self.r.bawah(112) {
+            // Teks muncul sebagai panjangnya: skalar yang hanya bisa dibaca.
+            100..=111 => {
+                let punya: Vec<String> = sc
+                    .iter()
+                    .filter_map(|v| v.nama.strip_prefix("panjang(")?.strip_suffix(')'))
+                    .map(str::to_string)
+                    .collect();
+                if punya.is_empty() || self.r.peluang(35) {
+                    let n = self.baru("t");
+                    let e = match self.r.bawah(4) {
+                        0 => format!("({}) sebagai teks + \"-\"", self.bil(sc, 1)),
+                        1 => format!("ulangi(\"ab\", {})", self.bil(sc, 1)),
+                        _ => self
+                            .r
+                            .pilih(&["\"\"", "\"abc\"", "\"ab\" + 'c'"])
+                            .to_string(),
+                    };
+                    self.k(format!("ubah {n} = {e};"));
+                    sc.push(var(&format!("panjang({n})"), 0, false));
+                    return;
+                }
+                let (t, u) = (self.r.pilih(&punya).clone(), self.r.pilih(&punya).clone());
+                let (a, b) = (self.bil(sc, 1), self.bil(sc, 1));
+                let ringkas = format!("jika panjang({t}) > 60 {{ {t} = {t}[..3]; }}");
+                let aman = format!("({a}) >= 0 dan ({a}) <= panjang({t})");
+                let baris = match self.r.bawah(9) {
+                    0 => format!("{t} += \"x\";"),
+                    1 => format!("{t} = {u} + 'y' + {t};"),
+                    2 => format!("jika {aman} {{ {t} = {t}[{a}..]; }}"),
+                    3 => format!("jika {aman} {{ {t} = {t}[..{a}] + {u}; }}"),
+                    4 => format!("{t} = ulangi({u}[..panjang({u}) / 2], {b});"),
+                    5 => format!("jika {aman} {{ {t} = awal({t}, {a}); }}"),
+                    6 => format!("{t} = {u};"),
+                    7 => format!("jika {t} + \"a\" == {u} {{ {t} = {t} + {u}; }}"),
+                    _ => format!("{t} = {t}[{a}..={b}];"),
+                };
+                self.k(baris);
+                self.k(ringkas);
+            }
             0..=3 => {
                 let n = self.baru("m");
                 let mut baris = || {
@@ -532,6 +609,8 @@ fn program(benih: u64) -> Gen {
     g.k("fungsi isi(a: &ubah [bil; 3], v: bil) { a[2] = v; a[0] = 1 }");
     g.k("fungsi tambah1(x: bil) -> bil perlu x < 1000 jamin hasil == x + 1 { kembali x + 1 }");
     g.k("fungsi kecil(x: bil) -> log perlu x > -50 jamin hasil == (x < 3) { kembali x < 3 }");
+    g.k("fungsi awal(t: teks, n: bil) -> teks perlu n >= 0 dan n <= panjang(t) jamin panjang(hasil) == n { kembali t[..n] }");
+    g.k("fungsi ulangi(t: teks, n: bil) -> teks jamin panjang(hasil) >= panjang(t) { ubah h = t; untuk i dalam 0..n % 3 { h = t + h } kembali h }");
     g.k("fungsi utama() {");
     g.k("ubah p = 2; ubah q = [1, 0, 2];");
     let mut sc = vec![

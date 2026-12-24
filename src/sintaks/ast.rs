@@ -45,7 +45,7 @@ pub enum Ty {
     Pecah,                 // f64
     Log,                   // bool
     Huruf,                 // u8 (huruf/byte)
-    Teks,                  // irisan byte immutable (&str)
+    Teks,                  // deret byte yang isinya tidak pernah berubah
     Kosong,                // unit
     Array(Box<Ty>, usize), // [T; N]
     Irisan(Box<Ty>),       // [T]  (irisan/&[T])
@@ -174,6 +174,12 @@ impl Expr {
             ExprKind::Indeks { dasar, indeks } => {
                 dasar.tanpa_panggilan() && indeks.tanpa_panggilan()
             }
+            ExprKind::Potong {
+                dasar,
+                dari,
+                sampai,
+                ..
+            } => dasar.tanpa_panggilan() && dari.iter().chain(sampai).all(|x| x.tanpa_panggilan()),
             ExprKind::Uner(_, a)
             | ExprKind::Medan { dasar: a, .. }
             | ExprKind::Alamat { dasar: a, .. }
@@ -203,6 +209,15 @@ impl Expr {
             } => {
                 a.telusuri(f);
                 b.telusuri(f);
+            }
+            ExprKind::Potong {
+                dasar,
+                dari,
+                sampai,
+                ..
+            } => {
+                dasar.telusuri(f);
+                dari.iter().chain(sampai).for_each(|x| x.telusuri(f));
             }
             ExprKind::Uner(_, a)
             | ExprKind::Medan { dasar: a, .. }
@@ -235,6 +250,13 @@ pub enum ExprKind {
     Indeks {
         dasar: Box<Expr>,
         indeks: Box<Expr>,
+    },
+    /// Potongan teks `s[a..b]`, `s[a..=b]`, `s[a..]`, `s[..b]`, `s[..]`.
+    Potong {
+        dasar: Box<Expr>,
+        dari: Option<Box<Expr>>,
+        sampai: Option<Box<Expr>>,
+        inklusif: bool,
     },
     Medan {
         dasar: Box<Expr>,

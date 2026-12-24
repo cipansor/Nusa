@@ -82,12 +82,9 @@ impl Keluaran {
         self.buf.clear();
     }
 
-    pub fn bulat(&mut self, n: i64) {
-        let _ = write!(self.buf, "{}", n);
-    }
-
-    pub fn nat(&mut self, n: u64) {
-        let _ = write!(self.buf, "{}", n);
+    /// Penyangga untuk ditulisi langsung.
+    pub fn buf(&mut self) -> &mut Vec<u8> {
+        &mut self.buf
     }
 }
 
@@ -97,21 +94,26 @@ impl Drop for Keluaran {
     }
 }
 
-/// Tulis satu nilai (sudah mengikuti rujukan) seperti runtime C.
-pub(crate) fn tulis_nilai(k: &mut Keluaran, v: &Nilai, s: Sajian, nama_varian: Option<&str>) {
+/// Tulis satu nilai (sudah mengikuti rujukan) seperti runtime C. Dipakai
+/// `cetak` dan `sebagai teks`, jadi keduanya selalu sama.
+pub(crate) fn tulis_nilai(k: &mut Vec<u8>, v: &Nilai, s: Sajian, nama_varian: Option<&str>) {
     match v {
-        Nilai::Teks(t) => k.tulis(t.as_bytes()),
-        Nilai::Log(b) => k.tulis(if *b { b"benar" } else { b"salah" }),
-        Nilai::Pecah(f) => k.tulis(fmt_pecah(*f).as_bytes()),
+        Nilai::Teks(t) => k.extend_from_slice(&t.byte()),
+        Nilai::Log(b) => k.extend_from_slice(if *b { b"benar" } else { b"salah" }),
+        Nilai::Pecah(f) => k.extend_from_slice(fmt_pecah(*f).as_bytes()),
         Nilai::Bulat(n) => match s {
-            Sajian::Nat => k.nat(*n as u64),
+            Sajian::Nat => {
+                let _ = write!(k, "{}", *n as u64);
+            }
             // Satu byte mentah, sama dengan `putchar` di runtime C.
-            Sajian::Huruf => k.tulis(&[(*n as u64) as u8]),
-            Sajian::Biasa => k.bulat(*n),
+            Sajian::Huruf => k.push((*n as u64) as u8),
+            Sajian::Biasa => {
+                let _ = write!(k, "{}", n);
+            }
         },
         Nilai::Varian { .. } => {
             if let Some(n) = nama_varian {
-                k.tulis(n.as_bytes());
+                k.extend_from_slice(n.as_bytes());
             }
         }
         _ => {}

@@ -18,12 +18,12 @@ impl<'a> Codegen<'a> {
     /// Banyak skalar di dalam `ty` (jenuh, minimal 1).
     fn bobot(&self, ty: &Ty) -> u64 {
         match ty {
-            Ty::Teks | Ty::Irisan(_) => 2,
-            Ty::Daftar(_) => 3,
+            Ty::Irisan(_) => 2,
+            Ty::Teks | Ty::Daftar(_) => 3,
             Ty::Array(d, n) => self.bobot(d).saturating_mul(*n as u64).max(1),
             Ty::Nama(n) => {
                 if self.enum_bermuatan(n) {
-                    return 3;
+                    return if self.berteks(ty) { 4 } else { 3 };
                 }
                 let Some(s) = self.sema.struk.get(n) else {
                     return 1;
@@ -78,12 +78,12 @@ impl<'a> Codegen<'a> {
     }
 
     /// Slot lokal berisi nilai `v`. Cuplikan sementara diambil alih tanpa
-    /// disalin. Pemilik heap selalu mendapat slot sendiri: epilog bersama
-    /// membebaskannya di setiap jalur, jadi slotnya tidak boleh memuat sisa
-    /// nilai lain.
+    /// disalin. Pemilik heap atau teks selalu mendapat slot sendiri: epilog
+    /// bersama melepaskannya di setiap jalur, jadi slotnya tidak boleh memuat
+    /// sisa nilai lain.
     pub(super) fn slot_lokal(&mut self, v: &Val) -> Lokal {
-        let daftar = self.perlu_bebas(&v.ty);
-        if self.besar(&v.ty) && !daftar {
+        let pemilik = self.perlu_rawat(&v.ty);
+        if self.besar(&v.ty) && !pemilik {
             let i = self.ctx.slot_pakai.iter().rposition(|(_, a)| *a == v.reg);
             let ptr = match i {
                 Some(i) => self.ctx.slot_pakai.remove(i).1,
@@ -97,17 +97,18 @@ impl<'a> Codegen<'a> {
             return Lokal {
                 ptr,
                 ty: v.ty.clone(),
-                daftar,
+                pemilik,
                 daur: true,
             };
         }
+        self.miliki(v);
         let llt = self.llty(&v.ty);
         let ptr = self.alloca(&llt);
         self.simpan(&ptr, &v.ty, &v.reg);
         Lokal {
             ptr,
             ty: v.ty.clone(),
-            daftar,
+            pemilik,
             daur: false,
         }
     }
@@ -207,7 +208,8 @@ impl<'a> Codegen<'a> {
         );
         if tempat {
             let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
-            if self.besar(&t) && !self.perlu_bebas(&t) {
+            let berubah = self.ctx.bahaya && self.berteks(&t);
+            if self.besar(&t) && !self.perlu_bebas(&t) && !berubah {
                 if let Some(p) = self.alamat_baca(e) {
                     return Val { reg: p, ty: t };
                 }
@@ -306,7 +308,7 @@ impl<'a> Codegen<'a> {
             ExprKind::Pecah(v) if *ty == Ty::Pecah => Some(ekspresi::pecah_llvm(*v)),
             ExprKind::Teks(s) => {
                 let n = self.teks_konst(s);
-                Some(format!("{{ i8* {}, i64 {} }}", n, s.len()))
+                Some(format!("{{ i8* {}, i64 {}, i8* null }}", n, s.len()))
             }
             ExprKind::ArrayLit(isi) => {
                 let Ty::Array(d, n) = ty else { return None };

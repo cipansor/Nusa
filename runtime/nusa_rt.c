@@ -19,8 +19,10 @@
 
 /* Kode 5 dipakai runtime sendiri (bukan pembangkit IR). */
 #define NUSA_MEMORI_HABIS 5
+/* Batas potongan teks `s[a..b]`, diperiksa pembangkit IR. */
+#define NUSA_POTONGAN 6
 
-void nusa_gagal(int32_t kode, int32_t baris) {
+_Noreturn void nusa_gagal(int32_t kode, int32_t baris) {
     const char *pesan = "pelanggaran runtime";
     switch (kode) {
     case 1: pesan = "luber bilangan (overflow)"; break;
@@ -28,6 +30,7 @@ void nusa_gagal(int32_t kode, int32_t baris) {
     case 3: pesan = "pembagian dengan nol"; break;
     case 4: pesan = "geser tidak sah"; break;
     case NUSA_MEMORI_HABIS: pesan = "memori habis"; break;
+    case NUSA_POTONGAN: pesan = "potongan teks di luar batas"; break;
     default: break;
     }
     /* Keluaran program selalu mendahului pesan galat, seperti penafsir. */
@@ -179,8 +182,10 @@ void nusa_daftar_sisip(void **data, int64_t *len, int64_t *cap, int64_t idx, voi
     (*len)++;
 }
 
-void nusa_daftar_hapus(void **data, int64_t *len, int64_t idx, int64_t ukuran) {
+/* `buang` (boleh null) menerima salinan elemen yang dihapus. */
+void nusa_daftar_hapus(void **data, int64_t *len, int64_t idx, void *buang, int64_t ukuran) {
     if (idx < 0 || idx >= *len) nusa_gagal(2, 0);
+    if (buang) memcpy(buang, (char *)(*data) + idx * ukuran, (size_t)ukuran);
     memmove((char *)(*data) + idx * ukuran,
             (char *)(*data) + (idx + 1) * ukuran,
             (size_t)((*len - idx - 1) * ukuran));
@@ -207,7 +212,117 @@ int32_t nusa_teks_banding(const char *a, int64_t la, const char *b, int64_t lb) 
 
 void nusa_baris(void) { putchar('\n'); }
 
-typedef struct { const char *p; int64_t n; } nusa_teks;
+/* Teks: { byte, panjang, pemilik }. Pemiliknya null untuk teks tetap.
+ *
+ * Isi teks tidak pernah berubah, jadi salinan dan potongan berbagi
+ * penyangga. Sambungan memakai ruang kosong di ujung penyangga bila teksnya
+ * memang berakhir di sana; teks lain yang berbagi penyangga itu hanya
+ * melihat byte yang lebih awal. Ruang kosongnya sebanding panjang isi,
+ * sehingga `s += x` berulang linear. Aturannya sama dengan penafsir
+ * (`src/tafsir/teks.rs`). */
+typedef struct {
+    int64_t acuan; /* harus pertama: dihitung langsung oleh kode IR */
+    int64_t kap;
+    int64_t awal, akhir; /* isi: byte[awal..akhir] */
+    /* Dibuat dengan ruang di depan/belakang: penggantinya juga. */
+    int32_t depan, belakang;
+    char byte[];
+} nusa_penyangga;
+
+typedef struct { const char *p; int64_t n; nusa_penyangga *pemilik; } nusa_teks;
+
+#define NUSA_RUANG_MIN 16
+
+void nusa_teks_bebas(void *p) { free(p); }
+
+static nusa_penyangga *nusa_penyangga_baru(int64_t awal, int64_t panjang, int64_t ruang) {
+    int64_t kap, total;
+    if (__builtin_add_overflow(awal, panjang, &kap) || __builtin_add_overflow(kap, ruang, &kap) ||
+        __builtin_add_overflow(kap, (int64_t)sizeof(nusa_penyangga), &total) ||
+        (uint64_t)total > (uint64_t)SIZE_MAX)
+        nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    nusa_penyangga *b = malloc((size_t)total);
+    if (!b) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    b->acuan = 1;
+    b->kap = kap;
+    b->awal = awal;
+    b->akhir = awal + panjang;
+    b->depan = awal > 0;
+    b->belakang = ruang > 0;
+    return b;
+}
+
+static void nusa_teks_isi(nusa_teks *hasil, const char *p, int64_t n) {
+    nusa_penyangga *b = nusa_penyangga_baru(0, n, 0);
+    if (n > 0) memcpy(b->byte, p, (size_t)n);
+    *hasil = (nusa_teks){b->byte, n, b};
+}
+
+static void nusa_teks_bagi(nusa_teks *hasil, const char *p, int64_t n, nusa_penyangga *b) {
+    if (b) b->acuan++;
+    *hasil = (nusa_teks){p, n, b};
+}
+
+/* `x + y`: satu acuan baru untuk pemanggil. */
+void nusa_teks_sambung(nusa_teks *hasil, const char *xp, int64_t xn, nusa_penyangga *x,
+                       const char *yp, int64_t yn, nusa_penyangga *y) {
+    if (yn == 0) {
+        nusa_teks_bagi(hasil, xp, xn, x);
+        return;
+    }
+    if (xn == 0) {
+        nusa_teks_bagi(hasil, yp, yn, y);
+        return;
+    }
+    int64_t n;
+    if (__builtin_add_overflow(xn, yn, &n)) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    if (x && xp + xn == x->byte + x->akhir && x->kap - x->akhir >= yn) {
+        /* Tujuannya di luar isi penyangga, jadi tidak menimpa `y`. */
+        memcpy(x->byte + x->akhir, yp, (size_t)yn);
+        x->akhir += yn;
+        nusa_teks_bagi(hasil, xp, n, x);
+        return;
+    }
+    if (y && yp == y->byte + y->awal && y->awal >= xn) {
+        memcpy(y->byte + y->awal - xn, xp, (size_t)xn);
+        y->awal -= xn;
+        nusa_teks_bagi(hasil, y->byte + y->awal, n, y);
+        return;
+    }
+    /* Penyangga baru: ruang kosong di sisi teks yang lebih pendek, dan di
+     * sisi lain bila teks yang panjang pernah tumbuh ke sana juga. */
+    int depan, belakang;
+    if (xn >= yn) {
+        depan = x && x->depan && xp == x->byte + x->awal;
+        belakang = 1;
+    } else {
+        depan = 1;
+        belakang = y && y->belakang && yp + yn == y->byte + y->akhir;
+    }
+    int64_t ruang = n > NUSA_RUANG_MIN ? n : NUSA_RUANG_MIN;
+    nusa_penyangga *b = nusa_penyangga_baru(depan ? ruang : 0, n, belakang ? ruang : 0);
+    char *q = b->byte + b->awal;
+    memcpy(q, xp, (size_t)xn);
+    memcpy(q + xn, yp, (size_t)yn);
+    *hasil = (nusa_teks){q, n, b};
+}
+
+void nusa_teks_bil(nusa_teks *hasil, int64_t v) {
+    char s[32];
+    nusa_teks_isi(hasil, s, snprintf(s, sizeof s, "%lld", (long long)v));
+}
+
+void nusa_teks_nat(nusa_teks *hasil, int64_t v) {
+    char s[32];
+    nusa_teks_isi(hasil, s, snprintf(s, sizeof s, "%llu", (unsigned long long)v));
+}
+
+void nusa_teks_pecah(nusa_teks *hasil, double v) {
+    char s[64];
+    /* Bentuknya sama dengan `nusa_tulis_pecah`. */
+    if (v != v) nusa_teks_isi(hasil, "nan", 3);
+    else nusa_teks_isi(hasil, s, snprintf(s, sizeof s, "%g", v));
+}
 
 void nusa_tulis_varian(int32_t tag, const nusa_teks *tabel, int32_t n) {
     if (tag >= 0 && tag < n) fwrite(tabel[tag].p, 1, (size_t)tabel[tag].n, stdout);

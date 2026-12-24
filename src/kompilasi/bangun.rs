@@ -126,6 +126,7 @@ pub fn bangun(p: &Program, o: &OpsiBangun) -> Result<HasilBangun, String> {
         .arg(&rt)
         .arg("-lm")
         .arg("-pthread")
+        .args(BUANG_TAK_TERPAKAI)
         .arg("-o")
         .arg(&o.keluaran);
     jalankan(&mut taut, "penautan")?;
@@ -203,6 +204,18 @@ fn jalankan(cmd: &mut Command, langkah: &str) -> Result<(), String> {
     }
 }
 
+/// Setiap fungsi runtime di seksi sendiri, supaya penaut bisa membuang yang
+/// tidak dipakai program.
+const OPSI_RUNTIME: &[&str] = &["-O2", "-ffunction-sections", "-fdata-sections", "-c"];
+
+const BUANG_TAK_TERPAKAI: &[&str] = if cfg!(target_os = "linux") {
+    &["-Wl,--gc-sections"]
+} else if cfg!(target_os = "macos") {
+    &["-Wl,-dead_strip"]
+} else {
+    &[]
+};
+
 /// Objek runtime: dari cache pribadi bila sah, selain itu dirakit di `dir`
 /// (direktori build privat) lalu disimpan ke cache bila memungkinkan.
 fn objek_runtime(dir: &Path, cc: &Path) -> Result<PathBuf, String> {
@@ -218,7 +231,7 @@ fn objek_runtime(dir: &Path, cc: &Path) -> Result<PathBuf, String> {
     tmp::tulis_privat(&c_path, RUNTIME_C.as_bytes())
         .map_err(|e| format!("gagal menulis runtime: {}", e))?;
     let mut cmd = Command::new(cc);
-    cmd.args(["-O2", "-c"]).arg(&c_path).arg("-o").arg(&obj);
+    cmd.args(OPSI_RUNTIME).arg(&c_path).arg("-o").arg(&obj);
     jalankan(&mut cmd, "perakitan runtime C")?;
     if let Some(c) = &cache {
         c.simpan(&kunci, &obj);
@@ -255,7 +268,7 @@ fn kunci_runtime(cc: &Path) -> String {
             cc_s.as_bytes(),
             mtime.as_bytes(),
             crate::VERSI.as_bytes(),
-            b"-O2",
+            OPSI_RUNTIME.join(" ").as_bytes(),
         ])
     )
 }

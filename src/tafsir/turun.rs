@@ -1,7 +1,7 @@
 //! Penurunan AST + hasil analisis menjadi [`Kode`] terselesaikan.
 
 use super::kode::*;
-use super::nilai::Proyeksi;
+use super::nilai::{Proyeksi, Teks};
 use crate::analisis::{bawaan_kanonik, Panggilan, Sema};
 use crate::sintaks::ast::{self, BinOp, Expr, ExprKind, Prog, Stmt, Ty, UnOp};
 use std::collections::HashMap;
@@ -26,6 +26,7 @@ pub(crate) fn turunkan(prog: &Prog, sema: &Sema) -> Kode {
             lingkup: vec![Vec::new()],
             slot: 0,
             antar: HashMap::new(),
+            literal: HashMap::new(),
         };
         let mut params = Vec::with_capacity(f.params.len());
         for p in &f.params {
@@ -55,6 +56,7 @@ struct Penurun<'a> {
     lingkup: Vec<Vec<(&'a str, u32)>>,
     slot: u32,
     antar: HashMap<String, Rc<str>>,
+    literal: HashMap<String, Teks>,
 }
 
 fn tipe_tetap(t: &Ty) -> bool {
@@ -101,6 +103,16 @@ impl<'a> Penurun<'a> {
         let r: Rc<str> = Rc::from(s);
         self.antar.insert(s.to_string(), r.clone());
         r
+    }
+
+    /// Literal teks yang isinya sama berbagi satu penyangga.
+    fn teks(&mut self, s: &str) -> Teks {
+        if let Some(t) = self.literal.get(s) {
+            return t.clone();
+        }
+        let t = Teks::dari(s.as_bytes().to_vec());
+        self.literal.insert(s.to_string(), t.clone());
+        t
     }
 
     fn tipe(&self, e: &Expr) -> Ty {
@@ -448,7 +460,19 @@ impl<'a> Penurun<'a> {
             ExprKind::Bil(v) => E::Bulat(*v),
             ExprKind::Huruf(v) => E::Bulat(*v as i64),
             ExprKind::Pecah(v) => E::Pecah(*v),
-            ExprKind::Teks(s) => E::Teks(self.rc(s)),
+            ExprKind::Teks(s) => E::Teks(self.teks(s)),
+            ExprKind::Potong {
+                dasar,
+                dari,
+                sampai,
+                inklusif,
+            } => E::Potong(Box::new(Potong {
+                dasar: self.eks(dasar),
+                dari: dari.as_ref().map(|x| self.eks(x)),
+                sampai: sampai.as_ref().map(|x| self.eks(x)),
+                inklusif: *inklusif,
+                baris: e.span.baris,
+            })),
             ExprKind::Log(b) => E::Log(*b),
             ExprKind::Var(n) => match self.cari(n) {
                 Some(s) => E::Var(s),
@@ -478,6 +502,8 @@ impl<'a> Penurun<'a> {
                 let dari = self.tipe(nilai);
                 let konversi = if dari == *ke {
                     Konversi::Sama
+                } else if *ke == Ty::Teks {
+                    Konversi::KeTeks(sajian(&dari))
                 } else if *ke == Ty::Pecah {
                     Konversi::KePecah {
                         dari: Num::dari(&dari),
@@ -536,6 +562,20 @@ impl<'a> Penurun<'a> {
         }
     }
 
+    /// Operan sambungan: `huruf` menjadi teks satu byte.
+    fn bagian_teks(&mut self, e: &'a Expr) -> Box<E> {
+        let t = self.tipe(e);
+        let a = Box::new(self.eks(e));
+        if t == Ty::Teks {
+            return a;
+        }
+        Box::new(E::Sebagai {
+            a,
+            konversi: Konversi::KeTeks(sajian(&t)),
+            baris: e.span.baris,
+        })
+    }
+
     fn biner(&mut self, op: BinOp, a: &'a Expr, b: &'a Expr, ty: &Ty, baris: u32) -> E {
         let kotak = |s: &mut Self, x: &'a Expr| Box::new(s.eks(x));
         match op {
@@ -576,6 +616,9 @@ impl<'a> Penurun<'a> {
                 a: kotak(self, a),
                 b: kotak(self, b),
             };
+        }
+        if *ty == Ty::Teks {
+            return E::Sambung(self.bagian_teks(a), self.bagian_teks(b));
         }
         let num = Num::dari(ty);
         match op {
