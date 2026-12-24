@@ -176,6 +176,11 @@ impl<'a> Mesin<'a> {
                 isi.remove(i as usize);
                 Ok(Nilai::Kosong)
             }
+            Bawaan::Pustaka {
+                fungsi,
+                penerima,
+                args,
+            } => self.pustaka(*fungsi, penerima, args),
             Bawaan::Gagal(e) => {
                 let v = self.eks(e)?;
                 let t = self.ke_teks(&v, Sajian::Biasa)?;

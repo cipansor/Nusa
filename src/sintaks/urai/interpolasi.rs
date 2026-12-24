@@ -1,28 +1,53 @@
-//! Interpolasi teks `"Halo, {nama}!"` pada argumen `cetak`/`tulis`.
+//! Interpolasi teks `"Halo, {nama}!"`.
 
 use super::*;
+use crate::sintaks::lex::{tutup_interpolasi, SARANG_INTERPOLASI_MAKS};
+
+/// Literal ini memuat `{` atau `}`, jadi bukan sekadar teks tetap.
+pub(super) fn berinterpolasi(s: &str) -> bool {
+    s.contains(['{', '}'])
+}
 
 impl Pengurai<'_> {
-    /// Ganti argumen teks berisi `{...}` pada `cetak`/`tulis` menjadi beberapa
-    /// argumen biasa. Murni gula sintaks: semantik, penjaga, dan keluaran
-    /// kedua mesin tidak berubah.
-    pub(super) fn perluas_interpolasi(&mut self, args: Vec<Expr>) -> Vec<Expr> {
-        let mut hasil = Vec::with_capacity(args.len());
-        for a in args {
-            let ganti = match &a.kind {
-                ExprKind::Teks(s) if s.contains('{') || s.contains('}') => {
-                    self.pecah_interpolasi(s, a.span)
-                }
-                _ => None,
+    /// Literal berinterpolasi sebagai ekspresi `teks`. Murni gula sintaks:
+    /// `"a{x}b"` sama dengan `"a" + (x sebagai teks) + "b"`, jadi semantik dan
+    /// penjaga kedua mesin tidak perlu mengenalnya.
+    pub(super) fn interpolasi(&mut self, s: String, span: Span) -> Expr {
+        let Some(bagian) = self.pecah_interpolasi(&s, span) else {
+            return self.teks_expr(s, span);
+        };
+        let mut hasil: Option<Expr> = None;
+        for b in bagian {
+            let b = match b.kind {
+                ExprKind::Teks(_) => b,
+                _ => Expr {
+                    id: self.id_baru(),
+                    span: b.span,
+                    kind: ExprKind::Sebagai {
+                        nilai: Box::new(b),
+                        ty: Ty::Teks,
+                    },
+                },
             };
-            match ganti {
-                Some(v) => hasil.extend(v),
-                None => hasil.push(a),
+            let Some(kiri) = hasil else {
+                hasil = Some(b);
+                continue;
+            };
+            let e = Expr {
+                id: self.id_baru(),
+                span,
+                kind: ExprKind::Biner(BinOp::Tambah, Box::new(kiri), Box::new(b)),
+            };
+            if self.terlalu_tinggi(&e) {
+                return e;
             }
+            hasil = Some(e);
         }
-        hasil
+        hasil.unwrap_or_else(|| self.teks_expr(String::new(), span))
     }
 
+    /// Bagian-bagian literal menurut urutannya: teks tetap dan ekspresi di
+    /// dalam `{...}`. `None` bila tidak sah (galatnya sudah dicatat).
     pub(super) fn pecah_interpolasi(&mut self, s: &str, span: Span) -> Option<Vec<Expr>> {
         let chars: Vec<char> = s.chars().collect();
         let mut hasil = Vec::new();
@@ -42,57 +67,17 @@ impl Pengurai<'_> {
                     if !lit.is_empty() {
                         hasil.push(self.teks_expr(std::mem::take(&mut lit), span));
                     }
-                    let mut j = i + 1;
-                    let mut depth = 1u32;
-                    let mut dalam_teks = false;
-                    let mut dalam_huruf = false;
-                    while j < chars.len() {
-                        let c = chars[j];
-                        if dalam_teks {
-                            if c == '\\' {
-                                j += 2;
-                                continue;
-                            }
-                            if c == '"' {
-                                dalam_teks = false;
-                            }
-                            j += 1;
-                            continue;
+                    let Some(j) = tutup_interpolasi(&chars, i, false, SARANG_INTERPOLASI_MAKS)
+                    else {
+                        let mut pesan = "interpolasi `{` tidak ditutup dengan `}`; tulis `{{` untuk kurung kurawal biasa".to_string();
+                        // `"{"a" + x}"`: kutip kedua menutup literalnya.
+                        if chars[i + 1..].iter().all(|c| *c == ' ') {
+                            pesan += ", atau `{(\"a\" + b)}` bila isinya dimulai dengan teks";
                         }
-                        if dalam_huruf {
-                            if c == '\\' {
-                                j += 2;
-                                continue;
-                            }
-                            if c == '\'' {
-                                dalam_huruf = false;
-                            }
-                            j += 1;
-                            continue;
-                        }
-                        match c {
-                            '"' => dalam_teks = true,
-                            '\'' => dalam_huruf = true,
-                            '{' => depth += 1,
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        j += 1;
-                    }
-                    if j >= chars.len() {
-                        self.diag.push(Diagnostik::galat(
-                            self.berkas,
-                            span,
-                            "interpolasi `{` tidak ditutup dengan `}`; tulis `{{` untuk kurung kurawal biasa".into(),
-                            "E0118",
-                        ));
+                        self.diag
+                            .push(Diagnostik::galat(self.berkas, span, pesan, "E0118"));
                         return None;
-                    }
+                    };
                     let mentah: String = chars[i + 1..j].iter().collect();
                     let kiri = mentah.chars().count() - mentah.trim_start().chars().count();
                     let isi = mentah.trim();
@@ -109,7 +94,7 @@ impl Pengurai<'_> {
                     self.diag.push(Diagnostik::galat(
                         self.berkas,
                         span,
-                        "`}` tanpa pasangan di teks cetak; tulis `}}` untuk kurung kurawal biasa"
+                        "`}` tanpa pasangan di dalam teks; tulis `}}` untuk kurung kurawal biasa"
                             .into(),
                         "E0120",
                     ));
@@ -127,7 +112,7 @@ impl Pengurai<'_> {
         Some(hasil)
     }
 
-    pub(super) fn ekspresi_interpolasi(&mut self, isi: &str, span: Span) -> Option<Expr> {
+    fn ekspresi_interpolasi(&mut self, isi: &str, span: Span) -> Option<Expr> {
         if isi.is_empty() {
             self.diag.push(Diagnostik::galat(
                 self.berkas,

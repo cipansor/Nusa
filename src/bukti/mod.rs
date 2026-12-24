@@ -13,6 +13,7 @@ mod ekspresi;
 mod pengulangan;
 mod pernyataan;
 mod peta;
+mod teks;
 mod z3;
 
 use peta::{Pc, Peta};
@@ -542,6 +543,15 @@ fn larik_skalar(t: &Ty) -> bool {
     }
 }
 
+/// Nilai modelnya hanya nomor identitas (lihat `teks.rs`): tidak berarti
+/// apa-apa di contoh penyangkal.
+fn hanya_identitas(t: &Ty) -> bool {
+    match t {
+        Ty::Array(d, _) | Ty::Irisan(d) => hanya_identitas(d),
+        t => *t == Ty::Teks,
+    }
+}
+
 /// Panjang yang sudah diketahui dari tipenya.
 fn panjang_tipe(t: &Ty) -> Option<String> {
     match t {
@@ -581,6 +591,9 @@ impl Vc<'_> {
         let s = format!("{}_{}", bersih, *v);
         let srt = sort(ty);
         self.deklarasi(&s, &srt);
+        if hanya_identitas(ty) {
+            self.simbol.remove(&s);
+        }
         if matches!(ty, Ty::Array(_, _) | Ty::Irisan(_)) {
             let l = format!("{}_len", s);
             self.deklarasi(&l, "Int");
@@ -628,7 +641,7 @@ impl Vc<'_> {
             return suku;
         }
         let srt = match ty {
-            t if yg_bulat(t) || bool_ty(t) || larik_skalar(t) => sort(t),
+            t if yg_bulat(t) || bool_ty(t) || larik_skalar(t) || *t == Ty::Teks => sort(t),
             _ => return suku,
         };
         let v = self.versi.entry(format!("{}__d", dasar)).or_insert(0);
@@ -645,6 +658,9 @@ impl Vc<'_> {
             .collect();
         let c = format!("{}__d{}", bersih, *v);
         self.deklarasi(&c, &srt);
+        if hanya_identitas(ty) {
+            self.simbol.remove(&c);
+        }
         self.skrip
             .push_str(&format!("(assert (= {} {}))\n", c, suku));
         self.arti.insert(c.clone(), suku);

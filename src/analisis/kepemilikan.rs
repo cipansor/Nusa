@@ -187,13 +187,18 @@ impl Pemeriksa<'_> {
         t: &Ty,
         e: &Expr,
     ) -> (Option<Tempat>, Option<usize>) {
-        let penerima = if matches!(t, Ty::Daftar(_)) {
-            match &e.kind {
-                ExprKind::Alamat { dasar, .. } => self.tempat(dasar),
-                _ => self.tempat(e),
-            }
+        if matches!(t, Ty::Daftar(_)) {
+            self.kunci_baca(e)
         } else {
-            None
+            (None, None)
+        }
+    }
+
+    /// Pinjam `e` untuk dibaca sampai [`Self::lepas_pinjam_baca`].
+    pub(super) fn kunci_baca(&mut self, e: &Expr) -> (Option<Tempat>, Option<usize>) {
+        let penerima = match &e.kind {
+            ExprKind::Alamat { dasar, .. } => self.tempat(dasar),
+            _ => self.tempat(e),
         };
         let posisi = match &penerima {
             Some(p) => {

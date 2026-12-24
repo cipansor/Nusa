@@ -3,49 +3,29 @@
 struk Hitungan { kata: teks, jumlah: bil }
 
 fungsi besar(c: huruf) -> huruf {
-    tetap n = c sebagai bil;
-    // 97..122 ialah kode 'a'..'z'
-    jika n >= 97 dan n <= 122 { kembali (n - 32) sebagai huruf }
+    jika c >= 'a' dan c <= 'z' { kembali (c sebagai bil - 32) sebagai huruf }
     kembali c
 }
 
 // Potongan `s[a..b]` memakai byte yang sama dengan `s`, tanpa menyalin.
-fungsi pisah(s: teks, batas: huruf) -> Daftar<teks> {
-    ubah hasil_pisah: Daftar<teks> = daftar();
-    ubah awal = 0;
-    untuk i dalam 0..panjang(s) {
-        jika s[i] == batas {
-            jika i > awal { hasil_pisah.tambah(s[awal..i]) }
-            awal = i + 1
-        }
-    }
-    jika awal < panjang(s) { hasil_pisah.tambah(s[awal..]) }
-    kembali hasil_pisah
-}
-
-fungsi gabung(bagian: [teks], sela: teks) -> teks {
-    ubah s = "";
-    untuk i dalam 0..panjang(bagian) {
-        jika i > 0 { s += sela }
-        s += bagian[i]
-    }
-    kembali s
-}
-
 fungsi judul(s: teks) -> teks {
     jika panjang(s) == 0 { kembali s }
     kembali besar(s[0]) + s[1..]
 }
 
+// Isi teks belum tentu bilangan, jadi tanyakan dulu lewat `bisa_bil`.
+fungsi jumlahkan(daftar_angka: teks) -> bil {
+    ubah total = 0;
+    untuk a dalam daftar_angka.pisah(", ") {
+        jika a.bisa_bil() { total += a sebagai bil } lain { cetak("bukan angka: '{a}'") }
+    }
+    kembali total
+}
+
 fungsi utama() {
     tetap kalimat = "padi menguning, padi merunduk, padi dipanen";
-    ubah kata = pisah(kalimat, ' ');
-
-    untuk i dalam 0..panjang(kata) {
-        tetap k = kata[i];
-        jika k[panjang(k) - 1] == ',' { kata[i] = k[..panjang(k) - 1] }
-    }
-    cetak(panjang(kata), " kata: ", gabung(&kata, " | "))
+    tetap kata = kalimat.ganti(",", "").pisah(" ");
+    cetak("{panjang(kata)} kata: {kata.gabung(" | ")}")
 
     ubah tabel: Daftar<Hitungan> = daftar();
     untuk k dalam kata {
@@ -58,9 +38,15 @@ fungsi utama() {
         }
         jika bukan ada { tabel.tambah(Hitungan { kata: k, jumlah: 1 }) }
     }
-    untuk h dalam tabel { cetak(judul(h.kata) + ": " + h.jumlah sebagai teks) }
+    untuk h dalam tabel { cetak("{judul(h.kata)}: {h.jumlah}") }
+
+    tetap koma = kalimat.cari(",");
+    cetak("sebelum koma: " + kalimat[..koma])
+
+    tetap panen = jumlahkan("12, 30, gagal, 8");
+    cetak("panen: {panen} karung")
 
     ubah garis = "";
-    untuk i dalam 1..=5 { garis = "<" + garis + i sebagai teks + ">" }
+    untuk i dalam 1..=5 { garis = "<{garis}{i}>" }
     cetak(garis)
 }

@@ -275,7 +275,7 @@ impl<'a> Penurun<'a> {
             Stmt::Kembali(nilai, _) => S::Kembali(nilai.as_ref().map(|e| self.simpan(e))),
             Stmt::Tegas { kond, pesan, span } => S::Tegas {
                 kond: self.eks(kond),
-                pesan: pesan.as_deref().map(Rc::from),
+                pesan: pesan.as_ref().map(|p| self.eks(p)),
                 baris: span.baris,
             },
             Stmt::Ekspresi(e) => S::Ekspresi {
@@ -504,6 +504,11 @@ impl<'a> Penurun<'a> {
                     Konversi::Sama
                 } else if *ke == Ty::Teks {
                     Konversi::KeTeks(sajian(&dari))
+                } else if dari == Ty::Teks {
+                    match ke {
+                        Ty::Pecah => Konversi::TeksKePecah,
+                        _ => Konversi::TeksKeBulat { ke: Num::dari(ke) },
+                    }
                 } else if *ke == Ty::Pecah {
                     Konversi::KePecah {
                         dari: Num::dari(&dari),
@@ -669,6 +674,16 @@ impl<'a> Penurun<'a> {
     fn panggil(&mut self, e: &'a Expr, args: &'a [Expr]) -> E {
         match self.sema.panggil.get(&e.id) {
             Some(Panggilan::Bawaan(n)) => self.bawaan(bawaan_kanonik(n), args, e.span.baris),
+            Some(&Panggilan::Pustaka(fungsi)) => {
+                let Some((penerima, lain)) = args.split_first() else {
+                    return galat(format!("`{}` memerlukan penerima", fungsi.nama()));
+                };
+                E::Bawaan(Box::new(Bawaan::Pustaka {
+                    fungsi,
+                    penerima: self.eks(penerima),
+                    args: lain.iter().map(|a| *self.bagian_teks(a)).collect(),
+                }))
+            }
             Some(Panggilan::Fungsi(n)) => {
                 let Some(&fi) = self.indeks.get(n.as_str()) else {
                     return galat(format!("fungsi `{}` tidak ditemukan", n));

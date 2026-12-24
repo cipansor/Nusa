@@ -472,6 +472,9 @@ impl<'a> Codegen<'a> {
         if asal == *ty {
             return v;
         }
+        if asal == Ty::Teks {
+            return self.dari_teks(&v, ty, baris);
+        }
         if asal == Ty::Pecah || *ty == Ty::Pecah {
             let r = self.tmp();
             if asal == Ty::Pecah {

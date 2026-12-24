@@ -3,6 +3,7 @@
 use crate::diag::{Diagnostik, Tingkat};
 use crate::sintaks::ast::*;
 use crate::sintaks::lex::Tok;
+use interpolasi::berinterpolasi;
 use std::collections::HashMap;
 
 mod deklarasi;
@@ -387,7 +388,12 @@ fn substitusi_alias(prog: &mut Prog) {
                     blok(badan, map);
                 }
                 Stmt::Kembali(Some(v), _) => eks(v, map),
-                Stmt::Tegas { kond, .. } => eks(kond, map),
+                Stmt::Tegas { kond, pesan, .. } => {
+                    eks(kond, map);
+                    if let Some(p) = pesan {
+                        eks(p, map);
+                    }
+                }
                 Stmt::Ekspresi(e) => eks(e, map),
                 Stmt::Cocok {
                     nilai,

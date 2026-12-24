@@ -1,4 +1,5 @@
-//! `teks` dinamis: sambungan, potongan, konversi, dan `Daftar<teks>`.
+//! `teks` dinamis: sambungan, potongan, konversi, interpolasi, pustaka
+//! (`cari`, `pisah`, `ganti`, ..), dan `Daftar<teks>`.
 //!
 //! Setiap program sah dijalankan oleh penafsir, biner biasa, dan (bila clang
 //! ada) biner ber-AddressSanitizer + LeakSanitizer; ketiganya harus mencetak
@@ -152,6 +153,8 @@ fungsi sebut(h: Hasil) -> teks {
         lainnya { kembali "-" }
     }
 }
+fungsi gabung_irisan(r: [teks]) -> teks { kembali r.gabung("/") }
+fungsi ganti_isi(d: &ubah Daftar<teks>) -> teks { d.tambah("z"); kembali "{panjang(d)}." }
 "#;
 
 #[test]
@@ -391,6 +394,208 @@ fn potongan_di_luar_batas_berhenti_dengan_pesan() {
 }
 
 #[test]
+fn interpolasi_di_semua_literal() {
+    semua_berjalan(
+        "interpolasi",
+        &[
+            (
+                r#"tetap n = 3; tetap s = "n={n}, {n + 1}"; cetak(s, panjang(s))"#,
+                "n=3, 46",
+            ),
+            (
+                r#"tetap s = "a" + "{1.5}{benar}{'x'}" + "b"; cetak(s)"#,
+                "a1.5benarxb",
+            ),
+            (
+                r#"tetap o = Orang { nama: "Ani", umur: 7 }; cetak(salam("{o.nama} ({o.umur})"))"#,
+                "Halo, Ani (7)!",
+            ),
+            (
+                r#"ubah d: Daftar<teks> = daftar(); untuk i dalam 0..3 { d.tambah("<{i * i}>") } tetap s = "{d.gabung(", ")}."; cetak(s, d[1])"#,
+                "<0>, <1>, <4>.<1>",
+            ),
+            (r#"tetap s = "{{}}{{{1}}}"; cetak(s)"#, "{}{1}"),
+            (
+                r#"tetap w = Warna::Biru; cetak(gabung(["{1}", "{2}"]), "{w}" == "Biru")"#,
+                "1, 2benar",
+            ),
+            (
+                r#"ubah s = "a"; s += "{s}{s}"; s = "{s}-{s}"; cetak(s)"#,
+                "aaa-aaa",
+            ),
+            // Urutan evaluasi `cetak` tidak berubah bila literalnya sendirian.
+            (
+                r#"ubah d: Daftar<teks> = daftar(); cetak("{ganti_isi(&ubah d)}{panjang(d)}")"#,
+                "1.1",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn pesan_tegas_boleh_ekspresi_teks() {
+    semua_berjalan(
+        "tegas_lulus",
+        &[(
+            r#"ubah d: Daftar<teks> = daftar(); d.tambah("a"); tegas panjang(d) == 1, "isi {d.gabung(",")}"; tegas benar; cetak(d[0])"#,
+            "a",
+        )],
+    );
+    for (i, (tegas, pesan)) in [
+        (
+            r#"tegas x == 1, "x = {x}, harap {0 + 1}""#,
+            Some("x = 4, harap 1"),
+        ),
+        (r#"tegas x == 1, salam("a" + "b")"#, Some("Halo, ab!")),
+        (r#"tegas x == 1, "tetap""#, Some("tetap")),
+        (r#"tegas x == 1"#, None),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let f = tulis(
+            &format!("tegas{i}"),
+            &format!("{ALAT}fungsi utama() {{ ubah x = 3; x += 1; cetak(\"mulai\"); {tegas}; cetak(\"lolos\") }}\n"),
+        );
+        let mut hasil = vec![nusa(&["jalan", f.to_str().unwrap()])];
+        hasil.extend(biner(&f).iter().map(|b| jalankan_biner(b)));
+        for o in hasil {
+            let g = teks(&o.stderr);
+            assert!(!o.status.success(), "{tegas}");
+            assert_eq!(teks(&o.stdout), "mulai\n", "{tegas}: {g}");
+            assert!(g.contains("`tegas` gagal pada baris"), "{tegas}: {g}");
+            // Sisa stderr milik LeakSanitizer: program berhenti di tengah.
+            let ekor = g.lines().next().unwrap().rsplit_once("pada baris ");
+            let ekor = ekor.unwrap().1;
+            assert_eq!(ekor.split_once(": ").map(|e| e.1), *pesan, "{tegas}: {g}");
+        }
+    }
+}
+
+#[test]
+fn huruf_dapat_dibandingkan() {
+    semua_berjalan(
+        "huruf",
+        &[
+            (
+                r#"untuk c dalam "aZ5é " { tulis(c >= 'a' dan c <= 'z', c >= '0' dan c <= '9', " ") } cetak("")"#,
+                "benarsalah salahsalah salahbenar salahsalah salahsalah salahsalah ",
+            ),
+            (
+                r#"cetak('a' < 'b', 'b' <= 'a', 'z' > 'a', 'a' >= 'a')"#,
+                "benarsalahbenarbenar",
+            ),
+            (
+                r#"tetap s = "banding"; ubah m = s[0]; untuk c dalam s { jika c > m { m = c } } cetak(m)"#,
+                "n",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn pustaka_teks() {
+    semua_berjalan(
+        "pustaka",
+        &[
+            (
+                r#"tetap s = "satu,dua,,tiga"; untuk i dalam [s.cari("dua"), s.cari("empat"), s.cari(""), s.cari(','), "".cari("a"), "".cari(""), s.cari(s), "a".cari(s)] { tulis(i, " ") } cetak("")"#,
+                "5 -1 0 4 -1 0 0 -1 ",
+            ),
+            (
+                r#"tetap d = "satu,dua,,tiga".pisah(","); cetak(panjang(d), " ", d.gabung("|"), " ", d.gabung(""), " ", d[3])"#,
+                "4 satu|dua||tiga satuduatiga tiga",
+            ),
+            (
+                r#"cetak(panjang("".pisah(",")), panjang("".pisah("")), panjang("abc".pisah("")), "abc".pisah('b')[1], panjang(",".pisah(",")))"#,
+                "103c2",
+            ),
+            (
+                r#"cetak("aaaa".ganti("aa", "b"), " ", "aaa".ganti("aa", "b"), " ", "abc".ganti("", "x"), " ", "abc".ganti("abc", ""), "|", "a-b".ganti('-', '+'))"#,
+                "bb ba abc |a+b",
+            ),
+            (
+                r#"tetap a = ["x", "y" + "z", "w"]; cetak(a.gabung(", "), gabung_irisan(&a))"#,
+                "x, yz, wx/yz/w",
+            ),
+            (
+                r#"tetap t = tim("a"); cetak(t.anggota.gabung(t.nama), t.pasangan.gabung("-"), tim("b").anggota.gabung("+"))"#,
+                "a1aTa2aa-abb1+b2",
+            ),
+            (
+                r#"ubah k: Daftar<teks> = daftar(); cetak(k.gabung(",") == "", panjang(k)); k.tambah("s"); cetak(k.gabung(","))"#,
+                "benar0\ns",
+            ),
+            (
+                r#"ubah u = ""; untuk i dalam 0..5 { u = u + "{i}," } u = u.pisah(",").gabung(";").ganti(";", u); cetak(u)"#,
+                "00,1,2,3,4,10,1,2,3,4,20,1,2,3,4,30,1,2,3,4,40,1,2,3,4,",
+            ),
+            (
+                r#"ubah n = 0; untuk x dalam "1,2,x,-4,+10,,9999999999999999999".pisah(",") { jika x.bisa_bil() { n += x sebagai bil } } cetak(n)"#,
+                "9",
+            ),
+            (
+                r#"cetak("255" sebagai nat8, " ", "18446744073709551615" sebagai nat, " ", "-128" sebagai bil8, " ", "-9223372036854775808" sebagai bil, " ", "007" sebagai bil32, " ", "-0" sebagai nat)"#,
+                "255 18446744073709551615 -128 -9223372036854775808 7 0",
+            ),
+            (
+                r#"cetak("-12.5e1" sebagai pecah, " ", "3" sebagai pecah, " ", "1e999" sebagai pecah, " ", "0.1" sebagai pecah == 0.1, " ", "2.5E-1" sebagai pecah)"#,
+                "-125 3 inf benar 0.25",
+            ),
+            (
+                r#"untuk x dalam ["1.5", "1.", ".5", "1", "+1", "1e", "1e5", "inf", "nan", "0x1", " 1", ""] { tulis(x.bisa_pecah(), x.bisa_bil(), " ") } cetak("")"#,
+                "benarsalah salahsalah salahsalah benarbenar benarbenar salahsalah benarsalah salahsalah salahsalah salahsalah salahsalah salahsalah ",
+            ),
+            (
+                r#"cetak("9223372036854775807".bisa_bil(), "9223372036854775808".bisa_bil(), "-9223372036854775808".bisa_bil(), "-9223372036854775809".bisa_bil())"#,
+                "benarsalahbenarsalah",
+            ),
+        ],
+    );
+}
+
+/// Konversi teks ke angka selalu diperiksa, juga di `takaman`.
+#[test]
+fn teks_yang_bukan_bilangan_berhenti_dengan_pesan() {
+    const BUKAN: &str = "teks bukan bilangan";
+    const LUBER: &str = "luber bilangan";
+    let kasus = [
+        ("12x", "bil", BUKAN),
+        ("", "bil", BUKAN),
+        ("1 2", "bil32", BUKAN),
+        ("1.0", "bil", BUKAN),
+        ("--1", "bil", BUKAN),
+        ("", "pecah", BUKAN),
+        ("1.", "pecah", BUKAN),
+        ("inf", "pecah", BUKAN),
+        ("300", "nat8", LUBER),
+        ("-129", "bil8", LUBER),
+        ("-1", "nat", LUBER),
+        (
+            "99999999999999999999999999999999999999999999999",
+            "bil",
+            LUBER,
+        ),
+    ];
+    for (i, (isi, ty, pesan)) in kasus.iter().enumerate() {
+        let f = tulis(
+            &format!("bukan{i}"),
+            &format!(
+                "fungsi utama() {{ ubah s = \"\"; s += \"{isi}\"; cetak(\"mulai\"); takaman {{ cetak(s sebagai {ty}) }} }}\n"
+            ),
+        );
+        let mut hasil = vec![nusa(&["jalan", "--boleh-takaman", f.to_str().unwrap()])];
+        hasil.extend(biner(&f).iter().map(|b| jalankan_biner(b)));
+        for o in hasil {
+            let g = teks(&o.stderr);
+            assert!(!o.status.success(), "{isi:?} {ty}");
+            assert_eq!(teks(&o.stdout), "mulai\n", "{isi:?} {ty}: {g}");
+            assert!(g.contains(pesan), "{isi:?} {ty}: {g}");
+        }
+    }
+}
+
+#[test]
 fn pemakaian_teks_yang_salah_ditolak() {
     let mut salah = Vec::new();
     for (i, (kode, badan)) in [
@@ -419,6 +624,32 @@ fn pemakaian_teks_yang_salah_ditolak() {
             "ubah d: Daftar<teks> = daftar(); cetak(d == isi(&ubah d))",
         ),
         (
+            "E0333",
+            "ubah d: Daftar<teks> = daftar(); cetak(d.gabung(ekor(&ubah d)))",
+        ),
+        (
+            "E0333",
+            "ubah d: Daftar<teks> = daftar(); cetak(\"{panjang(d)}\" + d.gabung(ekor(&ubah d)))",
+        ),
+        // Interpolasi berlaku di setiap literal.
+        ("E0323", "tetap s = \"{tidak_ada}\""),
+        ("E0118", "tetap s = \"{1\""),
+        ("E0118", "ubah x = \"a\"; x = \"{\" + x + \"}\""),
+        ("E0119", "tetap s = \"{}\""),
+        ("E0119", "tetap s = \"{1 + }\""),
+        ("E0120", "tetap s = \"}\""),
+        ("E0395", "tegas benar, 5"),
+        ("E0396", "cetak(5.pisah(\",\"))"),
+        ("E0396", "cetak([1, 2].gabung(\",\"))"),
+        ("E0397", "cetak(\"a\".cari())"),
+        ("E0397", "cetak(\"a\".ganti(\"b\"))"),
+        ("E0398", "cetak(\"a\".cari(1))"),
+        ("E0352", "cetak(\"a\".car(\"a\"))"),
+        ("metode", "cetak(cari(\"a\", \"b\"))"),
+        ("galat", "cetak(\"a\" sebagai log)"),
+        ("galat", "tetap n = 97; cetak('a' < n)"),
+        ("galat", "cetak('a' < \"b\")"),
+        (
             "E0320",
             "tetap d: Daftar<teks> = daftar(); tetap e = d; cetak(panjang(d))",
         ),
@@ -429,7 +660,7 @@ fn pemakaian_teks_yang_salah_ditolak() {
         let f = tulis(
             &format!("tolak{i}"),
             &format!(
-                "fungsi isi(d: &ubah Daftar<teks>) -> Daftar<teks> {{ d.tambah(\"a\"); kembali daftar() }}\nfungsi utama() {{ {badan} }}\n"
+                "fungsi isi(d: &ubah Daftar<teks>) -> Daftar<teks> {{ d.tambah(\"a\"); kembali daftar() }}\nfungsi ekor(d: &ubah Daftar<teks>) -> teks {{ d.tambah(\"a\"); kembali \",\" }}\nfungsi utama() {{ {badan} }}\n"
             ),
         );
         let o = nusa(&["periksa", f.to_str().unwrap()]);

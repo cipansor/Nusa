@@ -627,6 +627,16 @@ impl Generator<'_> {
                     self.eks(T::Pecah, d + 1)
                 )
             }
+            6 if self.r.peluang(40) => {
+                let op = *self.r.pilih(&["==", "!=", "<", "<=", ">", ">="]);
+                let (a, b) = (self.huruf(d + 1), self.huruf(d + 1));
+                format!("({} {} {})", a, op, b)
+            }
+            6 if self.r.peluang(20) => {
+                let t = self.eks_angka(d + 1);
+                let f = *self.r.pilih(&["bisa_bil", "bisa_pecah"]);
+                format!("{}.{}()", t, f)
+            }
             6 => {
                 let t = *self.r.pilih(&[T::Teks, T::Struk, T::Larik]);
                 // Teks juga berurutan leksikografis.
@@ -690,15 +700,79 @@ impl Generator<'_> {
         }
     }
 
+    fn huruf(&mut self, d: usize) -> String {
+        if self.r.peluang(50) {
+            let i = self.r.bawah(4);
+            return format!("({} + \"abcd\")[{}]", self.eks(T::Teks, d), i);
+        }
+        self.r.pilih(&["'a'", "'h'", "'}'", "' '"]).to_string()
+    }
+
+    /// Teks yang sering, tetapi tidak selalu, berisi bilangan.
+    fn eks_angka(&mut self, d: usize) -> String {
+        match self.r.bawah(6) {
+            0 => self.eks(T::Teks, d),
+            1 => {
+                let t = *self.r.pilih(&SKALAR);
+                format!("\"{{({})}}\"", self.eks(t, d))
+            }
+            2 => format!("\"{{{}}}.5e{}\"", self.eks(T::Bil, d), self.r.bawah(5)),
+            3 => format!("({} + '7')", self.eks(T::Teks, d)),
+            _ => {
+                const ANGKA: [&str; 9] = [
+                    "\"12\"",
+                    "\"-7\"",
+                    "\"+300\"",
+                    "\"1.25\"",
+                    "\"-0\"",
+                    "\"1e3\"",
+                    "\"9223372036854775807\"",
+                    "\"18446744073709551616\"",
+                    "\"x1\"",
+                ];
+                self.r.pilih(&ANGKA).to_string()
+            }
+        }
+    }
+
     fn eks_teks(&mut self, d: usize, dalam: bool) -> String {
         let vars = self.vars(T::Teks);
         if dalam {
             if !vars.is_empty() && self.r.peluang(60) {
                 return self.r.pilih(&vars).nama.clone();
             }
-            return format!("\"{}\"", self.r.pilih(&["", "a", "halo", "dunia", "Nusa!"]));
+            return format!(
+                "\"{}\"",
+                self.r
+                    .pilih(&["", "a", "halo", "dunia", "Nusa!", "a,b", "{{}}"])
+            );
         }
-        match self.r.bawah(11) {
+        match self.r.bawah(14) {
+            11 => {
+                let t = *self.r.pilih(&[T::Teks, T::Teks, T::Bil, T::Log, T::Pecah]);
+                let (a, b) = (self.eks(T::Teks, d + 1), self.eks(t, d + 1));
+                match self.r.bawah(3) {
+                    0 => format!("\"{{({})}}{{({})}}\"", a, b),
+                    1 => format!("\"<{{({})}},{{({})}}>\"", b, a),
+                    _ => format!("\"{{({})}}{{{{\"", b),
+                }
+            }
+            12 => {
+                let t = self.eks(T::Teks, d + 1);
+                let q = self
+                    .r
+                    .pilih(&["\"a\"", "\"lo\"", "','", "\"\"", "\"aa\"", "\"nia\""])
+                    .to_string();
+                match self.r.bawah(3) {
+                    0 => format!("{}.ganti({}, {})", t, q, self.eks(T::Teks, d + 2)),
+                    1 => format!("{}.ganti({}, \"\")", t, q),
+                    _ => format!("{}.pisah({}).gabung({})", t, q, self.eks(T::Teks, d + 2)),
+                }
+            }
+            13 => {
+                let (a, b) = (self.eks(T::Teks, d + 1), self.eks(T::Teks, d + 1));
+                format!("[{}, \"-\", {}].gabung({})", a, b, self.eks(T::Teks, d + 2))
+            }
             0..=2 => format!(
                 "({} + {})",
                 self.eks(T::Teks, d + 1),
@@ -1128,7 +1202,12 @@ impl Generator<'_> {
         for _ in 0..1 + self.r.bawah(4) {
             let i = self.r.bawah(2);
             let e = self.eks(T::Teks, 1);
-            let baris = match self.r.bawah(7) {
+            let baris = match self.r.bawah(9) {
+                7 => format!("jika panjang({e}) < 90 {{ {l}[{i}] = {l}.gabung({e}); }}"),
+                8 => format!(
+                    "untuk pecahan dalam {l}[{i}].pisah({}) {{ tulis(\"[{{pecahan}}]\"); }}",
+                    self.r.pilih(&["\"a\"", "','", "\"\""])
+                ),
                 0 => format!("{l}.tambah({l}[{i}] + {e});"),
                 1 => format!("{l}.sisip({i}, {l}[{}]);", 1 - i),
                 2 => format!("jika panjang({l}) > 2 {{ {l}.hapus({i}); }}"),
@@ -1205,7 +1284,7 @@ impl Generator<'_> {
     }
 
     fn stmt(&mut self, d: usize) {
-        match self.r.bawah(32) {
+        match self.r.bawah(33) {
             27 | 28 => self.daftar_teks(),
             29 | 30 => self.paket(),
             31 => {
@@ -1463,6 +1542,22 @@ impl Generator<'_> {
                 self.baris(&format!(
                     "cetak(\"<{{{}}}|{{{} + 0 == 0}}|{{{}}}>\")",
                     a, "1", b
+                ));
+            }
+            32 => {
+                // Baca angka dari teks; tanpa penjaga hanya sebagai jebakan.
+                let t = self.eks_angka(1);
+                let (n, ty) = (self.baru("t"), *self.r.pilih(&BULAT));
+                self.baris(&format!("tetap {n} = {t};"));
+                let jebak = !self.takaman && self.r.peluang(self.jebakan);
+                let ty = if jebak { ty } else { T::Bil };
+                let badan = format!("cetak({n} sebagai {});", ty.nama());
+                self.baris(&match jebak {
+                    true => badan,
+                    false => format!("jika {n}.bisa_bil() {{ {badan} }}"),
+                });
+                self.baris(&format!(
+                    "jika {n}.bisa_pecah() {{ cetak({n} sebagai pecah); }}"
                 ));
             }
             21..=23 => {

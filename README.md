@@ -262,6 +262,9 @@ Literal bulat menyesuaikan tipe target bila muat (`tetap x: bil8 = 7`,
 (`0 - x`, `1 < n`, `2 * v` untuk `v: bil8`), tetapi nilai tidak pernah
 menyempit diam-diam dari variabel — pakai `sebagai`.
 
+`huruf` dan `teks` juga berurutan: `c >= 'a' dan c <= 'z'` membandingkan kode
+byte, dan teks dibandingkan leksikografis.
+
 Presedensi operator, dari yang paling kuat (sama dengan Rust):
 
 | Tingkat | Operator |
@@ -413,6 +416,7 @@ Di dalam `takaman`, aritmetika tetap **terdefinisi** dan sama di kedua mesin
 | `pecah sebagai` bulat | jenuh lalu dipotong; NaN menjadi 0 |
 | `sebagai` antar-tanda | membungkus |
 | bagi/sisa nol, `MIN / -1` | **tetap** dihentikan dengan galat |
+| `teks sebagai` bilangan yang tidak sah atau tidak muat | **tetap** dihentikan dengan galat |
 | potongan `teks` di luar batas | **tetap** dihentikan dengan galat |
 | indeks di luar batas | tidak dicek: inilah bagian yang benar-benar tidak aman |
 
@@ -486,6 +490,7 @@ s += "!";
 cetak(s[0..4])                    // padi      (batas akhir tidak ikut)
 cetak(s[5..])                     // sawah!    (juga s[..4], s[..=3], s[..])
 cetak("umur: " + 17 sebagai teks) // umur: 17  (angka, log, huruf, enumerasi)
+tetap baris = "umur {17}";        // umur 17   (lihat 3.12)
 
 ubah kata: Daftar<teks> = daftar();
 kata.tambah(s[..4]); kata.tambah("jagung");
@@ -511,6 +516,37 @@ untuk k dalam kata { cetak(k) }
   bilangan bulat (E0335), dan `..=` wajib punya batas akhir (E0123).
 - `"n: " + 5` ditolak (E0327) dengan saran `5 sebagai teks`: tidak ada konversi
   diam-diam.
+
+Metode bawaannya; di mana pun `teks` dicari, `huruf` juga boleh:
+
+| Metode | Hasil |
+|---|---|
+| `s.cari(q)` | letak pertama `q` di dalam `s`, atau `-1` |
+| `s.pisah(q)` | `Daftar<teks>`: potongan `s` di antara setiap `q`; `q` kosong memisah per byte |
+| `s.ganti(q, r)` | `s` dengan setiap `q` diganti `r`; `q` kosong tidak mengubah apa pun |
+| `d.gabung(q)` | isi `Daftar<teks>`, `[teks; N]`, atau `[teks]` disambung dengan sela `q` |
+| `s.bisa_bil()` | benar bila `s sebagai bil` akan berhasil |
+| `s.bisa_pecah()` | benar bila `s sebagai pecah` akan berhasil |
+
+```
+untuk a dalam "12, 30, gagal".pisah(", ") {
+    jika a.bisa_bil() { total += a sebagai bil }
+}
+tetap i = s.cari("=");
+jika i >= 0 { cetak(s[i + 1..]) }
+```
+
+- Tidak satu pun menyalin isi `s` tanpa perlu: `pisah` menghasilkan potongan,
+  dan `ganti` yang tidak menemukan apa-apa mengembalikan `s` sendiri.
+- Semuanya **linear untuk isi apa pun**: pencariannya memakai algoritme
+  dua arah, jadi `"aaaa…"` dicari `"aaa…b"` pun tidak menjadi kuadratik.
+- `s sebagai bil` (juga `bil8`, `bil32`, `nat`, `nat8`) menerima angka dengan
+  tanda `+`/`-` di depan; `s sebagai pecah` juga menerima `1.5` dan `2e-3`.
+  Spasi, `1.`, `inf`, dan `nan` ditolak. Konversi ini selalu diperiksa saat
+  jalan, juga di dalam `takaman`: `teks bukan bilangan` bila isinya bukan
+  angka, `luber bilangan` bila tidak muat.
+- Verifier mengenal `bisa_bil`, jadi `jika a.bisa_bil() { a sebagai bil }`
+  terbukti aman.
 
 Contoh lengkapnya ada di `contoh/kata.ns`.
 
@@ -544,23 +580,27 @@ sebagai nama variannya.
 
 ### 3.12 Interpolasi teks
 
-Di dalam `cetak`/`tulis` (termasuk alias `ctk`, `cetakln`, `tls`), teks literal
-boleh memuat `{ekspresi}`:
+Setiap teks literal boleh memuat `{ekspresi}`:
 
 ```
-tetap nama: teks = "Nusantara"
-tetap t: Titik = Titik { x: 3, y: 4 }
-cetak("Halo, {nama}!")            // Halo, Nusantara!
-cetak("titik = {t.x}, {t.y}")     // titik = 3, 4
-cetak("total = {2 + 3 * 4}")      // total = 14
+tetap nama = "Nusantara"
+tetap t = Titik { x: 3, y: 4 }
+cetak("Halo, {nama}!")                 // Halo, Nusantara!
+tetap s = "titik = {t.x}, {t.y}"       // titik = 3, 4
+tegas t.x > 0, "x harus positif, bukan {t.x}"
+cetak("daftar: {kata.gabung(", ")}")   // tanda kutip boleh di dalam `{…}`
 ```
 
-Ini hanya gula sintaks: `cetak("Halo, {nama}!")` diurai menjadi
-`cetak("Halo, ", nama, "!")`, sehingga pemeriksaan tipe, penjaga runtime, dan
-keluaran kedua mesin tetap sama. Yang didukung adalah ekspresi Nusa biasa;
-kurung kurawal literal ditulis `{{` dan `}}`. Interpolasi hanya berlaku untuk
-argumen langsung `cetak`/`tulis`; teks biasa seperti
-`tetap s: teks = "{nama}"` tetap literal.
+Ini hanya gula sintaks: `"titik = {t.x}"` sama dengan
+`"titik = " + t.x sebagai teks`, jadi yang boleh di dalamnya adalah semua yang
+bisa diubah `sebagai teks`, dengan pemeriksaan dan penjaga yang sama. Di
+`cetak`/`tulis`, bagian-bagiannya langsung dicetak tanpa membuat teks baru.
+
+- Kurung kurawal biasa ditulis `{{` dan `}}`.
+- Isi yang *dimulai* dengan teks literal perlu dikurung: `"{("a" + b)}"`.
+  Tanpa kurung, `"{"` dibaca sebagai teks yang interpolasinya belum ditutup
+  (E0118).
+- Interpolasi bersarang paling dalam 8 tingkat.
 
 ---
 
@@ -650,6 +690,10 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0390` | mengikat muatan pada varian tanpa muatan |
 | `E0391` | lebih dari satu muatan pada satu varian |
 | `E0394` | memotong (`x[a..b]`) nilai yang bukan `teks` |
+| `E0395` | pesan `tegas` bukan `teks` |
+| `E0396` | metode teks (`cari`, `pisah`, `gabung`, …) dipanggil pada tipe lain |
+| `E0397` | jumlah argumen metode teks salah |
+| `E0398` | argumen metode teks bukan `teks` atau `huruf` |
 | `E0211` | ada jalur yang tidak mengembalikan nilai |
 
 ### 4.1 Contoh: peminjaman eksklusif
@@ -684,9 +728,13 @@ irisan) diterjemahkan menjadi **kondisi verifikasi** (VC) dalam SMT-LIB2:
 * setiap operasi berisiko menjadi **kewajiban**: `-2^63 ≤ a+b ≤ 2^63-1`,
   `b ≠ 0`, `¬(a = MIN ∧ b = -1)` untuk `/` dan `%` bertanda,
   `0 ≤ i < panjang(a)` (juga untuk indeks `teks`), dan
-  `0 ≤ a ≤ b ≤ panjang(s)` untuk potongan `s[a..b]`;
-* `teks` dimodelkan lewat **panjangnya**: `panjang(s + t)` diketahui sebagai
-  jumlah keduanya, dan `panjang(s[a..b])` sebagai `b - a`; isinya tidak;
+  `0 ≤ a ≤ b ≤ panjang(s)` untuk potongan `s[a..b]`, dan "isinya bilangan yang
+  muat" untuk `s sebagai bil`;
+* `teks` dimodelkan lewat **panjangnya** — `panjang(s + t)` diketahui sebagai
+  jumlah keduanya, `panjang(s[a..b])` sebagai `b - a`, dan `s.cari(q)` sebagai
+  `-1` atau letak yang masih memuat `q` — serta **nilai bilangannya**, yang
+  diketahui lewat `bisa_bil`, literal, dan `n sebagai teks`. Isi selebihnya
+  tidak dimodelkan;
 * nilai yang **tidak dimodelkan** (medan struk, `pecah`, perbandingan teks,
   hasil bawaan koleksi) menjadi simbol segar tanpa batasan selain rentang
   tipenya — tidak pernah diganti konstanta seperti `0`, sehingga verifier
@@ -779,9 +827,10 @@ biayanya nol.
 | `a + b` luber | `Nusa: luber bilangan (overflow)` | penjaga dihapus |
 | `a / 0` | `Nusa: pembagian dengan nol` | penjaga dihapus |
 | `s[a..b]` di luar teks | `Nusa: potongan teks di luar batas pada baris 3` | penjaga tetap ada |
+| `s sebagai bil`, `s` bukan angka | `Nusa: teks bukan bilangan pada baris 3` | penjaga tetap ada |
 | `x << n`, `n` di luar lebar | `Nusa: geser tidak sah` | penjaga dihapus |
 | `x sebagai T` tidak muat (termasuk negatif ke `nat`, NaN ke bulat) | `Nusa: luber bilangan (overflow)` | penjaga dihapus |
-| `tegas salah` | `Nusa: tegas gagal pada baris N: <pesan>` | — |
+| `tegas salah` | ``Nusa: `tegas` gagal pada baris N: <pesan>`` | — |
 | `gagal("…")` | `Nusa: <pesan>` | — |
 | rekursi tak berujung | `Nusa: rekursi terlalu dalam` (penafsir dan biner) | — |
 
@@ -873,6 +922,8 @@ dengan batas yang jelas alih-alih macet atau kehabisan tumpukan:
 | suku SMT | suku lebih dari 256 karakter diikat ke konstanta segar; loop dibuka paling banyak 64 iterasi dengan anggaran 256 per fungsi |
 | nilai larik atau struk | maks. 8 MiB (`E0203`); IR untuk `[nilai; N]` berukuran tetap, tidak sebanding dengan `N` |
 | `teks` yang dibangun sedikit demi sedikit | penyangganya tumbuh dua kali lipat di kedua ujung: sejuta `s += "x"` atau `s = "(" + s + ")"` di bawah 0,1 detik di penafsir dan 0,03 detik di biner; potongan tidak menyalin |
+| `cari`, `pisah`, `ganti`, `gabung`, `teks sebagai bil` | linear untuk isi apa pun (pencarian dua arah Crochemore–Perrin); teks 8 MB selesai di bawah 0,5 detik di kedua mesin |
+| teks literal penuh `{` atau `"` | sarang interpolasi maks. 8 tingkat, jadi lexer tetap linear |
 | Z3 | 60 detik per fungsi dan anggaran total `NUSA_BUKTI_DETIK` (bawaan 300 detik); setelah habis, sisa kewajiban dilaporkan *tidak diketahui* |
 | `opt`/`llc` (super-linear terhadap ukuran satu fungsi) | IR di atas 512 KB hanya melewati pass linear per fungsi; fungsi di atas 30.000 baris IR atau 3.000 blok diturunkan tanpa optimasi (`optnone`); blok lurus dipecah setiap 64 panggilan |
 | program yang sedang berjalan | akses medan/elemen tidak menyalin wadahnya (penafsir dan biner); `cocok` memakai tabel/`switch`; `Daftar` tumbuh dua kali lipat |
@@ -902,16 +953,17 @@ setiap tahap bisa dipakai dan diuji langsung dari Rust.
 
 | Modul | Isi | Baris |
 |---|---|---|
-| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `ekspresi`, `interpolasi`) | ±3.390 |
-| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `panggilan` (dua fase, pinjaman ulang) | ±4.780 |
-| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`) | ±3.900 |
-| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan) | ±4.500 |
-| `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `z3` (batas waktu keras) | ±3.470 |
+| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `ekspresi`, `interpolasi`) | ±3.500 |
+| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `panggilan` (dua fase, pinjaman ulang) | ±4.890 |
+| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`) | ±4.110 |
+| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` | ±4.630 |
+| `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `teks`, `z3` (batas waktu keras) | ±3.650 |
+| `src/pustaka.rs` | metode `teks` yang dipakai bersama semua tahap: nama, tipe, pencarian dua arah, pembaca bilangan | ±450 |
 | `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±880 |
 | `src/cli/` | pengurai argumen ketat dengan saran, perintah | ±840 |
-| `src/repl.rs` | REPL interaktif: sesi, pemetaan galat lokal | ±650 |
+| `src/repl.rs` | REPL interaktif: sesi, pemetaan galat lokal | ±600 |
 | `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±130 |
-| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga teks, tumpukan program | ±360 |
+| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga dan pustaka teks, tumpukan program | ±630 |
 
 IR yang dihasilkan memakai satu `alloca` per variabel (gaya `-O0`) dan
 menyerahkan seluruh optimasi (termasuk *mem2reg*) ke LLVM — sederhana untuk
@@ -962,14 +1014,14 @@ artifact release; setiap minggu juga sesi fuzz dan diferensial panjang dengan
 benih baru.
 
 ```
-test result: ok. 21 passed; 0 failed          (unit)
+test result: ok. 24 passed; 0 failed          (unit)
 test result: ok. 1 passed; 0 failed           (diferensial)
 test result: ok. 2 passed; 0 failed           (fuzz)
 test result: ok. 189 passed; 0 failed         (regresi)
 test result: ok. 8 passed; 0 failed           (pinjaman)
 test result: ok. 3 passed; 0 failed           (kesehatan_bukti)
-test result: ok. 9 passed; 0 failed           (teks)
-test result: ok. 16 passed; 0 failed          (skala)
+test result: ok. 14 passed; 0 failed          (teks)
+test result: ok. 18 passed; 0 failed          (skala)
 ringkasan uji: 64 lulus, 0 gagal
 ```
 
@@ -1000,10 +1052,11 @@ Yang **sudah** ada: tipe dasar + larik/irisan/`Daftar<T>`, struk, enumerasi
 tanpa payload, `pilihan` + `cocok` dengan pemeriksaan kelengkapan, alias
 `jenis`, `impor` modul dengan deteksi duplikasi, kontrol alur lengkap, kontrak
 + invarian + `tegas`, verifikasi SMT untuk tipe bulat dan larik, penjaga
-runtime, `teks` yang bisa disambung dan dipotong, `Daftar<teks>`,
+runtime, `teks` yang bisa disambung, dipotong, dicari, dipisah, dan diubah ke
+angka, `Daftar<teks>`,
 `--bebas-jaga`, blok `takaman` yang wajib diaktifkan eksplisit, pesan
-galat berbahasa Indonesia dengan saran "mungkin maksud Anda", interpolasi teks
-di `cetak`/`tulis`, **tiga cara menjalankan (REPL + penafsir + kompiler)**, dan
+galat berbahasa Indonesia dengan saran "mungkin maksud Anda", interpolasi di
+setiap teks literal, **tiga cara menjalankan (REPL + penafsir + kompiler)**, dan
 CLI lengkap.
 
 Yang **belum** (dan tidak diklaim ada):
@@ -1013,14 +1066,14 @@ Yang **belum** (dan tidak diklaim ada):
   bersarang dan enumerasi rekursif belum ada;
 * alias `cacah32` saat ini dipetakan ke `nat` (u64), bukan lebar u32; tipe
   nominal berlebar tetap untuk alias belum ada;
-* `teks` belum mengenal aksara Unicode (semua ukuran dalam byte), belum punya
-  fungsi pustaka seperti cari, ganti, atau ubah ke angka, dan `huruf` belum
-  bisa dibandingkan dengan `<`/`>`; interpolasi `{…}` hanya di `cetak`/`tulis`;
+* `teks` belum mengenal aksara Unicode (semua ukuran dalam byte), dan
+  interpolasi belum punya pengatur format (lebar kolom, jumlah desimal);
+* membaca masukan (berkas atau papan ketik) dari program Nusa;
 * fungsi generik, closure, dan tipe hasil `impl`/trait;
 * `Daftar<T>` untuk `T` yang memuat `Daftar` lain (kepemilikan bersarang
   ditolak, E0203);
 * larik yang memuat `Daftar<T>`;
-* verifikasi untuk `pecah`, isi `teks` (hanya panjangnya yang dimodelkan),
+* verifikasi untuk `pecah`, isi `teks` (selain panjang dan nilai bilangannya),
   `Daftar<T>`, fungsi yang memakai
   `henti`/`lanjut`, serta fungsi yang membangun literal `struk` atau
   enumerasi (dilaporkan sebagai "dilewati"/"belum dimodelkan", bukan
@@ -1042,7 +1095,7 @@ Yang **belum** (dan tidak diklaim ada):
 * penafsir dan kompiler sama-sama belum mendukung closure/generik, jadi
   seluruh bahasa yang dijelaskan di README ini berperilaku sama di kedua mode.
 
-Peta jalan: pola `pilih` → pustaka `teks` → modul & `impor` →
+Peta jalan: pola `pilih` → membaca masukan → modul & `impor` →
 generik → lemma/induksi di `smt.rs`.
 
 ---

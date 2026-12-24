@@ -173,15 +173,15 @@ impl<'a> Mesin<'a> {
             }
             S::Tegas { kond, pesan, baris } => {
                 if !self.eks_l(kond)? {
-                    let tambahan = match pesan {
-                        Some(p) => format!(": {}", p),
-                        None => String::new(),
-                    };
-                    return Err(self.mati(format!(
-                        "`tegas` gagal pada baris {}{}",
-                        self.baris_lokal(*baris),
-                        tambahan
-                    )));
+                    let mut uraian =
+                        format!("`tegas` gagal pada baris {}", self.baris_lokal(*baris))
+                            .into_bytes();
+                    if let Some(p) = pesan {
+                        let v = self.eks(p)?;
+                        uraian.extend_from_slice(b": ");
+                        uraian.extend_from_slice(&self.ke_teks(&v, Sajian::Biasa)?.byte());
+                    }
+                    return Err(self.mati(uraian));
                 }
             }
             S::Ekspresi { e, .. } => {

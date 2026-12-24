@@ -370,12 +370,20 @@ impl Vc<'_> {
                 }
                 j.hidup = false;
             }
-            Stmt::Tegas { kond, .. } => {
+            Stmt::Tegas { kond, pesan, .. } => {
                 let k = self.eks(kond, j);
                 let pc = j.pc.clone();
                 if k.konstan() == Some(1) {
                     self.tugas_pasti("`tegas` harus selalu benar".into(), st_span(st).baris);
                 } else {
+                    // Pesannya dijalankan hanya bila kondisinya salah, lalu
+                    // program berhenti: akibatnya tidak terlihat sesudahnya.
+                    if let Some(p) = pesan {
+                        let mut gagal = j.clone();
+                        gagal.pc.push(format!("(not {})", k.term));
+                        persempit(&mut gagal, kond, false);
+                        self.eks(p, &mut gagal);
+                    }
                     self.tugas(
                         "`tegas` harus selalu benar".into(),
                         st_span(st).baris,

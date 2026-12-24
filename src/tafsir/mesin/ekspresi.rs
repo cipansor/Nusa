@@ -2,6 +2,7 @@
 //! penjaga luber, perbandingan, kesetaraan struktural, dan konversi.
 
 use super::*;
+use crate::pustaka;
 
 impl<'a> Mesin<'a> {
     #[inline]
@@ -78,6 +79,27 @@ impl<'a> Mesin<'a> {
         match k {
             Konversi::Sama => Ok(v),
             Konversi::KeTeks(s) => Ok(Nilai::Teks(self.ke_teks(&v, s)?)),
+            // Selalu diperiksa, juga di `takaman`: tidak ada nilai yang masuk
+            // akal untuk teks yang bukan bilangan.
+            Konversi::TeksKePecah => {
+                let t = self.ke_teks(&v, Sajian::Biasa)?;
+                self.pakai_langkah(t.len() as u64 / 16)?;
+                let f = pustaka::baca_pecah(&t.byte());
+                match f {
+                    Some(f) => Ok(Nilai::Pecah(f)),
+                    None => Err(self.pelanggaran(7, baris)),
+                }
+            }
+            Konversi::TeksKeBulat { ke } => {
+                let t = self.ke_teks(&v, Sajian::Biasa)?;
+                self.pakai_langkah(t.len() as u64 / 16)?;
+                let x = pustaka::baca_bulat(&t.byte());
+                match x {
+                    Some(x) if ke.muat(x) => Ok(Nilai::Bulat(ke.dari_i128(x))),
+                    Some(_) => Err(self.pelanggaran(1, baris)),
+                    None => Err(self.pelanggaran(7, baris)),
+                }
+            }
             Konversi::KePecah { dari } => Ok(Nilai::Pecah(match self.baca(&v)? {
                 Nilai::Pecah(f) => f,
                 Nilai::Bulat(n) => dari.ke_i128(n) as f64,

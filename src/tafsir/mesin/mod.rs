@@ -24,6 +24,7 @@ use std::rc::Rc;
 mod ekspresi;
 mod panggilan;
 mod pernyataan;
+mod pustaka;
 mod tempat;
 
 /// Kesalahan runtime: dicetak sebagai `Nusa: ...`, lalu keluar dengan kode 1.
@@ -271,6 +272,7 @@ impl<'a> Mesin<'a> {
             3 => "pembagian dengan nol",
             4 => "geser tidak sah",
             6 => "potongan teks di luar batas",
+            7 => "teks bukan bilangan",
             _ => "pelanggaran runtime",
         };
         galat(format!("{} pada baris {}", pesan, self.baris_lokal(baris)))

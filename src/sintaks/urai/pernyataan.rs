@@ -210,16 +210,7 @@ impl Pengurai<'_> {
             Tok::Tegas => {
                 self.maju();
                 let kond = self.ekspresi();
-                let pesan = if self.makan(&Tok::Koma) {
-                    if let Tok::Teks(t) = self.intip().clone() {
-                        self.maju();
-                        Some(t)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
+                let pesan = self.makan(&Tok::Koma).then(|| self.ekspresi());
                 self.makan(&Tok::TitikKoma);
                 Some(Stmt::Tegas {
                     kond,

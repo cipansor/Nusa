@@ -229,8 +229,8 @@ impl Pemeriksa<'_> {
                     }
                     BinOp::Kecil | BinOp::KecilSama | BinOp::Besar | BinOp::BesarSama => {
                         let (ta, tb) = self.dua_operan(a, b, None);
-                        if ta != tb || !(self.angka(&ta) || ta == Ty::Teks) {
-                            self.galat(e.span, format!("operator `{}` memerlukan dua nilai bertipe sama (angka atau teks)", op.simbol()), "E0326");
+                        if ta != tb || !(self.angka(&ta) || matches!(ta, Ty::Teks | Ty::Huruf)) {
+                            self.galat(e.span, format!("operator `{}` memerlukan dua nilai bertipe sama (angka, huruf, atau teks)", op.simbol()), "E0326");
                         }
                         Ty::Log
                     }
@@ -597,6 +597,7 @@ impl Pemeriksa<'_> {
                     || (asal == Ty::Huruf && self.bulat(ty))
                     || (self.bulat(&asal) && *ty == Ty::Huruf)
                     || (*ty == Ty::Teks && self.dapat_diteks(&asal))
+                    || (asal == Ty::Teks && self.angka(ty))
                     || asal == *ty;
                 if !sah {
                     self.galat(

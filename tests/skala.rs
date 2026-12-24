@@ -478,3 +478,103 @@ fn banyak_pinjaman_medan_linear() {
     assert!(o.status.success(), "{}", galat(&o));
     assert!(lama < BATAS, "{lama:?}");
 }
+
+/// Pustaka teks linear untuk isi terburuknya: pencarian yang hampir cocok di
+/// setiap posisi, teks yang terpecah di setiap byte, dan angka sejuta digit.
+#[test]
+fn pustaka_teks_linear() {
+    let besar =
+        r#"ubah s = "a"; selama panjang(s) < 4000000 { s = s + s } tetap n = panjang(s) / 2;"#;
+    let kasus = [
+        (
+            r#"cetak(s.cari(s[..n] + "b"), s.cari("b" + s[..n]), s.cari(s[n..] + s[..n]))"#,
+            "-1-10",
+        ),
+        (
+            r#"tetap p = s.ganti("a", "ab"); cetak(p.cari(p[..n] + "bb"), p.cari(p[..n] + "c" + p[..n]))"#,
+            "-1-1",
+        ),
+        (
+            r#"cetak(panjang(s.ganti(s[..n] + "b", "x")) == panjang(s))"#,
+            "benar",
+        ),
+        (
+            r#"cetak(panjang(s.ganti("a", "bcd")) == 6 * n, s.ganti("a", "") == "")"#,
+            "benarbenar",
+        ),
+        (
+            r#"tetap d = s.pisah("a"); cetak(panjang(d) == 2 * n + 1, panjang(d.gabung("xy")) == 4 * n)"#,
+            "benarbenar",
+        ),
+        (r#"cetak(s.pisah("").gabung("") == s)"#, "benar"),
+        (
+            r#"s = s.ganti("a", "9"); cetak(s.bisa_bil(), s sebagai pecah, "0.{s}" sebagai pecah)"#,
+            "salahinf1",
+        ),
+        (
+            r#"s = s.ganti("a", "0"); cetak("{s}7" sebagai bil, "0.{s}1e{panjang(s)}" sebagai pecah)"#,
+            "70.1",
+        ),
+    ];
+    for (i, (badan, harap)) in kasus.iter().enumerate() {
+        let nama = format!("pustaka{i}");
+        let isi = format!("fungsi utama() {{ {besar} {badan} }}\n");
+        let f = tulis(&nama, &isi);
+        let (o, t) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout).trim_end(),
+            *harap,
+            "{badan}: {}",
+            galat(&o)
+        );
+        assert!(t.as_secs() < 20, "{badan}: penafsir {t:?}");
+        if let Some((b, _)) = bangun_terukur(&nama, &isi) {
+            let t = std::time::Instant::now();
+            let o = Command::new(b).output().unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&o.stdout).trim_end(),
+                *harap,
+                "{badan}: {}",
+                galat(&o)
+            );
+            assert!(
+                t.elapsed().as_secs() < 20,
+                "{badan}: biner {:?}",
+                t.elapsed()
+            );
+        }
+    }
+}
+
+/// Literal penuh `{` yang tidak ditutup, dan interpolasi yang bersarang.
+#[test]
+fn literal_penuh_kurung_kurawal_linear() {
+    let n = 200_000;
+    let sarang = (0..200).fold("1".to_string(), |s, _| format!("{{(\"{s}\")}}"));
+    for (i, (isi, sah)) in [
+        ("{".repeat(n), true),
+        ("{{ ".repeat(n / 3), true),
+        ("{x".repeat(n / 2), false),
+        ("{\\\"".repeat(n / 3), false),
+        ("{'".repeat(n / 2), false),
+        ("}".repeat(n + 1), false),
+        (sarang, false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let baris = format!("tetap s = \"{isi}\"; ");
+        let f = tulis(
+            &format!("kurung{i}"),
+            &format!("fungsi utama() {{ {baris} }}\n"),
+        );
+        let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+        assert_eq!(
+            o.status.success(),
+            *sah,
+            "kasus {i}: {}",
+            galat(&o).chars().take(400).collect::<String>()
+        );
+        assert!(t.as_secs() < 10, "kasus {i}: {t:?}");
+    }
+}

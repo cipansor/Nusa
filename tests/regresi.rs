@@ -2302,17 +2302,18 @@ fungsi utama() -> bil {
 }
 
 #[test]
-fn interpolasi_hanya_pada_argumen_cetak() {
+fn interpolasi_di_luar_cetak_dan_kurung_ganda() {
     let isi = r#"
 fungsi utama() -> bil {
-    tetap s: teks = "{nama}"
+    tetap nama = "Nusa"
+    tetap s: teks = "{{nama}} = {nama}"
     cetak(s)
     cetak("{s}")
     kembali 0
 }
 "#;
     let keluaran = sama_di_dua_mesin("interpolasi-literal", isi);
-    assert_eq!(keluaran, "{nama}\n{nama}\n");
+    assert_eq!(keluaran, "{nama} = Nusa\n{nama} = Nusa\n");
 }
 
 #[test]

@@ -336,7 +336,8 @@ pub enum Stmt {
     Kembali(Option<Expr>, Span),
     Tegas {
         kond: Expr,
-        pesan: Option<String>,
+        /// Ekspresi `teks` yang dievaluasi hanya bila kondisinya salah.
+        pesan: Option<Expr>,
         span: Span,
     },
     Ekspresi(Expr),

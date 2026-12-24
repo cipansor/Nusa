@@ -2,6 +2,7 @@
 //! dan peminjaman (borrow). Semua galat diberi kode dan lokasi.
 
 use crate::diag::Diagnostik;
+use crate::pustaka::Pustaka;
 use crate::sintaks::ast::*;
 use crate::sintaks::lex::KATA_KUNCI;
 use std::collections::{HashMap, HashSet};
@@ -76,6 +77,8 @@ pub fn daftar_ringkas<'a>(nama: impl ExactSizeIterator<Item = &'a str>) -> Strin
 pub enum Panggilan {
     Fungsi(String),
     Bawaan(String),
+    /// Metode `teks`: `s.cari(x)`.
+    Pustaka(Pustaka),
 }
 
 pub struct Sema {

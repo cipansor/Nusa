@@ -50,6 +50,7 @@ pub mod diag;
 mod graf;
 pub mod kompilasi;
 pub mod llvm;
+pub mod pustaka;
 pub mod repl;
 pub mod sintaks;
 pub mod tafsir;

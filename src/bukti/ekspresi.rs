@@ -130,15 +130,7 @@ impl Vc<'_> {
             // `pecah` tidak dimodelkan: nilainya simbol bebas, bukan 0, agar
             // perbandingan dan konversinya tidak "terbukti" palsu.
             ExprKind::Pecah(_) => self.buram("pecah", &Ty::Pecah),
-            ExprKind::Teks(t) => {
-                let n = t.len();
-                Nl {
-                    term: "0".into(),
-                    ty: Ty::Teks,
-                    panjang: Some(n.to_string()),
-                    rentang: None,
-                }
-            }
+            ExprKind::Teks(t) => self.literal_teks(t),
             ExprKind::Var(n) => match j.env.get(n) {
                 Some(x) => x.clone(),
                 None => self.buram(n, &t),
@@ -516,35 +508,31 @@ impl Vc<'_> {
                         j.pc.push(syarat);
                     }
                 }
-                Nl {
-                    term: "0".into(),
-                    ty: Ty::Teks,
-                    panjang: Some(panjang),
-                    rentang: None,
-                }
+                self.teks_nl(panjang)
             }
             ExprKind::Sebagai { nilai, ty } if *ty == Ty::Teks => {
-                // Tidak pernah menjebak; panjangnya tidak dimodelkan kecuali
-                // untuk teks (tetap) dan huruf (satu byte).
+                // Tidak pernah menjebak.
                 let x = self.eks(nilai, j);
                 match x.ty {
                     Ty::Teks => x,
-                    Ty::Huruf => Nl {
-                        term: "0".into(),
-                        ty: Ty::Teks,
-                        panjang: Some("1".into()),
-                        rentang: None,
-                    },
+                    Ty::Huruf => self.teks_nl("1".into()),
+                    Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Nat | Ty::Nat8 => self.teks_dari_angka(&x),
                     _ => self.buram("teks", &Ty::Teks),
                 }
             }
             ExprKind::Sebagai { nilai, ty } if *ty == Ty::Pecah => {
-                // Konversi ke `pecah` tidak pernah menjebak.
-                self.eks(nilai, j);
+                let x = self.eks(nilai, j);
+                if x.ty == Ty::Teks {
+                    return self.teks_ke_angka(&x, ty, e.span.baris, j);
+                }
+                // Konversi dari bilangan tidak pernah menjebak.
                 self.buram("pecah", &Ty::Pecah)
             }
             ExprKind::Sebagai { nilai, ty } => {
                 let x = self.eks(nilai, j);
+                if x.ty == Ty::Teks {
+                    return self.teks_ke_angka(&x, ty, e.span.baris, j);
+                }
                 if self.spek {
                     let rentang = Some(x.batas().unwrap_or(TAK_BERBATAS));
                     return Nl {
@@ -691,16 +679,7 @@ impl Vc<'_> {
     /// keduanya. Jumlah itu tidak dapat melewati `bil`: memorinya sudah habis
     /// jauh sebelumnya.
     fn sambungan(&mut self, x: &Nl, y: &Nl, j: &mut Jalur) -> Nl {
-        let mut panjang = Vec::with_capacity(2);
-        for n in [x, y] {
-            let mut n = n.clone();
-            if n.ty == Ty::Huruf {
-                panjang.push("1".to_string());
-            } else {
-                self.lengkapi_panjang(&mut n, j);
-                panjang.push(self.panj(n));
-            }
-        }
+        let panjang = [x, y].map(|n| self.panjang_bagian(n, j));
         let l = match (panjang[0].parse::<i128>(), panjang[1].parse::<i128>()) {
             (Ok(a), Ok(b)) => (a + b).to_string(),
             _ => {
@@ -710,12 +689,7 @@ impl Vc<'_> {
                 l
             }
         };
-        Nl {
-            term: "0".into(),
-            ty: Ty::Teks,
-            panjang: Some(l),
-            rentang: None,
-        }
+        self.teks_nl(l)
     }
 
     /// `&ubah dasar`: peminjamnya boleh menulis apa saja ke sana.
@@ -795,6 +769,9 @@ impl Vc<'_> {
                 panjang: None,
                 rentang: None,
             };
+        }
+        if let Some(Panggilan::Pustaka(f)) = jenis {
+            return self.pustaka(f, args, j);
         }
         if let Some(Panggilan::Bawaan(_)) = jenis {
             match kanonik {

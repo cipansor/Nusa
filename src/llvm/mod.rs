@@ -13,6 +13,7 @@ mod ekspresi;
 mod enumerasi;
 mod panggilan;
 mod pernyataan;
+mod pustaka;
 mod teks;
 mod tempat;
 
@@ -1006,6 +1007,14 @@ impl<'a> Codegen<'a> {
         s.push_str("declare void @nusa_teks_nat(%teks*, i64)\n");
         s.push_str("declare void @nusa_teks_pecah(%teks*, double)\n");
         s.push_str("declare i32 @nusa_banding_memori(i8*, i8*, i64)\n");
+        s.push_str("declare i64 @nusa_teks_cari(i8*, i64, i8*, i64)\n");
+        s.push_str("declare void @nusa_teks_pisah(i8*, i8*, i64, i8*, i8*, i64)\n");
+        s.push_str("declare void @nusa_teks_ganti(%teks*, i8*, i64, i8*, i8*, i64, i8*, i64)\n");
+        s.push_str("declare void @nusa_teks_gabung(%teks*, %teks*, i64, i8*, i64)\n");
+        s.push_str("declare i32 @nusa_teks_bisa_bil(i8*, i64)\n");
+        s.push_str("declare i32 @nusa_teks_bisa_pecah(i8*, i64)\n");
+        s.push_str("declare i64 @nusa_teks_ke_bulat(i8*, i64, i64, i64, i32)\n");
+        s.push_str("declare double @nusa_teks_ke_pecah(i8*, i64, i32)\n");
         for e in ["cetak", "tulis"] {
             s.push_str(&format!("declare void @nusa_{}_bil(i64)\n", e));
             s.push_str(&format!("declare void @nusa_{}_nat(i64)\n", e));

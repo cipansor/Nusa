@@ -8,6 +8,7 @@
 //! hash per ekspresi.
 
 use super::nilai::{Proyeksi, Teks};
+use crate::pustaka::Pustaka;
 use crate::sintaks::ast::Ty;
 use std::rc::Rc;
 
@@ -174,6 +175,12 @@ pub(crate) enum Konversi {
     },
     /// `x sebagai teks`: sama dengan yang dicetak `cetak(x)`.
     KeTeks(Sajian),
+    /// `teks sebagai pecah`.
+    TeksKePecah,
+    /// `teks sebagai bil` dan tipe bulat lain.
+    TeksKeBulat {
+        ke: Num,
+    },
 }
 
 /// Ekspresi.
@@ -338,6 +345,11 @@ pub(crate) enum Bawaan {
         baris: u32,
     },
     Gagal(E),
+    Pustaka {
+        fungsi: Pustaka,
+        penerima: E,
+        args: Box<[E]>,
+    },
 }
 
 /// Pernyataan.
@@ -397,7 +409,7 @@ pub(crate) enum S {
     Kembali(Option<E>),
     Tegas {
         kond: E,
-        pesan: Option<Rc<str>>,
+        pesan: Option<E>,
         baris: u32,
     },
     Ekspresi {

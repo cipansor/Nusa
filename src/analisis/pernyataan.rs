@@ -423,7 +423,7 @@ impl Pemeriksa<'_> {
                     }
                 }
             },
-            Stmt::Tegas { kond, .. } => {
+            Stmt::Tegas { kond, pesan, .. } => {
                 let t = self.eks(kond, Some(&Ty::Log));
                 if t != Ty::Log {
                     self.galat(
@@ -431,6 +431,23 @@ impl Pemeriksa<'_> {
                         format!("`tegas` memerlukan kondisi `log`, bukan `{}`", t.sebutan()),
                         "E0309",
                     );
+                }
+                if let Some(p) = pesan {
+                    // Pesan hanya dievaluasi sesaat sebelum program berhenti,
+                    // jadi apa pun yang dipindahkannya tidak berlaku sesudahnya.
+                    let dasar = self.ctx.kd.tanda();
+                    let t = self.eks(p, Some(&Ty::Teks));
+                    self.ctx.kd.kembali(&dasar);
+                    if t != Ty::Teks {
+                        self.galat(
+                            p.span,
+                            format!(
+                                "pesan `tegas` harus `teks`, bukan `{}`; tulis mis. `\"{{nilai}}\"`",
+                                t.sebutan()
+                            ),
+                            "E0395",
+                        );
+                    }
                 }
             }
             Stmt::Ekspresi(e) => {

@@ -396,6 +396,73 @@ impl Pemeriksa<'_> {
         }
     }
 
+    /// Metode pustaka teks, mis. `s.cari(x)`; `args[0]` penerimanya.
+    fn pustaka(&mut self, e: &Expr, p: Pustaka, args: &[Expr]) -> Ty {
+        self.s.panggil.insert(e.id, Panggilan::Pustaka(p));
+        let (penerima, lain) = match args.split_first() {
+            Some(v) => v,
+            None => return p.hasil(),
+        };
+        self.ctx.jangan_pindah += 1;
+        let t = self.eks(penerima, None);
+        self.ctx.jangan_pindah -= 1;
+        let t = match t {
+            Ty::Ref { dalam, .. } => *dalam,
+            lain => lain,
+        };
+        if !p.menerima(&t) {
+            let untuk = match p {
+                Pustaka::Gabung => "`Daftar<teks>`, `[teks]`, atau `[teks; N]`",
+                _ => "`teks`",
+            };
+            self.galat(
+                penerima.span,
+                format!(
+                    "metode `{}` hanya untuk {}, bukan `{}`",
+                    p.nama(),
+                    untuk,
+                    t.sebutan()
+                ),
+                "E0396",
+            );
+        }
+        if lain.len() != p.argumen().len() {
+            self.galat(
+                e.span,
+                format!(
+                    "metode `{}` memerlukan {} argumen, tetapi diberi {}; tulis `{}`",
+                    p.nama(),
+                    p.argumen().len(),
+                    lain.len(),
+                    p.contoh()
+                ),
+                "E0397",
+            );
+        }
+        // Wadahnya dibaca setelah argumennya dievaluasi, jadi tidak boleh
+        // diubah di sana. `teks` sendiri tidak pernah berubah.
+        let kunci = match p {
+            Pustaka::Gabung => self.kunci_baca(penerima),
+            _ => Default::default(),
+        };
+        for a in lain {
+            let t = self.eks(a, Some(&Ty::Teks));
+            if !matches!(t, Ty::Teks | Ty::Huruf) {
+                self.galat(
+                    a.span,
+                    format!(
+                        "argumen `{}` harus `teks` atau `huruf`, bukan `{}`",
+                        p.nama(),
+                        t.sebutan()
+                    ),
+                    "E0398",
+                );
+            }
+        }
+        self.lepas_pinjam_baca(&kunci.0, kunci.1);
+        p.hasil()
+    }
+
     pub(super) fn panggil_dalam(
         &mut self,
         e: &Expr,
@@ -409,8 +476,30 @@ impl Pemeriksa<'_> {
             nama = nama.trim_start_matches("__metode__").to_string();
         }
         nama = bawaan_kanonik(&nama).to_string();
+        if metode {
+            if let Some(p) = Pustaka::dari_nama(&nama) {
+                return self.pustaka(e, p, args);
+            }
+        }
         if metode && !self.s.baatan.iter().any(|b| b == &nama) {
-            self.galat(e.span, format!("tipe tidak punya metode `{}` (v0.1 hanya punya metode bawaan: panjang, ambil, tambah, sisip, hapus)", nama), "E0352");
+            let semua = || {
+                ["panjang", "ambil", "tambah", "sisip", "hapus"]
+                    .into_iter()
+                    .chain(Pustaka::SEMUA.into_iter().map(Pustaka::nama))
+            };
+            let pesan = format!("tipe tidak punya metode `{}`", nama);
+            let saran = self
+                .boleh_saran()
+                .then(|| saran_terdekat(&nama, semua()))
+                .flatten();
+            let saran = match saran {
+                Some(s) => format!("mungkin maksud Anda `{}`?", s),
+                None => format!(
+                    "metode yang ada: {}",
+                    semua().collect::<Vec<_>>().join(", ")
+                ),
+            };
+            self.galat_saran(e.span, pesan, "E0352", saran);
             for a in args {
                 self.eks(a, None);
             }
@@ -420,7 +509,9 @@ impl Pemeriksa<'_> {
             let sig = match self.s.sig.get(&nama).cloned() {
                 Some(s) => s,
                 None => {
-                    let saran = if self.boleh_saran() {
+                    let pustaka = Pustaka::dari_nama(&nama)
+                        .map(|p| format!("ini metode: tulis `{}`", p.contoh()));
+                    let saran = if pustaka.is_none() && self.boleh_saran() {
                         saran_terdekat(
                             &nama,
                             self.s
@@ -432,12 +523,13 @@ impl Pemeriksa<'_> {
                     } else {
                         None
                     };
-                    match saran {
+                    let saran = saran.map(|s| format!("mungkin maksud Anda `{}`?", s));
+                    match pustaka.or(saran) {
                         Some(s) => self.galat_saran(
                             e.span,
                             format!("fungsi `{}` belum dideklarasikan", nama),
                             "E0353",
-                            format!("mungkin maksud Anda `{}`?", s),
+                            s,
                         ),
                         None => self.galat(
                             e.span,

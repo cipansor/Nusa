@@ -21,6 +21,8 @@
 #define NUSA_MEMORI_HABIS 5
 /* Batas potongan teks `s[a..b]`, diperiksa pembangkit IR. */
 #define NUSA_POTONGAN 6
+/* `teks sebagai bil` untuk teks yang bukan bilangan. */
+#define NUSA_BUKAN_BILANGAN 7
 
 _Noreturn void nusa_gagal(int32_t kode, int32_t baris) {
     const char *pesan = "pelanggaran runtime";
@@ -31,6 +33,7 @@ _Noreturn void nusa_gagal(int32_t kode, int32_t baris) {
     case 4: pesan = "geser tidak sah"; break;
     case NUSA_MEMORI_HABIS: pesan = "memori habis"; break;
     case NUSA_POTONGAN: pesan = "potongan teks di luar batas"; break;
+    case NUSA_BUKAN_BILANGAN: pesan = "teks bukan bilangan"; break;
     default: break;
     }
     /* Keluaran program selalu mendahului pesan galat, seperti penafsir. */
@@ -43,7 +46,12 @@ _Noreturn void nusa_gagal(int32_t kode, int32_t baris) {
 
 void nusa_tegas(const char *pesan, int64_t len, int32_t baris) {
     fflush(stdout);
-    fprintf(stderr, "Nusa: `tegas` gagal pada baris %d: %.*s\n", (int)baris, (int)len, pesan);
+    fprintf(stderr, "Nusa: `tegas` gagal pada baris %d", (int)baris);
+    if (pesan) {
+        fputs(": ", stderr);
+        fwrite(pesan, 1, (size_t)len, stderr);
+    }
+    fputc('\n', stderr);
     fflush(stderr);
     exit(1);
 }
@@ -322,6 +330,273 @@ void nusa_teks_pecah(nusa_teks *hasil, double v) {
     /* Bentuknya sama dengan `nusa_tulis_pecah`. */
     if (v != v) nusa_teks_isi(hasil, "nan", 3);
     else nusa_teks_isi(hasil, s, snprintf(s, sizeof s, "%g", v));
+}
+
+/* Pustaka teks. Hasilnya sama dengan `src/pustaka.rs` untuk penafsir. */
+
+/* Pola yang siap dicari berkali-kali dengan algoritma *two-way* (Crochemore
+ * dan Perrin): waktu linear untuk pola dan teks apa pun, tanpa memori
+ * tambahan. `memmem` tidak dipakai karena di sebagian sistem kuadratis. */
+typedef struct {
+    const unsigned char *q;
+    int64_t m;
+    int64_t kanan; /* awal paruh kanan pada faktorisasi kritis */
+    int64_t geser; /* setelah paruh kanan cocok tetapi paruh kirinya tidak */
+    int64_t ingat; /* awalan yang pasti cocok setelah geseran itu */
+} nusa_pola;
+
+/* Awal akhiran terbesar menurut urutan byte (atau kebalikannya). */
+static int64_t nusa_akhiran_maks(const unsigned char *q, int64_t m, int balik, int64_t *periode) {
+    int64_t i = 0, j = 1, k = 0, p = 1;
+    while (j + k < m) {
+        unsigned char a = q[i + k], b = q[j + k];
+        if (a == b) {
+            if (k + 1 == p) {
+                j += p;
+                k = 0;
+            } else {
+                k++;
+            }
+        } else if ((a > b) != balik) {
+            j += k + 1;
+            k = 0;
+            p = j - i;
+        } else {
+            i = j++;
+            k = 0;
+            p = 1;
+        }
+    }
+    *periode = p;
+    return i;
+}
+
+/* `m` > 0. */
+static nusa_pola nusa_pola_baru(const char *s, int64_t m) {
+    const unsigned char *q = (const unsigned char *)s;
+    int64_t p1, p2;
+    int64_t k1 = nusa_akhiran_maks(q, m, 0, &p1);
+    int64_t k2 = nusa_akhiran_maks(q, m, 1, &p2);
+    int64_t kanan = k2 > k1 ? k2 : k1, p = k2 > k1 ? p2 : p1;
+    if (kanan + p <= m && memcmp(q, q + p, (size_t)kanan) == 0)
+        return (nusa_pola){q, m, kanan, p, m - p};
+    int64_t sisa = m - kanan + 1;
+    return (nusa_pola){q, m, kanan, kanan > sisa ? kanan : sisa, 0};
+}
+
+/* Kemunculan pertama yang mulai pada `pos` atau sesudahnya, atau -1. */
+static int64_t nusa_pola_cari(const nusa_pola *a, const char *s, int64_t n, int64_t pos) {
+    const unsigned char *h = (const unsigned char *)s, *q = a->q;
+    int64_t m = a->m, kanan = a->kanan, ingat = 0;
+    while (n - pos >= m) {
+        if (ingat == 0) {
+            /* Lompat ke tempat byte pertama paruh kanan cocok. */
+            const unsigned char *t = memchr(h + pos + kanan, q[kanan], (size_t)(n - m - pos + 1));
+            if (!t) return -1;
+            pos = t - h - kanan;
+        }
+        int64_t k = kanan > ingat ? kanan : ingat;
+        while (k < m && q[k] == h[pos + k]) k++;
+        if (k < m) {
+            pos += k - kanan + 1;
+            ingat = 0;
+            continue;
+        }
+        k = kanan;
+        while (k > ingat && q[k - 1] == h[pos + k - 1]) k--;
+        if (k <= ingat) return pos;
+        pos += a->geser;
+        ingat = a->ingat;
+    }
+    return -1;
+}
+
+int64_t nusa_teks_cari(const char *p, int64_t n, const char *q, int64_t m) {
+    if (m == 0) return 0;
+    if (m > n) return -1;
+    nusa_pola pola = nusa_pola_baru(q, m);
+    return nusa_pola_cari(&pola, p, n, 0);
+}
+
+typedef struct { void *data; int64_t panjang, kap; } nusa_daftar;
+
+/* Bagian-bagiannya berbagi penyangga dengan teks asalnya. */
+void nusa_teks_pisah(nusa_daftar *hasil, const char *p, int64_t n, nusa_penyangga *pemilik,
+                     const char *q, int64_t m) {
+    nusa_daftar d = {NULL, 0, 0};
+    nusa_teks t;
+    if (m == 0) {
+        for (int64_t i = 0; i < n; i++) {
+            t = (nusa_teks){p + i, 1, pemilik};
+            nusa_daftar_tambah(&d.data, &d.panjang, &d.kap, &t, sizeof t);
+        }
+    } else {
+        nusa_pola pola = nusa_pola_baru(q, m);
+        int64_t awal = 0, i;
+        while ((i = nusa_pola_cari(&pola, p, n, awal)) >= 0) {
+            t = (nusa_teks){p + awal, i - awal, pemilik};
+            nusa_daftar_tambah(&d.data, &d.panjang, &d.kap, &t, sizeof t);
+            awal = i + m;
+        }
+        t = (nusa_teks){p + awal, n - awal, pemilik};
+        nusa_daftar_tambah(&d.data, &d.panjang, &d.kap, &t, sizeof t);
+    }
+    if (pemilik) pemilik->acuan += d.panjang;
+    *hasil = d;
+}
+
+/* Semua `q` di `p` menjadi `b`. */
+void nusa_teks_ganti(nusa_teks *hasil, const char *p, int64_t n, nusa_penyangga *pemilik,
+                     const char *q, int64_t m, const char *b, int64_t bn) {
+    int64_t ada = 0, i = 0, awal = 0, total;
+    nusa_pola pola;
+    if (m > 0) {
+        pola = nusa_pola_baru(q, m);
+        while ((i = nusa_pola_cari(&pola, p, n, i)) >= 0) {
+            ada++;
+            i += m;
+        }
+    }
+    if (ada == 0) {
+        nusa_teks_bagi(hasil, p, n, pemilik);
+        return;
+    }
+    if (__builtin_mul_overflow(ada, bn, &total) || __builtin_add_overflow(total, n - ada * m, &total))
+        nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    nusa_penyangga *baru = nusa_penyangga_baru(0, total, 0);
+    char *t = baru->byte;
+    while ((i = nusa_pola_cari(&pola, p, n, awal)) >= 0) {
+        memcpy(t, p + awal, (size_t)(i - awal));
+        t += i - awal;
+        memcpy(t, b, (size_t)bn);
+        t += bn;
+        awal = i + m;
+    }
+    memcpy(t, p + awal, (size_t)(n - awal));
+    *hasil = (nusa_teks){baru->byte, total, baru};
+}
+
+/* Sambungan `d[0..n]` dengan `q` di antaranya. */
+void nusa_teks_gabung(nusa_teks *hasil, const nusa_teks *d, int64_t n, const char *q, int64_t m) {
+    if (n == 1) {
+        nusa_teks_bagi(hasil, d->p, d->n, d->pemilik);
+        return;
+    }
+    int64_t total = 0;
+    if (n > 1 && __builtin_mul_overflow(n - 1, m, &total)) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    for (int64_t i = 0; i < n; i++)
+        if (__builtin_add_overflow(total, d[i].n, &total)) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    nusa_penyangga *baru = nusa_penyangga_baru(0, total, 0);
+    char *t = baru->byte;
+    for (int64_t i = 0; i < n; i++) {
+        if (i > 0) {
+            memcpy(t, q, (size_t)m);
+            t += m;
+        }
+        memcpy(t, d[i].p, (size_t)d[i].n);
+        t += d[i].n;
+    }
+    *hasil = (nusa_teks){baru->byte, total, baru};
+}
+
+static int64_t nusa_angka(const char *p, int64_t n, int64_t i) {
+    while (i < n && p[i] >= '0' && p[i] <= '9') i++;
+    return i;
+}
+
+static int64_t nusa_tanda(const char *p, int64_t n, int64_t i) {
+    return i + (i < n && (p[i] == '+' || p[i] == '-'));
+}
+
+/* Baca `[+-]?angka+` di rentang [lo, hi]; `hi` pola bit tanpa tanda.
+ * Hasilnya 0 atau kode galat. */
+static int32_t nusa_baca_bulat(const char *p, int64_t n, int64_t lo, uint64_t hi, int64_t *hasil) {
+    int64_t i = nusa_tanda(p, n, 0);
+    if (i == n || nusa_angka(p, n, i) != n) return NUSA_BUKAN_BILANGAN;
+    int negatif = p[0] == '-';
+    uint64_t v = 0, batas = negatif ? (uint64_t)0 - (uint64_t)lo : hi;
+    for (; i < n; i++) {
+        if (__builtin_mul_overflow(v, (uint64_t)10, &v) ||
+            __builtin_add_overflow(v, (uint64_t)(p[i] - '0'), &v) || v > batas)
+            return 1;
+    }
+    *hasil = (int64_t)(negatif ? (uint64_t)0 - v : v);
+    return 0;
+}
+
+int64_t nusa_teks_ke_bulat(const char *p, int64_t n, int64_t lo, int64_t hi, int32_t baris) {
+    int64_t v = 0;
+    int32_t galat = nusa_baca_bulat(p, n, lo, (uint64_t)hi, &v);
+    if (galat) nusa_gagal(galat, baris);
+    return v;
+}
+
+int32_t nusa_teks_bisa_bil(const char *p, int64_t n) {
+    int64_t v;
+    return nusa_baca_bulat(p, n, INT64_MIN, INT64_MAX, &v) == 0;
+}
+
+/* `[+-]?angka+(.angka+)?([eE][+-]?angka+)?` */
+int32_t nusa_teks_bisa_pecah(const char *p, int64_t n) {
+    int64_t awal = nusa_tanda(p, n, 0), i = nusa_angka(p, n, awal);
+    if (i == awal) return 0;
+    if (i < n && p[i] == '.') {
+        awal = i + 1;
+        i = nusa_angka(p, n, awal);
+        if (i == awal) return 0;
+    }
+    if (i < n && (p[i] == 'e' || p[i] == 'E')) {
+        awal = nusa_tanda(p, n, i + 1);
+        i = nusa_angka(p, n, awal);
+        if (i == awal) return 0;
+    }
+    return i == n;
+}
+
+/* Angka bermakna yang menentukan pembulatan `double` tidak lebih dari 768;
+ * sisanya cukup diwakili satu angka bukan nol. Dengan begitu `strtod` menerima
+ * teks pendek tanpa titik desimal: waktunya tidak bergantung pada panjang
+ * teks, dan hasilnya tidak bergantung pada lokal. */
+#define NUSA_ANGKA_BERMAKNA 800
+
+double nusa_teks_ke_pecah(const char *p, int64_t n, int32_t baris) {
+    if (!nusa_teks_bisa_pecah(p, n)) nusa_gagal(NUSA_BUKAN_BILANGAN, baris);
+    char s[NUSA_ANGKA_BERMAKNA + 32];
+    int ada = 0, sisa = 0, pecahan = 0;
+    int64_t pangkat = 0, e = 0, i = nusa_tanda(p, n, 0);
+    for (; i < n && p[i] != 'e' && p[i] != 'E'; i++) {
+        if (p[i] == '.') {
+            pecahan = 1;
+            continue;
+        }
+        if ((ada > 0 || p[i] != '0') && ada < NUSA_ANGKA_BERMAKNA) {
+            s[ada++] = p[i];
+            pangkat -= pecahan;
+        } else if (ada == 0) {
+            pangkat -= pecahan;
+        } else {
+            sisa |= p[i] != '0';
+            pangkat += !pecahan;
+        }
+    }
+    if (sisa) {
+        s[ada++] = '1';
+        pangkat--;
+    }
+    if (i < n) {
+        int minus = p[i + 1] == '-';
+        for (i = nusa_tanda(p, n, i + 1); i < n; i++)
+            if (e < INT64_MAX / 100) e = e * 10 + (p[i] - '0');
+        pangkat += minus ? -e : e;
+    }
+    if (pangkat > 99999) pangkat = 99999;
+    if (pangkat < -99999) pangkat = -99999;
+    double v = 0;
+    if (ada > 0) {
+        snprintf(s + ada, sizeof s - (size_t)ada, "e%lld", (long long)pangkat);
+        v = strtod(s, NULL);
+    }
+    return p[0] == '-' ? -v : v;
 }
 
 void nusa_tulis_varian(int32_t tag, const nusa_teks *tabel, int32_t n) {

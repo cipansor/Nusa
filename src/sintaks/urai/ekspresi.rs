@@ -203,7 +203,7 @@ impl Pengurai<'_> {
 
     /// Laporkan dan lompati sisa pernyataan bila `e` melampaui
     /// [`TINGGI_EKSPRESI_MAKS`].
-    fn terlalu_tinggi(&mut self, e: &Expr) -> bool {
+    pub(super) fn terlalu_tinggi(&mut self, e: &Expr) -> bool {
         if self.tinggi_eks(e) <= TINGGI_EKSPRESI_MAKS {
             return false;
         }
@@ -434,7 +434,8 @@ impl Pengurai<'_> {
                 Tok::LPar => {
                     // panggilan hanya sah untuk nama fungsi
                     let sp = self.maju().1;
-                    let mut args = self.argumen();
+                    let cetak = matches!(&e.kind, ExprKind::Var(n) if nama_cetak(n));
+                    let args = self.argumen(cetak);
                     let (nama, span) = match &e.kind {
                         ExprKind::Var(n) => (n.clone(), e.span.gabung(&sp)),
                         _ => {
@@ -447,9 +448,6 @@ impl Pengurai<'_> {
                             (String::new(), e.span.gabung(&sp))
                         }
                     };
-                    if nama_cetak(&nama) {
-                        args = self.perluas_interpolasi(args);
-                    }
                     e = Expr {
                         id: self.id_baru(),
                         span,
@@ -497,18 +495,17 @@ impl Pengurai<'_> {
                     }
                     if self.intip() == &Tok::LPar {
                         self.maju();
-                        let args = self.argumen();
+                        let mut args = self.argumen(false);
                         let span = e.span.gabung(&nsp);
-                        let dasar = e;
-                        let panggil = Expr {
+                        args.insert(0, e);
+                        e = Expr {
                             id: self.id_baru(),
                             span,
                             kind: ExprKind::Panggil {
                                 nama: format!("__metode__{}", nama),
-                                args: vec![dasar.clone()].into_iter().chain(args).collect(),
+                                args,
                             },
                         };
-                        e = panggil;
                     } else {
                         let span = e.span.gabung(&nsp);
                         e = Expr {
@@ -569,13 +566,29 @@ impl Pengurai<'_> {
         e
     }
 
-    pub(super) fn argumen(&mut self) -> Vec<Expr> {
+    /// Argumen sesudah `(`. Untuk `cetak`, literal berinterpolasi yang berdiri
+    /// sendiri menjadi beberapa argumen: bagiannya langsung dicetak tanpa
+    /// menyusun teks antara.
+    pub(super) fn argumen(&mut self, cetak: bool) -> Vec<Expr> {
         let mut args = Vec::new();
         if self.makan(&Tok::RPar) {
             return args;
         }
         loop {
-            args.push(self.ekspresi_terkurung());
+            match self.intip().clone() {
+                Tok::Teks(s)
+                    if cetak
+                        && berinterpolasi(&s)
+                        && matches!(self.intip_n(1), Tok::Koma | Tok::RPar) =>
+                {
+                    let span = self.maju().1;
+                    match self.pecah_interpolasi(&s, span) {
+                        Some(bagian) => args.extend(bagian),
+                        None => args.push(self.teks_expr(s, span)),
+                    }
+                }
+                _ => args.push(self.ekspresi_terkurung()),
+            }
             if !self.makan(&Tok::Koma) {
                 break;
             }
@@ -643,10 +656,10 @@ impl Pengurai<'_> {
             }
             Tok::Teks(s) => {
                 self.maju();
-                Expr {
-                    id: self.id_baru(),
-                    span: sp,
-                    kind: ExprKind::Teks(s),
+                if berinterpolasi(&s) {
+                    self.interpolasi(s, sp)
+                } else {
+                    self.teks_expr(s, sp)
                 }
             }
             Tok::Benar => {

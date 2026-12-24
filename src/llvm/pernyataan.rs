@@ -268,9 +268,18 @@ impl<'a> Codegen<'a> {
                 self.emit(&format!("br i1 {}, label %{}, label %{}", k.reg, lo, lg));
                 self.ctx.badan.push_str(&format!("{}:\n", lg));
                 self.ctx.buntu = false;
-                let pesan_teks = pesan.clone().unwrap_or_else(|| "tegas gagal".to_string());
-                let p = self.teks_konst(&pesan_teks);
-                let l = pesan_teks.len();
+                // Setelah pesannya disusun program berhenti: tidak ada yang
+                // perlu dilepas.
+                let titipan = self.ctx.sisa.len();
+                let (p, l) = match pesan {
+                    Some(e) => {
+                        let v = self.ekspresi(e);
+                        let [p, l, _] = self.urai_teks(&v.reg);
+                        (p, l)
+                    }
+                    None => ("null".into(), "0".into()),
+                };
+                self.ctx.sisa.truncate(titipan);
                 self.emit(&format!(
                     "call void @nusa_tegas(i8* {}, i64 {}, i32 {})",
                     p, l, span.baris

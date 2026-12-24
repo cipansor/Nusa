@@ -537,70 +537,25 @@ enum StatusKurung {
     TakSah,
 }
 
-/// Pindai `{ ( [` di luar teks, huruf, dan komentar. REPL meminta baris
+/// Hitung `{ ( [` di luar teks, huruf, dan komentar. REPL meminta baris
 /// lanjutan selama hasilnya `Lanjut` atau `LanjutKomentar`.
 fn status_kurung(s: &str) -> StatusKurung {
-    let mut d = 0i32;
-    let mut chars = s.chars().peekable();
-    let mut dalam_teks = false;
-    let mut dalam_huruf = false;
-    let mut dalam_komentar = false;
-    let mut kedalaman_komentar_blok = 0usize;
-    while let Some(c) = chars.next() {
-        if dalam_komentar {
-            if c == '\n' {
-                dalam_komentar = false;
-            }
-            continue;
-        }
-        if kedalaman_komentar_blok > 0 {
-            if c == '/' && chars.peek() == Some(&'*') {
-                chars.next();
-                kedalaman_komentar_blok += 1;
-            } else if c == '*' && chars.peek() == Some(&'/') {
-                chars.next();
-                kedalaman_komentar_blok -= 1;
-            }
-            continue;
-        }
-        if dalam_teks || dalam_huruf {
-            if c == '\n' {
-                return StatusKurung::TakSah;
-            }
-            if c == '\\' {
-                match chars.next() {
-                    None | Some('\n') => return StatusKurung::TakSah,
-                    Some(_) => {}
-                }
-            } else if dalam_teks && c == '"' {
-                dalam_teks = false;
-            } else if dalam_huruf && c == '\'' {
-                dalam_huruf = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => dalam_teks = true,
-            '\'' => dalam_huruf = true,
-            '#' => dalam_komentar = true,
-            '/' if chars.peek() == Some(&'/') => {
-                dalam_komentar = true;
-                chars.next();
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                kedalaman_komentar_blok = 1;
-                chars.next();
-            }
-            '{' | '(' | '[' => d += 1,
-            '}' | ')' | ']' => d -= 1,
-            _ => {}
-        }
-    }
-    if dalam_teks || dalam_huruf {
+    use crate::sintaks::lex::{lentik, Tok};
+    let h = lentik(s, "");
+    let ada = |kode: &[&str]| h.diag.iter().any(|d| kode.contains(&d.kode.as_str()));
+    if ada(&["E0007", "E0008"]) {
         return StatusKurung::TakSah;
     }
-    if kedalaman_komentar_blok > 0 {
+    if ada(&["E0002"]) {
         return StatusKurung::LanjutKomentar;
+    }
+    let mut d = 0i64;
+    for (t, _) in &h.token {
+        match t {
+            Tok::LBrace | Tok::LPar | Tok::LBracket => d += 1,
+            Tok::RBrace | Tok::RPar | Tok::RBracket => d -= 1,
+            _ => {}
+        }
     }
     if d > 0 {
         StatusKurung::Lanjut
@@ -619,6 +574,7 @@ mod tests {
         assert_eq!(status_kurung("jika x { }"), StatusKurung::Selesai);
         assert_eq!(status_kurung("cetak(\"{\")"), StatusKurung::Selesai);
         assert_eq!(status_kurung("cetak(\"a\") // {"), StatusKurung::Selesai);
+        assert_eq!(status_kurung(r#"cetak("{f("(")}")"#), StatusKurung::Selesai);
         assert_eq!(status_kurung("cetak('#')"), StatusKurung::Selesai);
         assert_eq!(status_kurung("untuk i dalam 0..3 {"), StatusKurung::Lanjut);
         assert_eq!(status_kurung("/* { */ 1"), StatusKurung::Selesai);

@@ -373,10 +373,13 @@ impl<'a> Codegen<'a> {
             | Stmt::Jika { kond: e, .. }
             | Stmt::Selama { kond: e, .. }
             | Stmt::UntukIsi { wadah: e, .. }
-            | Stmt::Tegas { kond: e, .. }
             | Stmt::Cocok { nilai: e, .. }
             | Stmt::Kembali(Some(e), _)
             | Stmt::Ekspresi(e) => cek(e),
+            Stmt::Tegas { kond, pesan, .. } => {
+                cek(kond);
+                pesan.iter().for_each(cek);
+            }
             Stmt::Tugas {
                 target: a,
                 nilai: b,
@@ -424,7 +427,7 @@ impl<'a> Codegen<'a> {
     }
 
     /// Panggil fungsi runtime yang menulis teks baru ke slot hasil bersama.
-    fn teks_baru(&mut self, fungsi: &str, args: &str) -> Val {
+    pub(super) fn teks_baru(&mut self, fungsi: &str, args: &str) -> Val {
         let slot = match &self.ctx.slot_teks {
             Some(s) => s.clone(),
             None => {

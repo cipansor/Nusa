@@ -97,6 +97,7 @@ impl<'a> Codegen<'a> {
                 }
             }
             Some(Panggilan::Bawaan(n)) => self.bawaan(e, &n, args),
+            Some(Panggilan::Pustaka(p)) => self.pustaka(p, args),
             None => Val {
                 reg: "0".into(),
                 ty: Ty::Kosong,
@@ -106,7 +107,7 @@ impl<'a> Codegen<'a> {
 
     /// Hasil fungsi membawa hitungannya sendiri. Nilai pindah diterima
     /// pemakainya, kecuali di konteks yang hanya melihat (`panjang(buat())`).
-    fn hasil_baru(&mut self, v: &Val) {
+    pub(super) fn hasil_baru(&mut self, v: &Val) {
         if self.ctx.jangan_pindah > 0 || !self.perlu_bebas(&v.ty) {
             self.titip(&v.reg, &v.ty);
         }
