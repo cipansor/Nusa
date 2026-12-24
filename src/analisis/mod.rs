@@ -190,6 +190,8 @@ struct FungsiCtx {
     sebagai_dasar: u32,
     dalam_selama: u32,
     dalam_jamin: bool,
+    /// Memeriksa `perlu`, `jamin`, atau `invarian`.
+    dalam_kontrak: bool,
     keluar_loop: Vec<KeluarLoop>,
     /// Pinjaman `&ubah` argumen yang masih "dipesan" (dua fase): bertindak
     /// sebagai pinjaman baca sampai semua argumen panggilan dievaluasi.
@@ -217,8 +219,28 @@ struct ProbeLoop<'a> {
 }
 
 pub const BAWAAN: &[&str] = &[
-    "cetak", "cetakln", "ctk", "tulis", "tls", "daftar", "tambah", "tmb", "panjang", "pjg",
-    "ambil", "amb", "gagal", "ggl", "sisip", "ssp", "hapus", "hps",
+    "cetak",
+    "cetakln",
+    "ctk",
+    "tulis",
+    "tls",
+    "daftar",
+    "tambah",
+    "tmb",
+    "panjang",
+    "pjg",
+    "ambil",
+    "amb",
+    "gagal",
+    "ggl",
+    "sisip",
+    "ssp",
+    "hapus",
+    "hps",
+    "baca_baris",
+    "ada_baris",
+    "baca_berkas",
+    "bisa_baca",
 ];
 
 /// Nama kanonik untuk sinonim fungsi bawaan (gaya PR #1/#3).

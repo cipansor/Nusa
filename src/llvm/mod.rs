@@ -1011,6 +1011,11 @@ impl<'a> Codegen<'a> {
         s.push_str("declare void @nusa_teks_pisah(i8*, i8*, i64, i8*, i8*, i64)\n");
         s.push_str("declare void @nusa_teks_ganti(%teks*, i8*, i64, i8*, i8*, i64, i8*, i64)\n");
         s.push_str("declare void @nusa_teks_gabung(%teks*, %teks*, i64, i8*, i64)\n");
+        s.push_str("declare void @nusa_teks_baris(i8*, i8*, i64, i8*)\n");
+        s.push_str("declare void @nusa_baca_baris(%teks*, i8*, i64, i32)\n");
+        s.push_str("declare void @nusa_baca_berkas(%teks*, i8*, i64, i32)\n");
+        s.push_str("declare i32 @nusa_ada_baris(i32)\n");
+        s.push_str("declare i32 @nusa_bisa_baca(i8*, i64)\n");
         s.push_str("declare i32 @nusa_teks_bisa_bil(i8*, i64)\n");
         s.push_str("declare i32 @nusa_teks_bisa_pecah(i8*, i64)\n");
         s.push_str("declare i64 @nusa_teks_ke_bulat(i8*, i64, i64, i64, i32)\n");

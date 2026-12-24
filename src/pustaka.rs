@@ -14,6 +14,8 @@ pub enum Pustaka {
     Cari,
     /// Bagian-bagian di antara pembatas.
     Pisah,
+    /// Baris-baris tanpa `\n` atau `\r\n` penutupnya.
+    Baris,
     /// Ganti semua kemunculan.
     Ganti,
     /// Sambung semua teks dengan sela di antaranya.
@@ -25,9 +27,10 @@ pub enum Pustaka {
 }
 
 impl Pustaka {
-    pub const SEMUA: [Pustaka; 6] = [
+    pub const SEMUA: [Pustaka; 7] = [
         Pustaka::Cari,
         Pustaka::Pisah,
+        Pustaka::Baris,
         Pustaka::Ganti,
         Pustaka::Gabung,
         Pustaka::BisaBil,
@@ -38,6 +41,7 @@ impl Pustaka {
         match self {
             Pustaka::Cari => "cari",
             Pustaka::Pisah => "pisah",
+            Pustaka::Baris => "baris",
             Pustaka::Ganti => "ganti",
             Pustaka::Gabung => "gabung",
             Pustaka::BisaBil => "bisa_bil",
@@ -56,14 +60,14 @@ impl Pustaka {
             Pustaka::Pisah => &["batas"],
             Pustaka::Ganti => &["lama", "baru"],
             Pustaka::Gabung => &["sela"],
-            Pustaka::BisaBil | Pustaka::BisaPecah => &[],
+            Pustaka::Baris | Pustaka::BisaBil | Pustaka::BisaPecah => &[],
         }
     }
 
     pub fn hasil(self) -> Ty {
         match self {
             Pustaka::Cari => Ty::Bil,
-            Pustaka::Pisah => Ty::Daftar(Box::new(Ty::Teks)),
+            Pustaka::Pisah | Pustaka::Baris => Ty::Daftar(Box::new(Ty::Teks)),
             Pustaka::Ganti | Pustaka::Gabung => Ty::Teks,
             Pustaka::BisaBil | Pustaka::BisaPecah => Ty::Log,
         }
@@ -92,7 +96,7 @@ impl Pustaka {
 
 /// Posisi byte `c` pertama di `h`. Dibandingkan per blok supaya kompiler
 /// dapat memakai instruksi vektor.
-fn posisi_byte(h: &[u8], c: u8) -> Option<usize> {
+pub(crate) fn posisi_byte(h: &[u8], c: u8) -> Option<usize> {
     const BLOK: usize = 32;
     let mut awal = 0;
     for blok in h.chunks(BLOK) {

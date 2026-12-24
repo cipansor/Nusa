@@ -551,6 +551,7 @@ impl Sema {
             sebagai_dasar: 0,
             dalam_selama: 0,
             dalam_jamin: false,
+            dalam_kontrak: false,
             keluar_loop: Vec::new(),
             dua_fase: Vec::new(),
             jumlah_param: f.params.len() as u64,
@@ -581,6 +582,7 @@ impl Sema {
             probe_pesan: None,
             terjangkau: true,
         };
+        cek.ctx.dalam_kontrak = true;
         for e in f.perlu.iter() {
             let t = cek.eks(e, None);
             if t != Ty::Log {
@@ -605,6 +607,7 @@ impl Sema {
             }
         }
         cek.ctx.dalam_jamin = false;
+        cek.ctx.dalam_kontrak = false;
         cek.blok(&f.badan);
         cek.akhir_pernyataan();
     }

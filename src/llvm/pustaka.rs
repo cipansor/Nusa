@@ -21,7 +21,9 @@ impl<'a> Codegen<'a> {
             let v = self.nilai_ref(v);
             let [p, n, o] = self.urai_teks(&v.reg);
             match f {
-                Pustaka::Pisah | Pustaka::Ganti => format!("i8* {}, i64 {}, i8* {}", p, n, o),
+                Pustaka::Pisah | Pustaka::Baris | Pustaka::Ganti => {
+                    format!("i8* {}, i64 {}, i8* {}", p, n, o)
+                }
                 _ => format!("i8* {}, i64 {}", p, n),
             }
         };
@@ -50,13 +52,14 @@ impl<'a> Codegen<'a> {
                     ty: Ty::Log,
                 }
             }
-            Pustaka::Pisah => {
+            Pustaka::Pisah | Pustaka::Baris => {
                 let ty = f.hasil();
                 let t = self.llty(&ty);
                 let slot = self.alloca(&t);
                 let p = self.tmp();
                 self.emit(&format!("{} = bitcast {}* {} to i8*", p, t, slot));
-                self.emit(&format!("call void @nusa_teks_pisah(i8* {}, {})", p, argv));
+                let n = f.nama();
+                self.emit(&format!("call void @nusa_teks_{}(i8* {}, {})", n, p, argv));
                 let reg = self.muat(&slot, &ty);
                 let v = Val { reg, ty };
                 self.hasil_baru(&v);
@@ -64,6 +67,35 @@ impl<'a> Codegen<'a> {
             }
             Pustaka::Ganti => self.teks_baru("nusa_teks_ganti", &argv),
             Pustaka::Gabung => self.teks_baru("nusa_teks_gabung", &argv),
+        }
+    }
+
+    /// Fungsi bawaan pembaca masukan: `baca_baris`, `ada_baris`,
+    /// `baca_berkas`, `bisa_baca`.
+    pub(super) fn masukan(&mut self, nama: &str, arg: Option<&Expr>, baris: u32) -> Val {
+        let [p, n] = match arg {
+            Some(a) => {
+                let v = self.ekspresi(a);
+                let v = self.ke_teks(v);
+                let [p, n, _] = self.urai_teks(&v.reg);
+                [p, n]
+            }
+            None => ["null".into(), "0".into()],
+        };
+        let argv = match nama {
+            "ada_baris" => format!("i32 {}", baris),
+            "bisa_baca" => format!("i8* {}, i64 {}", p, n),
+            _ => {
+                let argv = format!("i8* {}, i64 {}, i32 {}", p, n, baris);
+                return self.teks_baru(&format!("nusa_{}", nama), &argv);
+            }
+        };
+        let (r, c) = (self.tmp(), self.tmp());
+        self.emit(&format!("{} = call i32 @nusa_{}({})", r, nama, argv));
+        self.emit(&format!("{} = icmp ne i32 {}, 0", c, r));
+        Val {
+            reg: c,
+            ty: Ty::Log,
         }
     }
 

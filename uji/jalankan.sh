@@ -26,13 +26,19 @@ harap_galat() { # nama, kode, perintah...
   fi
 }
 
+# masukan (stdin) sebuah contoh; kosong bila tidak ada berkasnya
+masukan() { # nama-contoh
+  if [ -f "uji/masukan/$1.txt" ]; then echo "uji/masukan/$1.txt"; else echo /dev/null; fi
+}
+
 # keluaran penafsir == keluaran biner == berkas harapan
 harap_sama() { # nama-contoh
   local nama=$1
   local harap="uji/harapan/$nama.txt"
-  "$NUSA" jalan "contoh/$nama.ns" >"$TMP/tafsir.out" 2>"$TMP/tafsir.err"
+  local masuk; masuk=$(masukan "$nama")
+  "$NUSA" jalan "contoh/$nama.ns" <"$masuk" >"$TMP/tafsir.out" 2>"$TMP/tafsir.err"
   local kode_tafsir=$?
-  "$TMP/biner-$nama" >"$TMP/biner.out" 2>&1
+  "$TMP/biner-$nama" <"$masuk" >"$TMP/biner.out" 2>&1
   local kode_biner=$?
   if [ $kode_tafsir -ne 0 ] || [ $kode_biner -ne 0 ]; then
     no "$nama: proses keluar bukan 0"; sed -n '1,4p' "$TMP/tafsir.err" | sed 's/^/        /'; return
@@ -51,11 +57,11 @@ for f in contoh/*.ns; do
   d=$(basename "$f" .ns)
   harap_sukses "periksa $(basename "$f")" "$NUSA" periksa "$f"
   harap_sukses "bangun  $(basename "$f")" "$NUSA" bangun "$f" -o "$TMP/biner-$d"
-  harap_sukses "periksa+tafsir $(basename "$f")" sh -c "'$NUSA' jalan '$f' >/dev/null 2>&1 || [ \$? -eq 1 ]"
+  harap_sukses "periksa+tafsir $(basename "$f")" sh -c "'$NUSA' jalan '$f' <'$(masukan "$d")' >/dev/null 2>&1 || [ \$? -eq 1 ]"
 done
 
 echo "== kesetaraan penafsir dengan hasil kompilasi =="
-for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan kata; do
+for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan kata kas; do
   harap_sama "$d"
 done
 

@@ -5,102 +5,18 @@
 //! ada) biner ber-AddressSanitizer + LeakSanitizer; ketiganya harus mencetak
 //! hal yang sama tanpa bocor dan tanpa menyentuh memori yang sudah bebas.
 
-use std::io::Write;
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+#[path = "umum/mesin.rs"]
+mod mesin;
+
+use mesin::{biner, jalankan, nusa, teks, tulis};
 use std::time::{Duration, Instant};
 
-fn tulis(nama: &str, isi: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("teks");
-    std::fs::create_dir_all(&d).unwrap();
-    let f = d.join(format!("{nama}.ns"));
-    std::fs::write(&f, isi).unwrap();
-    f
-}
-
-fn nusa(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_nusa"))
-        .args(args)
-        .env("NO_COLOR", "1")
-        .output()
-        .expect("menjalankan nusa")
-}
-
-fn teks(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
-}
-
-fn ada(alat: &[&str]) -> Option<String> {
-    alat.iter()
-        .find(|t| {
-            Command::new(t)
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-        })
-        .map(|t| t.to_string())
-}
-
-/// Biner biasa dan, bila clang ada, biner ASan untuk program ini.
-fn biner(f: &std::path::Path) -> Vec<PathBuf> {
-    let jalur = f.to_str().unwrap();
-    let mut semua = Vec::new();
-    if ada(&["llc-19", "llc-18", "llc"]).is_some() && ada(&["cc", "clang-19", "clang"]).is_some() {
-        let b = f.with_extension("biner");
-        let o = nusa(&[
-            "bangun",
-            "--boleh-takaman",
-            jalur,
-            "-o",
-            b.to_str().unwrap(),
-        ]);
-        assert!(o.status.success(), "{}", teks(&o.stderr));
-        semua.push(b);
-    }
-    if let Some(clang) = ada(&["clang-19", "clang"]) {
-        let ir = nusa(&["ir", "--boleh-takaman", jalur]);
-        assert!(ir.status.success(), "{}", teks(&ir.stderr));
-        let ll = f.with_extension("ll");
-        std::fs::write(&ll, &ir.stdout).unwrap();
-        let b = f.with_extension("asan");
-        let rt = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime/nusa_rt.c");
-        let c = Command::new(clang)
-            .args(["-fsanitize=address", "-w", "-g", "-o"])
-            .args([&b, &ll, &rt])
-            .arg("-lm")
-            .output()
-            .unwrap();
-        assert!(c.status.success(), "{}", teks(&c.stderr));
-        semua.push(b);
-    }
-    semua
-}
-
-fn jalankan_biner(b: &std::path::Path) -> Output {
-    let mut c = Command::new(b);
-    // LeakSanitizer tidak tersedia di macOS; ASan tetap memeriksa memori.
-    if cfg!(target_os = "linux") {
-        c.env("ASAN_OPTIONS", "detect_leaks=1");
-    }
-    c.output().unwrap()
+fn jalankan_biner(b: &std::path::Path) -> std::process::Output {
+    jalankan(b, &[], b"")
 }
 
 fn berjalan(nama: &str, isi: &str, harap: &str) {
-    let f = tulis(nama, isi);
-    let o = nusa(&["jalan", "--boleh-takaman", f.to_str().unwrap()]);
-    assert_eq!(teks(&o.stdout), harap, "penafsir\n{}", teks(&o.stderr));
-    assert!(o.status.success(), "{}", teks(&o.stderr));
-    for b in biner(&f) {
-        let o = jalankan_biner(&b);
-        assert_eq!(
-            teks(&o.stdout),
-            harap,
-            "{}\n{}",
-            b.display(),
-            teks(&o.stderr)
-        );
-        assert!(o.status.success(), "{}: {}", b.display(), teks(&o.stderr));
-    }
+    mesin::berjalan("teks", nama, isi, b"", harap);
 }
 
 /// Setiap badan sah dan mencetak keluaran itu di semua mesin.
@@ -332,22 +248,11 @@ fn takaman_dan_repl() {
         "fungsi utama() { takaman { tetap s = \"ab\" + \"cd\"; cetak(s[1..3] + s[..1]) } }\n",
         "bca\n",
     );
-    let mut p = Command::new(env!("CARGO_BIN_EXE_nusa"))
-        .arg("repl")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    p.stdin
-        .take()
-        .unwrap()
-        .write_all(
-            b"ubah s = \"ab\"\ns += \"cd\"\nubah d: Daftar<teks> = daftar()\nd.tambah(s[1..])\nd[0] + s + 1 sebagai teks\n",
-        )
-        .unwrap();
-    let o = p.wait_with_output().unwrap();
+    let o = jalankan(
+        env!("CARGO_BIN_EXE_nusa").as_ref(),
+        &["repl"],
+        b"ubah s = \"ab\"\ns += \"cd\"\nubah d: Daftar<teks> = daftar()\nd.tambah(s[1..])\nd[0] + s + 1 sebagai teks\n",
+    );
     let keluar = teks(&o.stdout);
     assert!(keluar.contains("bcdabcd1"), "{keluar}{}", teks(&o.stderr));
 }
@@ -375,7 +280,7 @@ fn potongan_di_luar_batas_berhenti_dengan_pesan() {
             let isi = format!(
                 "fungsi utama() {{ tetap besar = 9223372036854775807; ubah a = 1; a += 1; ubah s = \"ab\"; s += \"cd\"; cetak(\"mulai\"); {badan} }}\n"
             );
-            let f = tulis(&format!("luar{i}_{j}"), &isi);
+            let f = tulis("teks", &format!("luar{i}_{j}"), &isi);
             let o = nusa(&["jalan", "--boleh-takaman", f.to_str().unwrap()]);
             assert!(!o.status.success(), "{k} lolos di penafsir");
             let g = teks(&o.stderr);
@@ -453,7 +358,7 @@ fn pesan_tegas_boleh_ekspresi_teks() {
     .iter()
     .enumerate()
     {
-        let f = tulis(
+        let f = tulis("teks", 
             &format!("tegas{i}"),
             &format!("{ALAT}fungsi utama() {{ ubah x = 3; x += 1; cetak(\"mulai\"); {tegas}; cetak(\"lolos\") }}\n"),
         );
@@ -578,7 +483,7 @@ fn teks_yang_bukan_bilangan_berhenti_dengan_pesan() {
         ),
     ];
     for (i, (isi, ty, pesan)) in kasus.iter().enumerate() {
-        let f = tulis(
+        let f = tulis("teks", 
             &format!("bukan{i}"),
             &format!(
                 "fungsi utama() {{ ubah s = \"\"; s += \"{isi}\"; cetak(\"mulai\"); takaman {{ cetak(s sebagai {ty}) }} }}\n"
@@ -657,7 +562,7 @@ fn pemakaian_teks_yang_salah_ditolak() {
     .iter()
     .enumerate()
     {
-        let f = tulis(
+        let f = tulis("teks", 
             &format!("tolak{i}"),
             &format!(
                 "fungsi isi(d: &ubah Daftar<teks>) -> Daftar<teks> {{ d.tambah(\"a\"); kembali daftar() }}\nfungsi ekor(d: &ubah Daftar<teks>) -> teks {{ d.tambah(\"a\"); kembali \",\" }}\nfungsi utama() {{ {badan} }}\n"
@@ -720,7 +625,7 @@ fn teks_besar_tumbuh_linear() {
             "{ALAT}fungsi utama() {{ {} }}\n",
             badan.replace('N', &n.to_string())
         );
-        let f = tulis(&format!("skala_{nama}"), &isi);
+        let f = tulis("teks", &format!("skala_{nama}"), &isi);
         let harap = format!("{}\n", n * kali);
         let t = Instant::now();
         let o = nusa(&["jalan", f.to_str().unwrap()]);

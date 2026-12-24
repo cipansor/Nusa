@@ -26,6 +26,7 @@ impl Mesin<'_> {
                 Nilai::Bulat(pustaka::cari(&s.byte(), &q.byte()).map_or(-1, |posisi| posisi as i64))
             }
             (Pustaka::Pisah, [batas]) => Nilai::Daftar(wadah(pisah(&s, batas))),
+            (Pustaka::Baris, []) => Nilai::Daftar(wadah(baris(&s))),
             (Pustaka::Ganti, [lama, baru]) => return self.ganti_teks(&s, lama, baru),
             (Pustaka::BisaBil, []) => {
                 Nilai::Log(pustaka::baca_bulat(&s.byte()).is_some_and(|x| i64::try_from(x).is_ok()))
@@ -145,5 +146,22 @@ fn pisah(s: &Teks, batas: &Teks) -> Vec<Nilai> {
         awal = i + q.len();
     }
     hasil.push(bagian(awal, s.len()));
+    hasil
+}
+
+/// Potongan `s` per baris, tanpa `\n` atau `\r\n` penutupnya.
+fn baris(s: &Teks) -> Vec<Nilai> {
+    let h = s.byte();
+    let mut hasil = Vec::new();
+    let mut awal = 0;
+    while awal < h.len() {
+        let (akhir, lanjut) = match pustaka::posisi_byte(&h[awal..], b'\n') {
+            Some(i) => (awal + i, awal + i + 1),
+            None => (h.len(), h.len()),
+        };
+        let cr = lanjut > akhir && h[awal..akhir].last() == Some(&b'\r');
+        hasil.push(Nilai::Teks(s.potong(awal, akhir - usize::from(cr))));
+        awal = lanjut;
+    }
     hasil
 }

@@ -13,6 +13,7 @@
 //! `uji/jalankan.sh`.
 
 use super::kode::*;
+use super::masukan::Masukan;
 use super::nilai::*;
 use super::sajian::{self, Keluaran};
 use crate::analisis::Sema;
@@ -22,6 +23,7 @@ use std::cell::{Ref, RefMut};
 use std::rc::Rc;
 
 mod ekspresi;
+mod masukan;
 mod panggilan;
 mod pernyataan;
 mod pustaka;
@@ -122,6 +124,7 @@ pub(crate) struct Mesin<'a> {
     /// huruf adalah potongannya, tanpa alokasi.
     huruf: Option<Teks>,
     pub keluar: Keluaran,
+    pub masukan: Masukan,
 }
 
 impl<'a> Mesin<'a> {
@@ -142,6 +145,7 @@ impl<'a> Mesin<'a> {
             peta_baris: Vec::new(),
             huruf: None,
             keluar: Keluaran::baru(),
+            masukan: Masukan::stdin(),
         }
     }
 
@@ -273,6 +277,9 @@ impl<'a> Mesin<'a> {
             4 => "geser tidak sah",
             6 => "potongan teks di luar batas",
             7 => "teks bukan bilangan",
+            8 => "masukan habis",
+            9 => "masukan tidak bisa dibaca",
+            10 => "satu baris masukan lebih dari 1 GiB",
             _ => "pelanggaran runtime",
         };
         galat(format!("{} pada baris {}", pesan, self.baris_lokal(baris)))

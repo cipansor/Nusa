@@ -10,7 +10,8 @@
 
 mod umum;
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn nusa(args: &[&str]) -> Output {
@@ -19,6 +20,16 @@ fn nusa(args: &[&str]) -> Output {
         .env("NO_COLOR", "1")
         .output()
         .expect("menjalankan nusa")
+}
+
+/// Jalankan dengan berkas `masukan` sebagai stdin.
+fn dengan_masukan(program: &Path, args: &[&str], masukan: &Path) -> Output {
+    Command::new(program)
+        .args(args)
+        .env("NO_COLOR", "1")
+        .stdin(File::open(masukan).unwrap())
+        .output()
+        .expect("menjalankan program uji")
 }
 
 fn ada_perakit() -> bool {
@@ -78,7 +89,11 @@ fn penafsir_dan_biner_setara_pada_program_acak() {
             ditolak.push((src, String::from_utf8_lossy(&cek.stderr).into_owned()));
             continue;
         }
-        let tafsir = perilaku(&nusa(&["jalan", "--boleh-takaman", fs]));
+        let masukan = f.with_extension("in");
+        std::fs::write(&masukan, umum::masukan(&mut r)).unwrap();
+        let penafsir = Path::new(env!("CARGO_BIN_EXE_nusa"));
+        let args = ["jalan", "--boleh-takaman", fs];
+        let tafsir = perilaku(&dengan_masukan(penafsir, &args, &masukan));
         let bin = dir.join(format!("p{k}"));
         let b = nusa(&["bangun", "--boleh-takaman", fs, "-o", bin.to_str().unwrap()]);
         assert!(
@@ -86,10 +101,11 @@ fn penafsir_dan_biner_setara_pada_program_acak() {
             "bangun gagal untuk program yang lolos periksa:\n{src}\n{}",
             String::from_utf8_lossy(&b.stderr)
         );
-        let biner = perilaku(&Command::new(&bin).output().unwrap());
+        let biner = perilaku(&dengan_masukan(&bin, &[], &masukan));
         if tafsir != biner {
             let simpan = dir.join(format!("beda{}.ns", beda.len()));
             let _ = std::fs::write(&simpan, &src);
+            let _ = std::fs::copy(&masukan, simpan.with_extension("in"));
             eprintln!("berbeda: {}", simpan.display());
             beda.push((src, tafsir, biner));
         }

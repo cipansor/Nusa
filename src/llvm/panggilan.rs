@@ -383,6 +383,9 @@ impl<'a> Codegen<'a> {
                 self.lindungi(&v);
                 v
             }
+            "baca_baris" | "ada_baris" | "baca_berkas" | "bisa_baca" => {
+                self.masukan(nama, args.first(), e.span.baris)
+            }
             "gagal" => {
                 let v = self.ekspresi(&args[0]);
                 let [p, l, _] = self.urai_teks(&v.reg);

@@ -10,6 +10,7 @@
 //! perilaku yang setara (diuji oleh `uji/jalankan.sh`).
 
 mod kode;
+mod masukan;
 mod mesin;
 mod nilai;
 mod sajian;
@@ -53,12 +54,15 @@ pub struct KeadaanSesi {
     /// `None` bila belum ada atau masukan terakhir gagal di tengah jalan;
     /// riwayat lalu diputar ulang sekali untuk memulihkannya.
     bingkai: Option<Vec<nilai::Nilai>>,
+    /// Dipakai bergantian dengan pembaca REPL sendiri.
+    masukan: masukan::Masukan,
 }
 
 impl KeadaanSesi {
     /// Lupakan semua variabel.
     pub fn kosongkan(&mut self) {
         self.bingkai = None;
+        self.masukan.lupakan_rekaman();
     }
 
     /// Jalankan satu masukan. `jumlah_riwayat` pernyataan pertama `utama`
@@ -78,12 +82,18 @@ impl KeadaanSesi {
         let kode = turun::turunkan(prog, sema);
         let mut m = mesin::Mesin::baru(&kode, sema, self.anggaran);
         m.atur_peta_baris(peta_baris);
+        std::mem::swap(&mut m.masukan, &mut self.masukan);
+        let penanda = m.masukan.mulai(self.bingkai.is_none());
         let hasil = m
             .mulai_sesi(self.bingkai.take(), jumlah_riwayat, cetak_terakhir)
             .map(|b| {
                 self.bingkai = Some(b);
                 0
             });
+        if hasil.is_err() {
+            m.masukan.batalkan(penanda);
+        }
+        std::mem::swap(&mut m.masukan, &mut self.masukan);
         selesai(&mut m, hasil)
     }
 }
@@ -94,6 +104,7 @@ pub fn dengan_sesi(kerja: &(dyn Fn(&mut KeadaanSesi) -> i32 + Sync)) -> i32 {
         kerja(&mut KeadaanSesi {
             anggaran,
             bingkai: None,
+            masukan: masukan::Masukan::sesi(),
         })
     })
 }
@@ -110,13 +121,15 @@ pub struct HasilUji {
 
 /// Jalankan `utama()` untuk pengujian: keluaran ditampung di memori dan
 /// eksekusi berhenti setelah `langkah` putaran loop/panggilan
-/// (galat "batas langkah habis"). Tidak menulis ke stdout/stderr.
-pub fn jalan_uji(prog: &Prog, sema: &Sema, langkah: u64) -> HasilUji {
+/// (galat "batas langkah habis"). Tidak menulis ke stdout/stderr, dan tidak
+/// membaca stdin atau berkas apa pun: `masukan` pengganti papan ketiknya.
+pub fn jalan_uji(prog: &Prog, sema: &Sema, langkah: u64, masukan: &[u8]) -> HasilUji {
     let hasil = std::sync::Mutex::new(None);
     dalam_utas(&|anggaran| {
         let kode = turun::turunkan(prog, sema);
         let mut m = mesin::Mesin::baru(&kode, sema, anggaran);
         m.keluar = sajian::Keluaran::tertampung();
+        m.masukan = masukan::Masukan::tetap(masukan);
         m.batasi_langkah(langkah);
         let r = m.mulai();
         let keluaran = m.keluar.ambil_tampungan();

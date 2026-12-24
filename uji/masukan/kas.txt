@@ -1,0 +1,8 @@
+Warung Bu Sari
+modal awal, 500000
+beli beras, -120000
+salah ketik
+jual nasi, 85000
+beli minyak, dua puluh ribu
+
+listrik, -45000

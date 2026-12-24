@@ -123,6 +123,11 @@ const POTONGAN: &[&str] = &[
     ".ganti(\"a\", ",
     ".gabung(\", \")",
     ".bisa_bil()",
+    ".baris()",
+    "baca_baris(",
+    "ada_baris()",
+    "baca_berkas(",
+    "bisa_baca(",
     "sebagai teks",
     "cetak(",
     "tulis(",
@@ -264,7 +269,7 @@ fn uji_satu(teks: &str) -> bool {
     let _ = kompilasi::bangun::ir(&p, true, 0);
     let _ = kompilasi::bangun::ir(&p, false, 2);
     let _ = nusa::bukti::periksa(&p.ast, &p.sema, "fuzz.ns");
-    let _ = nusa::tafsir::jalan_uji(&p.ast, &p.sema, 20_000);
+    let _ = nusa::tafsir::jalan_uji(&p.ast, &p.sema, 20_000, b"12\nhalo, dunia\r\n\n-5\nakhir");
     true
 }
 

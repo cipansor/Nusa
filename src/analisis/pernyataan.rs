@@ -228,6 +228,7 @@ impl Pemeriksa<'_> {
                         "E0309",
                     );
                 }
+                self.ctx.dalam_kontrak = true;
                 for inv in invarian {
                     let t = self.eks(inv, Some(&Ty::Log));
                     if t != Ty::Log {
@@ -238,6 +239,7 @@ impl Pemeriksa<'_> {
                         );
                     }
                 }
+                self.ctx.dalam_kontrak = false;
                 self.mulai_loop();
                 self.ctx.dalam_selama += 1;
                 self.blok(badan);
@@ -458,7 +460,11 @@ impl Pemeriksa<'_> {
                     self.ctx.jangan_pindah -= 1;
                 } else {
                     let t = self.eks(e, None);
-                    if t != Ty::Kosong {
+                    // Membaca satu baris sudah berguna tanpa hasilnya:
+                    // menunggu Enter, atau melewati baris judul.
+                    let lewati =
+                        matches!(&e.kind, ExprKind::Panggil { nama, .. } if nama == "baca_baris");
+                    if t != Ty::Kosong && !lewati {
                         self.galat(
                             e.span,
                             format!(

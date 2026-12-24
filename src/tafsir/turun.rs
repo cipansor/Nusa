@@ -716,8 +716,8 @@ impl<'a> Penurun<'a> {
 
     fn bawaan(&mut self, nama: &str, args: &'a [Expr], baris: u32) -> E {
         let butuh = match nama {
-            "cetak" | "tulis" | "daftar" => 0,
-            "panjang" | "gagal" => 1,
+            "cetak" | "tulis" | "daftar" | "baca_baris" | "ada_baris" => 0,
+            "panjang" | "gagal" | "baca_berkas" | "bisa_baca" => 1,
             "ambil" | "tambah" | "hapus" => 2,
             "sisip" => 3,
             lain => return galat(format!("bawaan `{}` belum dikenal penafsir", lain)),
@@ -747,6 +747,16 @@ impl<'a> Penurun<'a> {
                 }
             }
             "daftar" => Bawaan::Daftar,
+            "baca_baris" | "ada_baris" | "baca_berkas" | "bisa_baca" => Bawaan::Baca {
+                cara: match nama {
+                    "baca_baris" => Baca::Baris,
+                    "ada_baris" => Baca::AdaBaris,
+                    "baca_berkas" => Baca::Berkas,
+                    _ => Baca::Bisa,
+                },
+                arg: args.first().map(|a| *self.bagian_teks(a)),
+                baris,
+            },
             "tambah" => Bawaan::Tambah {
                 sel: self.tempat(&args[0]),
                 nilai: self.simpan(&args[1]),

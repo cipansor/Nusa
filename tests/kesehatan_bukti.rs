@@ -94,6 +94,13 @@ fungsi panjangi(x: &ubah N) -> bil { x.t += "abc"; kembali 0 }
 /// dievaluasi, `henti`, badan loop yang diabaikan, atau bayangan nama.
 const PELANGGAR: &[&str] = &[
     r#"cetak("x" sebagai bil)"#,
+    r#"tetap s = baca_berkas("Cargo.toml"); cetak(b[panjang(s)])"#,
+    r#"tetap s = baca_berkas("Cargo.toml"); tetap t = baca_berkas("LICENSE"); tegas panjang(s) == panjang(t)"#,
+    r#"tetap s = baca_berkas("/dev/null"); cetak(s[0])"#,
+    r#"tetap s = baca_berkas("LICENSE"); jika bisa_baca("LICENSE") { cetak(s sebagai bil) }"#,
+    r#"jika bukan ada_baris() { cetak(b[2]) }"#,
+    r#"ubah n = 0; selama n < 3 dan bukan ada_baris() { n += 1 } cetak(b[n])"#,
+    r#"tetap d = "a\nb\n".baris(); cetak(b[panjang(d)])"#,
     r#"tetap t = "2"; cetak(b[t sebagai bil])"#,
     r#"tetap t = ekor("1"); cetak(t sebagai bil)"#,
     r#"tetap t = "300"; jika t.bisa_bil() { cetak(t sebagai nat8) }"#,
@@ -310,6 +317,9 @@ fn pola_wajar_tetap_terbukti() {
         r#"tetap n = 1; tetap t = "{n}"; cetak(b[t sebagai bil], t[0])"#,
         r#"tetap t = ekor("a,b"); tetap i = t.cari(","); jika i >= 0 { cetak(t[..i], t[i + 1..], t[i]) }"#,
         r#"ubah d: Daftar<teks> = daftar(); d.tambah("a"); tegas b[0] == 1, "isi {d.gabung(", ")}""#,
+        r#"jika ada_baris() { tetap s = baca_baris("? "); jika panjang(s) > 0 { cetak(s[0], s[1..]) } }"#,
+        r#"ubah n = 0; selama n < 2 dan ada_baris() invarian n >= 0 { baca_baris(); cetak(b[n]); n += 1 }"#,
+        r#"tetap s = baca_berkas("LICENSE"); jika s.bisa_bil() { cetak(s sebagai bil) }"#,
         r#"tetap t = 5 sebagai teks; jika panjang(t) >= 2 { cetak(t[1..][0]) }"#,
     ];
     let keluhan = paralel(WAJAR.len(), |k| {

@@ -815,6 +815,11 @@ impl Generator<'_> {
                 Some(v) => format!("{}.s", v.nama),
                 None => "\"s\"".into(),
             },
+            10 if self.r.peluang(self.jebakan * 3) => {
+                // Tanpa `ada_baris`: urutan bacanya di dalam ekspresi, dan
+                // kadang masukannya habis.
+                "baca_baris()".into()
+            }
             8 => {
                 let (s, n) = (self.eks(T::Teks, d + 1), self.r.bawah(9));
                 match self.r.bawah(4) {
@@ -1284,7 +1289,7 @@ impl Generator<'_> {
     }
 
     fn stmt(&mut self, d: usize) {
-        match self.r.bawah(33) {
+        match self.r.bawah(34) {
             27 | 28 => self.daftar_teks(),
             29 | 30 => self.paket(),
             31 => {
@@ -1544,6 +1549,31 @@ impl Generator<'_> {
                     a, "1", b
                 ));
             }
+            33 => {
+                let e = self.eks(T::Teks, 1);
+                let baris = match self.r.bawah(6) {
+                    0 => format!("jika ada_baris() {{ cetak(\"[\", baca_baris({e}), \"]\"); }}"),
+                    1 => {
+                        let n = self.baru("b");
+                        let v = Var {
+                            nama: n.clone(),
+                            ty: T::Teks,
+                            tulis: true,
+                            medan: true,
+                            rujuk: false,
+                        };
+                        self.lingkup.last_mut().unwrap().push(v);
+                        format!("ubah {n} = {e}; jika ada_baris() {{ {n} = baca_baris(); }}")
+                    }
+                    2 => "jika ada_baris() { baca_baris('?'); }".into(),
+                    3 => format!(
+                        "untuk b dalam ({e} + \"\\r\\n\" + {e} + \"\\n\").baris() {{ tulis(\"<{{b}}>\"); }}"
+                    ),
+                    4 => format!("cetak(ada_baris(), bisa_baca({e}));"),
+                    _ => "jika bisa_baca(\"Cargo.toml\") { cetak(panjang(baca_berkas(\"Cargo.toml\").baris())); }".into(),
+                };
+                self.baris(&baris);
+            }
             32 => {
                 // Baca angka dari teks; tanpa penjaga hanya sebagai jebakan.
                 let t = self.eks_angka(1);
@@ -1691,6 +1721,28 @@ impl Generator<'_> {
         self.indent -= 1;
         self.baris("}");
     }
+}
+
+/// Masukan (stdin) acak untuk sebuah program: kadang kosong, dengan segala
+/// ujung baris.
+pub fn masukan(r: &mut Acak) -> Vec<u8> {
+    let mut m = Vec::new();
+    for _ in 0..r.bawah(80) {
+        let isi: &[&[u8]] = &[
+            b"12",
+            b"-7",
+            b"halo, dunia",
+            b"",
+            b"a a a",
+            b"1.5",
+            b"\xff\0",
+            b"\r",
+        ];
+        m.extend_from_slice(r.pilih(isi));
+        let ujung: &[&[u8]] = &[b"\n", b"\n", b"\r\n", b""];
+        m.extend_from_slice(r.pilih(ujung));
+    }
+    m
 }
 
 /// Apakah `teks` menyebut pengenal `nama` sebagai kata utuh.

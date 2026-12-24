@@ -396,6 +396,50 @@ impl Pemeriksa<'_> {
         }
     }
 
+    /// Fungsi bawaan pembaca masukan.
+    fn masukan(&mut self, e: &Expr, nama: &str, args: &[Expr]) -> Ty {
+        let (sedikit, banyak, contoh, hasil) = match nama {
+            "baca_baris" => (0, 1, "baca_baris(\"Nama: \")", Ty::Teks),
+            "ada_baris" => (0, 0, "ada_baris()", Ty::Log),
+            "baca_berkas" => (1, 1, "baca_berkas(\"data.txt\")", Ty::Teks),
+            _ => (1, 1, "bisa_baca(\"data.txt\")", Ty::Log),
+        };
+        if self.ctx.dalam_kontrak {
+            self.galat(
+                e.span,
+                format!(
+                    "`{}` tidak boleh dipakai di dalam kontrak: kontrak dibuktikan, tidak dijalankan",
+                    nama
+                ),
+                "E0399",
+            );
+        }
+        let pas = (sedikit..=banyak).contains(&args.len());
+        if !pas {
+            self.galat(
+                e.span,
+                format!(
+                    "`{}` dipanggil dengan {} argumen; tulis misalnya `{}`",
+                    nama,
+                    args.len(),
+                    contoh
+                ),
+                "E0354",
+            );
+        }
+        for a in args {
+            let t = self.eks(a, Some(&Ty::Teks));
+            if pas && !matches!(t, Ty::Teks | Ty::Huruf) {
+                self.galat(
+                    a.span,
+                    format!("argumen `{}` harus `teks`, bukan `{}`", nama, t.sebutan()),
+                    "E0355",
+                );
+            }
+        }
+        hasil
+    }
+
     /// Metode pustaka teks, mis. `s.cari(x)`; `args[0]` penerimanya.
     fn pustaka(&mut self, e: &Expr, p: Pustaka, args: &[Expr]) -> Ty {
         self.s.panggil.insert(e.id, Panggilan::Pustaka(p));
@@ -426,7 +470,8 @@ impl Pemeriksa<'_> {
                 "E0396",
             );
         }
-        if lain.len() != p.argumen().len() {
+        let pas = lain.len() == p.argumen().len();
+        if !pas {
             self.galat(
                 e.span,
                 format!(
@@ -447,7 +492,7 @@ impl Pemeriksa<'_> {
         };
         for a in lain {
             let t = self.eks(a, Some(&Ty::Teks));
-            if !matches!(t, Ty::Teks | Ty::Huruf) {
+            if pas && !matches!(t, Ty::Teks | Ty::Huruf) {
                 self.galat(
                     a.span,
                     format!(
@@ -882,6 +927,9 @@ impl Pemeriksa<'_> {
                         Ty::Bil
                     }
                 }
+            }
+            "baca_baris" | "ada_baris" | "baca_berkas" | "bisa_baca" => {
+                self.masukan(e, &nama, args)
             }
             "gagal" => {
                 if args.len() != 1 {
