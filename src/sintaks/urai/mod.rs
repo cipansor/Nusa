@@ -329,6 +329,20 @@ fn substitusi_alias(prog: &mut Prog) {
             ExprKind::Varian {
                 muatan: Some(m), ..
             } => eks(m, map),
+            ExprKind::Jika(p) => {
+                eks(&mut p.kond, map);
+                blok(&mut p.maka, map);
+                blok(&mut p.lain, map);
+            }
+            ExprKind::Cocok(p) => {
+                eks(&mut p.nilai, map);
+                for k in &mut p.kasus {
+                    blok(&mut k.badan, map);
+                }
+                if let Some(b) = &mut p.lainnya {
+                    blok(b, map);
+                }
+            }
             ExprKind::Varian { muatan: None, .. }
             | ExprKind::Var(_)
             | ExprKind::Bil(_)
@@ -412,6 +426,9 @@ fn substitusi_alias(prog: &mut Prog) {
                 Stmt::Blok(b) | Stmt::Takaman(b) => blok(b, map),
                 Stmt::Kembali(None, _) | Stmt::Henti(_) | Stmt::Lanjut(_) => {}
             }
+        }
+        if let Some(n) = &mut b.nilai {
+            eks(n, map);
         }
     }
     for a in &mut prog.alias {

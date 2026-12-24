@@ -84,6 +84,16 @@ fn bulat(t: &Ty) -> bool {
     )
 }
 
+/// `x = nilai`. `x = x` tidak menyalin apa pun: bentuk itu muncul dari
+/// `x = jika a { x[i] = v; x } lain { x }`.
+fn tugas_var(slot: u32, nilai: E, ty: &Ty) -> S {
+    match nilai {
+        E::Var(asal) if asal == slot => S::Blok(Box::new([])),
+        nilai if bulat(ty) => S::TugasVarBulat { slot, nilai },
+        nilai => S::TugasVar { slot, nilai },
+    }
+}
+
 fn sajian(t: &Ty) -> Sajian {
     match tanpa_ref(t) {
         Ty::Nat | Ty::Nat8 => Sajian::Nat,
@@ -123,10 +133,14 @@ impl<'a> Penurun<'a> {
     fn slot_baru(&mut self, nama: &'a str) -> u32 {
         let s = self.slot;
         self.slot += 1;
-        if let Some(l) = self.lingkup.last_mut() {
-            l.push((nama, s));
-        }
+        self.beri_nama(nama, s);
         s
+    }
+
+    fn beri_nama(&mut self, nama: &'a str, slot: u32) {
+        if let Some(l) = self.lingkup.last_mut() {
+            l.push((nama, slot));
+        }
     }
 
     fn cari(&self, nama: &str) -> Option<u32> {
@@ -160,9 +174,20 @@ impl<'a> Penurun<'a> {
     fn stmt(&mut self, st: &'a Stmt) -> S {
         match st {
             Stmt::Ikat { nama, nilai, .. } => {
-                let nilai = self.simpan(nilai);
-                let slot = self.slot_baru(nama);
-                S::Ikat { slot, nilai }
+                // Slotnya dipesan dulu, tetapi namanya baru berlaku sesudah
+                // nilainya: `tetap x = jika a { x } lain { 0 }` membaca `x`
+                // yang lama.
+                let slot = self.slot;
+                self.slot += 1;
+                let s = match self.tanam(nilai, &|nilai| S::Ikat { slot, nilai }) {
+                    Some(s) => s,
+                    None => S::Ikat {
+                        slot,
+                        nilai: self.simpan(nilai),
+                    },
+                };
+                self.beri_nama(nama, slot);
+                s
             }
             Stmt::Tugas {
                 target,
@@ -170,11 +195,34 @@ impl<'a> Penurun<'a> {
                 span,
             } => {
                 let ty_nilai = self.tipe(nilai);
-                let nilai = self.simpan(nilai);
-                match &target.kind {
+                let mut dahulu = None;
+                let nilai = match (&target.kind, &nilai.kind) {
+                    (ExprKind::Var(n), ExprKind::Jika(_) | ExprKind::Cocok(_)) => {
+                        let slot = self.cari(n);
+                        let tugas = |nilai| match slot {
+                            Some(slot) => tugas_var(slot, nilai, &ty_nilai),
+                            None => S::Ekspresi {
+                                e: galat(format!("variabel `{}` tidak ada", n)),
+                                ty: Ty::Kosong,
+                            },
+                        };
+                        if let Some(s) = self.tanam(nilai, &tugas) {
+                            return s;
+                        }
+                        self.simpan(nilai)
+                    }
+                    // Tujuannya dievaluasi sesudah nilainya, dan hanya sekali.
+                    (_, ExprKind::Jika(_) | ExprKind::Cocok(_)) => {
+                        let slot = self.slot;
+                        self.slot += 1;
+                        dahulu = self.tanam(nilai, &|nilai| S::Ikat { slot, nilai });
+                        E::Var(slot)
+                    }
+                    _ => self.simpan(nilai),
+                };
+                let tugas = match &target.kind {
                     ExprKind::Var(n) => match self.cari(n) {
-                        Some(slot) if bulat(&ty_nilai) => S::TugasVarBulat { slot, nilai },
-                        Some(slot) => S::TugasVar { slot, nilai },
+                        Some(slot) => tugas_var(slot, nilai, &ty_nilai),
                         None => S::Blok(Box::new([
                             S::Ekspresi {
                                 e: nilai,
@@ -228,6 +276,10 @@ impl<'a> Penurun<'a> {
                         e: nilai,
                         ty: Ty::Kosong,
                     },
+                };
+                match dahulu {
+                    Some(d) => S::Blok(Box::new([d, tugas])),
+                    None => tugas,
                 }
             }
             Stmt::Jika {
@@ -273,7 +325,11 @@ impl<'a> Penurun<'a> {
                 self.keluar();
                 S::UntukIsi { slot, wadah, badan }
             }
-            Stmt::Kembali(nilai, _) => S::Kembali(nilai.as_ref().map(|e| self.simpan(e))),
+            Stmt::Kembali(None, _) => S::Kembali(None),
+            Stmt::Kembali(Some(e), _) => match self.tanam(e, &|nilai| S::Kembali(Some(nilai))) {
+                Some(s) => s,
+                None => S::Kembali(Some(self.simpan(e))),
+            },
             Stmt::Tegas { kond, pesan, span } => S::Tegas {
                 kond: self.eks(kond),
                 pesan: pesan.as_ref().map(|p| self.eks(p)),
@@ -293,46 +349,97 @@ impl<'a> Penurun<'a> {
                 lainnya,
                 ..
             } => {
-                let mut ty = self.tipe(nilai);
-                while let Ty::Ref { dalam, .. } = ty {
-                    ty = *dalam;
-                }
-                let varian = match ty {
-                    Ty::Nama(n) => self.sema.enumerasi.get(&n),
-                    _ => None,
+                let e = self.eks(nilai);
+                let kasus = self.kasus(nilai, kasus, lainnya.as_ref(), |t, b| t.stmts(&b.stmts));
+                S::Cocok { nilai: e, kasus }
+            }
+        }
+    }
+
+    /// Kasus-kasus `cocok` atas `nilai`; `isi` menurunkan tiap bloknya di
+    /// lingkup yang juga memuat ikatan muatannya.
+    fn kasus<B>(
+        &mut self,
+        nilai: &Expr,
+        kasus: &'a [ast::Kasus],
+        lainnya: Option<&'a ast::Block>,
+        mut isi: impl FnMut(&mut Self, &'a ast::Block) -> B,
+    ) -> Kasus<B> {
+        let ty = self.tipe(nilai);
+        let varian = match tanpa_ref(&ty) {
+            Ty::Nama(n) => self.sema.enumerasi.get(n),
+            _ => None,
+        };
+        let mut tabel = vec![None; varian.map_or(0, |e| e.varian.len())];
+        for (i, k) in kasus.iter().enumerate() {
+            if let Some(t) = varian
+                .and_then(|e| e.posisi(&k.varian))
+                .and_then(|p| tabel.get_mut(p))
+            {
+                t.get_or_insert(i as u32);
+            }
+        }
+        let mut turun = |t: &mut Self, ikat: Option<&'a str>, b: &'a ast::Block| {
+            t.masuk();
+            let ikat = ikat.map(|n| t.slot_baru(n));
+            let isi = isi(t, b);
+            t.keluar();
+            (ikat, isi)
+        };
+        Kasus {
+            tabel: tabel.into(),
+            isi: kasus
+                .iter()
+                .map(|k| turun(self, k.ikat.as_deref(), &k.badan))
+                .collect(),
+            lainnya: lainnya.map(|b| turun(self, None, b).1),
+        }
+    }
+
+    /// `jika`/`cocok` yang hasilnya langsung disimpan: `tetap x = jika k { a }
+    /// lain { b }` menjadi `jika k { x = a } lain { x = b }`. Selain lebih
+    /// cepat, cabangnya boleh memuat `kembali`, `henti`, dan `lanjut`. `None`
+    /// bila `e` ekspresi biasa.
+    fn tanam(&mut self, e: &'a Expr, simpan: &dyn Fn(E) -> S) -> Option<S> {
+        let cabang = |t: &mut Self, b: &'a ast::Block| -> Blok {
+            let mut isi: Vec<S> = b.stmts.iter().map(|s| t.stmt(s)).collect();
+            if let Some(n) = &b.nilai {
+                isi.push(match t.tanam(n, simpan) {
+                    Some(s) => s,
+                    None => simpan(t.simpan(n)),
+                });
+            }
+            isi.into()
+        };
+        Some(match &e.kind {
+            ExprKind::Jika(p) => {
+                let kond = self.eks(&p.kond);
+                let mut turun = |b| {
+                    self.masuk();
+                    let isi = cabang(self, b);
+                    self.keluar();
+                    isi
                 };
-                let mut tabel = vec![None; varian.map_or(0, |e| e.varian.len())];
-                for (i, k) in kasus.iter().enumerate() {
-                    if let Some(t) = varian
-                        .and_then(|e| e.posisi(&k.varian))
-                        .and_then(|p| tabel.get_mut(p))
-                    {
-                        t.get_or_insert(i as u32);
-                    }
-                }
-                let nilai = self.eks(nilai);
-                let kasus = kasus
-                    .iter()
-                    .map(|k| {
-                        // Pengikat dan isi kasus berbagi satu lingkup.
-                        self.masuk();
-                        let ikat = k.ikat.as_deref().map(|n| self.slot_baru(n));
-                        let badan = self.stmts(&k.badan.stmts);
-                        self.keluar();
-                        Kasus {
-                            varian: self.rc(&k.varian),
-                            ikat,
-                            badan,
-                        }
-                    })
-                    .collect();
-                S::Cocok {
-                    nilai,
-                    tabel: tabel.into(),
-                    kasus,
-                    lainnya: lainnya.as_ref().map(|b| self.blok(b)),
+                S::Jika {
+                    kond,
+                    maka: turun(&p.maka),
+                    lain: Some(turun(&p.lain)),
                 }
             }
+            ExprKind::Cocok(p) => {
+                let nilai = self.eks(&p.nilai);
+                let kasus = self.kasus(&p.nilai, &p.kasus, p.lainnya.as_ref(), cabang);
+                S::Cocok { nilai, kasus }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Cabang bernilai di dalam ekspresi yang lebih besar.
+    fn cabang(&mut self, b: &'a ast::Block) -> Cabang {
+        Cabang {
+            isi: self.stmts(&b.stmts),
+            nilai: b.nilai.as_ref().map(|n| self.simpan(n)),
         }
     }
 
@@ -565,6 +672,25 @@ impl<'a> Penurun<'a> {
             ExprKind::Ulang { nilai, n } => E::Ulang(Box::new(self.simpan(nilai)), *n),
             ExprKind::ArrayLit(isi) => E::Larik(isi.iter().map(|x| self.simpan(x)).collect()),
             ExprKind::Panggil { args, .. } => self.panggil(e, args),
+            ExprKind::Jika(p) => {
+                let kond = self.eks(&p.kond);
+                let mut turun = |b| {
+                    self.masuk();
+                    let c = self.cabang(b);
+                    self.keluar();
+                    c
+                };
+                E::Jika(Box::new(PilihJika {
+                    kond,
+                    maka: turun(&p.maka),
+                    lain: turun(&p.lain),
+                }))
+            }
+            ExprKind::Cocok(p) => {
+                let nilai = self.eks(&p.nilai);
+                let kasus = self.kasus(&p.nilai, &p.kasus, p.lainnya.as_ref(), Self::cabang);
+                E::Cocok(Box::new(PilihCocok { nilai, kasus }))
+            }
         }
     }
 

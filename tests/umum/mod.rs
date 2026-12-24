@@ -151,6 +151,13 @@ pub struct Generator<'a> {
     dalam_loop: usize,
     /// Tipe hasil fungsi yang sedang dibangkitkan (untuk `kembali` dini).
     hasil: T,
+    /// Berapa `jika`/`cocok` bernilai yang melingkupi titik ini.
+    cabang: usize,
+    /// Di dalam cabang yang ekspresinya belum selesai: `kembali` dilarang.
+    tanpa_kembali: bool,
+    /// Argumen lain panggilan ini sedang dipinjam: cabang tidak boleh
+    /// menulis variabel di luarnya.
+    dipinjam: bool,
     /// Panjang `Deret` (larik) program ini: 3, atau 12 agar larik dan `Titik`
     /// yang memuatnya lewat jalur agregat besar (di memori) pada biner.
     panjang: usize,
@@ -237,6 +244,9 @@ pub fn program(r: &mut Acak) -> String {
         takaman: false,
         dalam_loop: 0,
         hasil: T::Bil,
+        cabang: 0,
+        tanpa_kembali: false,
+        dipinjam: false,
         panjang: 3,
         berteks: false,
     };
@@ -382,6 +392,9 @@ impl Generator<'_> {
 
     fn eks(&mut self, ty: T, d: usize) -> String {
         let dalam = d >= 3 || self.r.peluang(25);
+        if d < 3 && self.cabang < 3 && self.r.peluang(5) {
+            return format!("({})", self.percabangan(ty, d + 1, false));
+        }
         match ty {
             t if t.bulat() => self.eks_bulat(t, d, dalam),
             T::Log => self.eks_log(d, dalam),
@@ -413,6 +426,161 @@ impl Generator<'_> {
                 self.literal_deret(d)
             }
             _ => "daftar()".into(),
+        }
+    }
+
+    /// `eks` untuk nilai yang langsung disimpan atau dikembalikan.
+    fn eks_simpan(&mut self, ty: T) -> String {
+        if self.cabang < 3 && self.r.peluang(12) {
+            return self.percabangan(ty, 0, true);
+        }
+        self.eks(ty, 0)
+    }
+
+    /// `jika`/`cocok` bertipe `ty`, dengan pernyataan berefek samping di
+    /// cabangnya. `simpan`: hasilnya langsung disimpan, jadi cabang boleh
+    /// melompat keluar; selain itu seluruhnya ditulis dalam satu baris
+    /// karena bisa berada di dalam literal teks.
+    fn percabangan(&mut self, ty: T, d: usize, simpan: bool) -> String {
+        let lama = (
+            self.dalam_loop,
+            self.tanpa_kembali,
+            self.dipinjam,
+            self.lingkup.clone(),
+        );
+        self.cabang += 1;
+        if !simpan {
+            self.dalam_loop = 0;
+            self.tanpa_kembali = true;
+        }
+        let mut h = if self.r.peluang(65) {
+            self.nilai_jika(ty, d, simpan)
+        } else {
+            self.nilai_cocok(ty, d, simpan)
+        };
+        self.cabang -= 1;
+        (
+            self.dalam_loop,
+            self.tanpa_kembali,
+            self.dipinjam,
+            self.lingkup,
+        ) = lama;
+        if !simpan {
+            h = h.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+        }
+        h
+    }
+
+    fn nilai_jika(&mut self, ty: T, d: usize, simpan: bool) -> String {
+        let mut h = String::new();
+        for _ in 0..1 + self.r.bawah(3) {
+            h += &format!("jika {} ", self.eks(T::Log, d + 1));
+            h += &self.isi_cabang(ty, d, simpan);
+            h += self.r.pilih(&[" selain ", " lain "]);
+        }
+        h + &self.isi_cabang(ty, d, false)
+    }
+
+    fn nilai_cocok(&mut self, ty: T, d: usize, simpan: bool) -> String {
+        let nilai = match self.r.bawah(5) {
+            0 => "Bentuk::Kosong".to_string(),
+            1 => format!("Bentuk::Angka({})", self.eks(T::Bil, d + 1)),
+            2 => format!("Bentuk::Kecil({})", self.eks(T::Bil8, d + 1)),
+            _ => {
+                let n = self.r.bawah(9);
+                format!("jadikan({}, {n})", self.eks(T::Teks, d + 1))
+            }
+        };
+        let mut h = format!("cocok {nilai} {{");
+        let mut semua = vec![
+            ("Kosong", None),
+            ("Angka", Some(T::Bil)),
+            ("Kecil", Some(T::Bil8)),
+            ("Kata", Some(T::Teks)),
+        ];
+        let lainnya = self.r.peluang(40);
+        if lainnya {
+            semua.remove(self.r.bawah(semua.len()));
+        }
+        for (varian, muatan) in semua {
+            let n = self.baru("m");
+            h += &format!(" kasus {varian}");
+            self.lingkup.push(Vec::new());
+            if let Some(ty) = muatan {
+                h += &format!("({n})");
+                self.ikat(n, ty, false);
+            }
+            if self.r.peluang(50) {
+                h += &format!(" -> {},", self.eks(ty, d + 1));
+            } else {
+                h += self.r.pilih(&[" ", " -> "]);
+                h += &self.isi_cabang(ty, d, simpan || !lainnya && varian != "Kata");
+            }
+            self.lingkup.pop();
+        }
+        if lainnya {
+            h += &format!(" lainnya -> {}", self.isi_cabang(ty, d, false));
+        }
+        h + " }"
+    }
+
+    /// `{ pernyataan.. nilai }`. `lompat`: cabang lain sudah pasti bernilai,
+    /// jadi yang ini boleh berakhir tanpa nilai.
+    fn isi_cabang(&mut self, ty: T, d: usize, lompat: bool) -> String {
+        let luar = std::mem::take(&mut self.keluar);
+        let mut lingkup = self.lingkup.clone();
+        if self.dipinjam {
+            for v in self.lingkup.iter_mut().flatten() {
+                (v.tulis, v.medan) = (false, false);
+            }
+            self.dipinjam = false;
+        } else {
+            // Isinya tidak berubah; hanya izin tulis yang perlu dipulihkan.
+            lingkup.clear();
+        }
+        self.lingkup.push(Vec::new());
+        self.indent += 1;
+        for _ in 0..self.r.bawah(3) {
+            if self.anggaran > 0 {
+                self.anggaran -= 1;
+                self.stmt(d + 1);
+            }
+        }
+        if !self.keluar.is_empty() {
+            // Nilai yang diawali `(`, `[`, atau `-` tidak boleh menyambung
+            // pernyataan sebelumnya.
+            let u = self.baru("u");
+            self.baris(&format!("tetap {u} = 0;"));
+        }
+        let akhir = if lompat && self.r.peluang(20) {
+            self.lompatan()
+        } else if ty == T::Daftar && self.r.peluang(60) {
+            let q = self.baru("q");
+            let e = self.eks(T::Bil, d + 1);
+            self.baris(&format!(
+                "ubah {q}: Daftar<bil> = daftar(); {q}.tambah({e});"
+            ));
+            q
+        } else {
+            self.eks(ty, d + 1)
+        };
+        self.baris(&akhir);
+        self.indent -= 1;
+        self.lingkup.pop();
+        if !lingkup.is_empty() {
+            self.lingkup = lingkup;
+            self.dipinjam = true;
+        }
+        let isi = std::mem::replace(&mut self.keluar, luar);
+        format!("{{\n{isi}{}}}", "    ".repeat(self.indent))
+    }
+
+    /// Akhir cabang yang tidak bernilai.
+    fn lompatan(&mut self) -> String {
+        match self.r.bawah(4) {
+            0 | 1 if self.dalam_loop > 0 => self.r.pilih(&["henti", "lanjut"]).to_string(),
+            0..=2 if !self.tanpa_kembali => format!("kembali {}", self.eks(self.hasil, 1)),
+            _ => "gagal(\"cabang\")".into(),
         }
     }
 
@@ -856,12 +1024,18 @@ impl Generator<'_> {
         // Argumen nilai dibuat dulu; pinjaman `&ubah` memilih variabel yang
         // tidak disebut argumen lain (aturan peminjaman).
         let mut args: Vec<Option<String>> = Vec::new();
+        let dipinjam = self.dipinjam;
+        self.dipinjam |= !params.iter().all(|p| matches!(p, Param::Nilai(_)));
         for p in &params {
             args.push(match p {
+                Param::Nilai(t) if self.cabang < 3 && self.r.peluang(5) => {
+                    Some(self.percabangan(*t, d + 1, false))
+                }
                 Param::Nilai(t) => Some(self.eks(*t, d + 1)),
                 Param::RujukLarik => {
                     let v = self.nilai_utuh(T::Larik);
                     if v.is_empty() {
+                        self.dipinjam = dipinjam;
                         return None;
                     }
                     Some(format!("&{}", self.r.pilih(&v).nama))
@@ -870,6 +1044,7 @@ impl Generator<'_> {
                 Param::RujukStruk | Param::RujukDaftar => None,
             });
         }
+        self.dipinjam = dipinjam;
         let mut terpakai: Vec<String> = Vec::new();
         for (k, p) in params.iter().enumerate() {
             if let Param::RujukStruk = p {
@@ -1066,7 +1241,7 @@ impl Generator<'_> {
             T::Daftar,
         ]);
         let nama = self.baru("v");
-        let nilai = self.eks(ty, 0);
+        let nilai = self.eks_simpan(ty);
         self.baris(&format!("ubah {}: {} = {};", nama, ty.nama(), nilai));
         self.ikat(nama, ty, true);
     }
@@ -1345,7 +1520,7 @@ impl Generator<'_> {
                         self.baris(&format!("{}[{}] = {}", nama, i, e));
                     }
                     _ => {
-                        let e = self.eks(ty, 0);
+                        let e = self.eks_simpan(ty);
                         self.baris(&format!("{} = {}", nama, e));
                     }
                 }
@@ -1502,10 +1677,10 @@ impl Generator<'_> {
                 };
                 self.baris(&format!("jika {} {{ {} }}", k, lompat));
             }
-            16 if d > 0 => {
+            16 if d > 0 && !self.tanpa_kembali => {
                 // `kembali` dini dari dalam percabangan/loop.
                 let k = self.eks(T::Log, 0);
-                let e = self.eks(self.hasil, 0);
+                let e = self.eks_simpan(self.hasil);
                 self.baris(&format!("jika {} {{", k));
                 self.indent += 1;
                 self.baris(&format!("kembali {}", e));
@@ -1715,7 +1890,7 @@ impl Generator<'_> {
         let n = 1 + self.r.bawah(4);
         self.blok(n, 1);
         self.indent += 1;
-        let e = self.eks(hasil, 0);
+        let e = self.eks_simpan(hasil);
         self.baris(&format!("kembali {}", e));
         self.indent -= 1;
         self.baris("}");

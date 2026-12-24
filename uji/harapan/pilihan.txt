@@ -1,0 +1,9 @@
+92: A
+71: B
+130: A (dibatasi menjadi 100)
+-5: C (dibatasi menjadi 0)
+  tambah 5 -> 5
+  kali 4 -> 20
+  catatan: diskon anggota
+  tambah -2 -> 18
+hasil: 18, genap

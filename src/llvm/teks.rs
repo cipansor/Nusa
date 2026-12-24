@@ -348,56 +348,52 @@ impl<'a> Codegen<'a> {
         p
     }
 
-    /// Pernyataan ini memanggil fungsi yang dapat menimpa atau membuang teks
-    /// yang sudah dibaca bagian lain pernyataannya.
+    /// Pernyataan ini dapat menimpa atau membuang teks yang sudah dibaca
+    /// bagian lain pernyataannya. `jika`/`cocok` yang langsung disimpan tidak
+    /// dihitung di sini: tidak ada bacaan lain yang menunggunya, dan
+    /// bagian-bagiannya menghitung sendiri (lihat `percabangan`).
     pub(super) fn pernyataan_berbahaya(&self, st: &Stmt) -> bool {
+        let disimpan = st.percabangan_disimpan().map(|e| e.id);
         let mut bahaya = false;
-        let mut cek = |e: &Expr| {
-            e.telusuri(&mut |x| {
-                if bahaya || !matches!(x.kind, ExprKind::Panggil { .. }) {
-                    return;
-                }
-                let Some(crate::analisis::Panggilan::Fungsi(n)) = self.sema.panggil.get(&x.id)
-                else {
-                    return;
-                };
-                bahaya = self.sema.sig.get(n).is_some_and(|s| {
-                    s.params
-                        .iter()
-                        .any(|p| self.dapat_mengubah(p) || self.perlu_bebas(p))
-                });
-            })
-        };
-        match st {
-            Stmt::Ikat { nilai: e, .. }
-            | Stmt::Jika { kond: e, .. }
-            | Stmt::Selama { kond: e, .. }
-            | Stmt::UntukIsi { wadah: e, .. }
-            | Stmt::Cocok { nilai: e, .. }
-            | Stmt::Kembali(Some(e), _)
-            | Stmt::Ekspresi(e) => cek(e),
-            Stmt::Tegas { kond, pesan, .. } => {
-                cek(kond);
-                pesan.iter().for_each(cek);
-            }
-            Stmt::Tugas {
-                target: a,
-                nilai: b,
-                ..
-            }
-            | Stmt::UntukRentang {
-                dari: a, sampai: b, ..
-            } => {
-                cek(a);
-                cek(b);
-            }
-            Stmt::Kembali(None, _)
-            | Stmt::Henti(_)
-            | Stmt::Lanjut(_)
-            | Stmt::Blok(_)
-            | Stmt::Takaman(_) => {}
-        }
+        st.ekspresi_langsung(&mut |e| {
+            bahaya = bahaya || (Some(e.id) != disimpan && self.berbahaya(e));
+        });
         bahaya
+    }
+
+    /// Ekspresi ini memanggil fungsi yang dapat menimpa atau membuang teks,
+    /// atau menjalankan pernyataan di dalam cabangnya.
+    pub(super) fn berbahaya(&self, e: &Expr) -> bool {
+        let bahaya = std::cell::Cell::new(false);
+        let mut antre = vec![e];
+        while let Some(e) = antre.pop() {
+            e.telusuri_dangkal(
+                &mut |x| {
+                    if bahaya.get() || !matches!(x.kind, ExprKind::Panggil { .. }) {
+                        return;
+                    }
+                    let Some(crate::analisis::Panggilan::Fungsi(n)) = self.sema.panggil.get(&x.id)
+                    else {
+                        return;
+                    };
+                    bahaya.set(self.sema.sig.get(n).is_some_and(|s| {
+                        s.params
+                            .iter()
+                            .any(|p| self.dapat_mengubah(p) || self.perlu_bebas(p))
+                    }));
+                },
+                &mut |b| {
+                    if !b.stmts.is_empty() {
+                        bahaya.set(true);
+                    }
+                    antre.extend(b.nilai.as_deref());
+                },
+            );
+            if bahaya.get() {
+                return true;
+            }
+        }
+        false
     }
 
     /// `(byte, panjang, pemilik)` dari nilai teks.

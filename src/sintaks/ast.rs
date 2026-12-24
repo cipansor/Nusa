@@ -151,7 +151,7 @@ pub enum UnOp {
     Bukan,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Expr {
     pub id: u32,
     pub span: Span,
@@ -163,7 +163,9 @@ impl Expr {
     /// memori apa pun.
     pub fn tanpa_panggilan(&self) -> bool {
         match &self.kind {
-            ExprKind::Panggil { .. } => false,
+            // Cabangnya boleh berisi pernyataan, jadi diperlakukan seperti
+            // panggilan.
+            ExprKind::Panggil { .. } | ExprKind::Jika(_) | ExprKind::Cocok(_) => false,
             ExprKind::Bil(_)
             | ExprKind::Huruf(_)
             | ExprKind::Pecah(_)
@@ -191,9 +193,137 @@ impl Expr {
         }
     }
 
-    /// Panggil `f` untuk ekspresi ini dan semua anaknya. Kedalaman ekspresi
-    /// dibatasi pengurai, jadi rekursi aman.
-    pub fn telusuri<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+    /// Salinan ekspresi ini, dengan nomor yang sama.
+    ///
+    /// Hanya untuk tujuan `t op= v`, yang muncul dua kali di `t = t op v`.
+    /// Pohon sintaks lainnya sengaja tidak `Clone`: menyalinnya selalu
+    /// pemborosan. `jika`/`cocok` tidak ikut disalin, karena tidak pernah ada
+    /// di tujuan yang sah: di indeks sudah diangkat ke variabel sendiri, dan
+    /// di tempat lain ditolak analisis.
+    pub fn salin(&self) -> Expr {
+        let kotak = |e: &Expr| Box::new(e.salin());
+        let kotak_opsi = |e: &Option<Box<Expr>>| e.as_ref().map(|e| Box::new(e.salin()));
+        let kind = match &self.kind {
+            ExprKind::Bil(v) => ExprKind::Bil(*v),
+            ExprKind::Huruf(v) => ExprKind::Huruf(*v),
+            ExprKind::Pecah(v) => ExprKind::Pecah(*v),
+            ExprKind::Teks(s) => ExprKind::Teks(s.clone()),
+            ExprKind::Log(b) => ExprKind::Log(*b),
+            ExprKind::Var(n) => ExprKind::Var(n.clone()),
+            ExprKind::Biner(op, a, b) => ExprKind::Biner(*op, kotak(a), kotak(b)),
+            ExprKind::Uner(op, a) => ExprKind::Uner(*op, kotak(a)),
+            ExprKind::Panggil { nama, args } => ExprKind::Panggil {
+                nama: nama.clone(),
+                args: args.iter().map(Expr::salin).collect(),
+            },
+            ExprKind::Indeks { dasar, indeks } => ExprKind::Indeks {
+                dasar: kotak(dasar),
+                indeks: kotak(indeks),
+            },
+            ExprKind::Potong {
+                dasar,
+                dari,
+                sampai,
+                inklusif,
+            } => ExprKind::Potong {
+                dasar: kotak(dasar),
+                dari: kotak_opsi(dari),
+                sampai: kotak_opsi(sampai),
+                inklusif: *inklusif,
+            },
+            ExprKind::Medan { dasar, nama } => ExprKind::Medan {
+                dasar: kotak(dasar),
+                nama: nama.clone(),
+            },
+            ExprKind::Alamat { ubah, dasar } => ExprKind::Alamat {
+                ubah: *ubah,
+                dasar: kotak(dasar),
+            },
+            ExprKind::Sebagai { nilai, ty } => ExprKind::Sebagai {
+                nilai: kotak(nilai),
+                ty: ty.clone(),
+            },
+            ExprKind::StrukLit { nama, medan } => ExprKind::StrukLit {
+                nama: nama.clone(),
+                medan: medan.iter().map(|(n, m)| (n.clone(), m.salin())).collect(),
+            },
+            ExprKind::Varian {
+                enumerasi,
+                varian,
+                muatan,
+            } => ExprKind::Varian {
+                enumerasi: enumerasi.clone(),
+                varian: varian.clone(),
+                muatan: kotak_opsi(muatan),
+            },
+            ExprKind::ArrayLit(isi) => ExprKind::ArrayLit(isi.iter().map(Expr::salin).collect()),
+            ExprKind::Ulang { nilai, n } => ExprKind::Ulang {
+                nilai: kotak(nilai),
+                n: *n,
+            },
+            ExprKind::Jika(_) | ExprKind::Cocok(_) => ExprKind::Bil(0),
+        };
+        Expr {
+            id: self.id,
+            span: self.span,
+            kind,
+        }
+    }
+
+    /// Hanya literal bilangan bulat dan operatornya (`3`, `-1`, `2 * 8`),
+    /// atau `jika` yang memilih di antaranya: tipenya bebas mengikuti konteks.
+    pub fn literal_bulat(&self) -> bool {
+        match &self.kind {
+            ExprKind::Bil(_) => true,
+            ExprKind::Uner(UnOp::Neg, x) => x.literal_bulat(),
+            ExprKind::Biner(
+                BinOp::Tambah
+                | BinOp::Kurang
+                | BinOp::Kali
+                | BinOp::Bagi
+                | BinOp::Sisa
+                | BinOp::GeserKiri
+                | BinOp::GeserKanan,
+                a,
+                b,
+            ) => a.literal_bulat() && b.literal_bulat(),
+            ExprKind::Jika(p) => p.literal,
+            _ => false,
+        }
+    }
+
+    /// Tipenya mengikuti konteks: literal bilangan bulat atau `daftar()`.
+    pub fn ikut_konteks(&self) -> bool {
+        self.literal_bulat()
+            || matches!(&self.kind, ExprKind::Panggil { nama, args } if nama == "daftar" && args.is_empty())
+    }
+
+    /// `gagal(…)`: menghentikan program, jadi pernyataan sesudahnya tidak
+    /// pernah dijalankan.
+    pub fn panggil_gagal(&self) -> bool {
+        matches!(&self.kind, ExprKind::Panggil { nama, .. } if nama == "gagal")
+    }
+
+    /// Blok cabang bila ekspresi ini `jika`/`cocok`.
+    pub fn cabang<'a>(&'a self, f: &mut dyn FnMut(&'a Block)) {
+        match &self.kind {
+            ExprKind::Jika(p) => {
+                f(&p.maka);
+                f(&p.lain);
+            }
+            ExprKind::Cocok(p) => p.blok().for_each(f),
+            _ => {}
+        }
+    }
+
+    /// Panggil `f` untuk ekspresi ini dan semua anaknya, kecuali yang ada di
+    /// cabang `jika`/`cocok`: tiap blok cabangnya diserahkan ke `blok`.
+    /// Kedalaman ekspresi dibatasi pengurai, jadi rekursi aman.
+    pub fn telusuri_dangkal<'a>(
+        &'a self,
+        f: &mut dyn FnMut(&'a Expr),
+        blok: &mut dyn FnMut(&'a Block),
+    ) {
         f(self);
         match &self.kind {
             ExprKind::Bil(_)
@@ -207,8 +337,8 @@ impl Expr {
                 dasar: a,
                 indeks: b,
             } => {
-                a.telusuri(f);
-                b.telusuri(f);
+                a.telusuri_dangkal(f, blok);
+                b.telusuri_dangkal(f, blok);
             }
             ExprKind::Potong {
                 dasar,
@@ -216,24 +346,39 @@ impl Expr {
                 sampai,
                 ..
             } => {
-                dasar.telusuri(f);
-                dari.iter().chain(sampai).for_each(|x| x.telusuri(f));
+                dasar.telusuri_dangkal(f, blok);
+                dari.iter()
+                    .chain(sampai)
+                    .for_each(|x| x.telusuri_dangkal(f, blok));
             }
             ExprKind::Uner(_, a)
             | ExprKind::Medan { dasar: a, .. }
             | ExprKind::Alamat { dasar: a, .. }
             | ExprKind::Sebagai { nilai: a, .. }
-            | ExprKind::Ulang { nilai: a, .. } => a.telusuri(f),
+            | ExprKind::Ulang { nilai: a, .. } => a.telusuri_dangkal(f, blok),
             ExprKind::Panggil { args, .. } | ExprKind::ArrayLit(args) => {
-                args.iter().for_each(|x| x.telusuri(f))
+                args.iter().for_each(|x| x.telusuri_dangkal(f, blok))
             }
-            ExprKind::StrukLit { medan, .. } => medan.iter().for_each(|(_, m)| m.telusuri(f)),
-            ExprKind::Varian { muatan, .. } => muatan.iter().for_each(|m| m.telusuri(f)),
+            ExprKind::StrukLit { medan, .. } => {
+                medan.iter().for_each(|(_, m)| m.telusuri_dangkal(f, blok))
+            }
+            ExprKind::Jika(p) => {
+                p.kond.telusuri_dangkal(f, blok);
+                blok(&p.maka);
+                blok(&p.lain);
+            }
+            ExprKind::Cocok(p) => {
+                p.nilai.telusuri_dangkal(f, blok);
+                p.blok().for_each(blok);
+            }
+            ExprKind::Varian { muatan, .. } => {
+                muatan.iter().for_each(|m| m.telusuri_dangkal(f, blok))
+            }
         }
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum ExprKind {
     Bil(i64),
     Huruf(u8),
@@ -285,15 +430,93 @@ pub enum ExprKind {
         nilai: Box<Expr>,
         n: usize,
     },
+    /// `jika k { a } lain { b }` yang dipakai sebagai nilai.
+    Jika(Box<JikaNilai>),
+    /// `cocok x { … }` yang dipakai sebagai nilai.
+    Cocok(Box<CocokNilai>),
 }
 
-#[derive(Clone, Debug)]
-pub struct Block {
-    pub stmts: Vec<Stmt>,
+/// `jika` sebagai nilai. Rantai `selain jika` bersarang di `lain`.
+#[derive(Debug)]
+pub struct JikaNilai {
+    pub kond: Expr,
+    pub maka: Block,
+    pub lain: Block,
+    /// Kedua cabang hanya literal bilangan bulat, tanpa pernyataan, dan
+    /// kondisinya tanpa panggilan (`jika a { 1 } lain { 2 }`).
+    pub literal: bool,
+}
+
+impl JikaNilai {
+    pub fn baru(kond: Expr, maka: Block, lain: Block) -> JikaNilai {
+        let bulat =
+            |b: &Block| b.stmts.is_empty() && b.nilai.as_ref().is_some_and(|n| n.literal_bulat());
+        JikaNilai {
+            literal: bulat(&maka) && bulat(&lain) && kond.tanpa_panggilan(),
+            kond,
+            maka,
+            lain,
+        }
+    }
+}
+
+/// `cocok` sebagai nilai.
+#[derive(Debug)]
+pub struct CocokNilai {
+    pub nilai: Expr,
+    pub kasus: Vec<Kasus>,
+    pub lainnya: Option<Block>,
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+impl CocokNilai {
+    /// Blok semua kasus, lalu `lainnya`.
+    pub fn blok(&self) -> impl Iterator<Item = &Block> {
+        self.kasus.iter().map(|k| &k.badan).chain(&self.lainnya)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    /// Nilai blok: hanya ada di cabang `jika`/`cocok` yang dipakai sebagai
+    /// nilai. `None` di cabang seperti itu berarti blok tidak pernah sampai
+    /// ujung (`kembali`, `henti`, `gagal(…)`), atau galat.
+    pub nilai: Option<Box<Expr>>,
+    /// Tipe nilainya bebas mengikuti cabang lain: literal bilangan bulat atau
+    /// `daftar()`.
+    pub literal: bool,
+    pub span: Span,
+}
+
+/// Benar bila `f` benar untuk salah satu pernyataan ini, untuk pernyataan
+/// yang bersarang di dalamnya, atau di cabang `jika`/`cocok` yang hasilnya
+/// disimpan: semua tempat yang boleh memuat `kembali`, `henti`, dan `lanjut`.
+pub fn ada_pernyataan(stmts: &[Stmt], f: &dyn Fn(&Stmt) -> bool) -> bool {
+    fn di_blok(b: &Block, f: &dyn Fn(&Stmt) -> bool) -> bool {
+        ada_pernyataan(&b.stmts, f) || b.nilai.as_ref().is_some_and(|n| di_cabang(n, f))
+    }
+    fn di_cabang(e: &Expr, f: &dyn Fn(&Stmt) -> bool) -> bool {
+        let mut ada = false;
+        e.cabang(&mut |b| ada = ada || di_blok(b, f));
+        ada
+    }
+    stmts.iter().any(|s| {
+        let mut ada = f(s) || s.percabangan_disimpan().is_some_and(|e| di_cabang(e, f));
+        s.blok_langsung(&mut |b| ada = ada || di_blok(b, f));
+        ada
+    })
+}
+
+impl Block {
+    /// Blok ini tidak menentukan tipe hasil percabangannya: nilainya mengikuti
+    /// cabang lain, atau tidak ada.
+    pub fn bebas_tipe(&self) -> bool {
+        self.literal || self.nilai.is_none()
+    }
+}
+
+#[derive(Debug)]
 pub enum Stmt {
     Ikat {
         tetap: bool,
@@ -353,7 +576,86 @@ pub enum Stmt {
     },
 }
 
-#[derive(Clone, Debug)]
+impl Stmt {
+    /// Ekspresi milik pernyataan ini sendiri, tanpa isi blok di dalamnya.
+    /// Tanpa `_`: pernyataan baru yang lupa ditelusuri menjadi galat kompilasi.
+    pub fn ekspresi_langsung<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        match self {
+            Stmt::Ikat { nilai: e, .. }
+            | Stmt::Jika { kond: e, .. }
+            | Stmt::UntukIsi { wadah: e, .. }
+            | Stmt::Cocok { nilai: e, .. }
+            | Stmt::Kembali(Some(e), _)
+            | Stmt::Ekspresi(e) => f(e),
+            Stmt::Selama { kond, invarian, .. } => {
+                f(kond);
+                invarian.iter().for_each(f);
+            }
+            Stmt::Tegas { kond, pesan, .. } => {
+                f(kond);
+                pesan.iter().for_each(f);
+            }
+            Stmt::Tugas {
+                target: a,
+                nilai: b,
+                ..
+            }
+            | Stmt::UntukRentang {
+                dari: a, sampai: b, ..
+            } => {
+                f(a);
+                f(b);
+            }
+            Stmt::Kembali(None, _)
+            | Stmt::Henti(_)
+            | Stmt::Lanjut(_)
+            | Stmt::Blok(_)
+            | Stmt::Takaman(_) => {}
+        }
+    }
+
+    /// `jika`/`cocok` yang hasilnya langsung disimpan atau dikembalikan
+    /// pernyataan ini. Hanya cabangnya yang boleh keluar lewat `kembali`,
+    /// `henti`, atau `lanjut`.
+    pub fn percabangan_disimpan(&self) -> Option<&Expr> {
+        match self {
+            Stmt::Ikat { nilai: e, .. }
+            | Stmt::Tugas { nilai: e, .. }
+            | Stmt::Kembali(Some(e), _) => {
+                matches!(e.kind, ExprKind::Jika(_) | ExprKind::Cocok(_)).then_some(e)
+            }
+            _ => None,
+        }
+    }
+
+    /// Blok yang langsung dimiliki pernyataan ini.
+    pub fn blok_langsung<'a>(&'a self, f: &mut dyn FnMut(&'a Block)) {
+        match self {
+            Stmt::Jika { maka, lain, .. } => {
+                f(maka);
+                lain.iter().for_each(f);
+            }
+            Stmt::Selama { badan: b, .. }
+            | Stmt::UntukRentang { badan: b, .. }
+            | Stmt::UntukIsi { badan: b, .. }
+            | Stmt::Blok(b)
+            | Stmt::Takaman(b) => f(b),
+            Stmt::Cocok { kasus, lainnya, .. } => {
+                kasus.iter().for_each(|k| f(&k.badan));
+                lainnya.iter().for_each(f);
+            }
+            Stmt::Ikat { .. }
+            | Stmt::Tugas { .. }
+            | Stmt::Kembali(..)
+            | Stmt::Tegas { .. }
+            | Stmt::Ekspresi(_)
+            | Stmt::Henti(_)
+            | Stmt::Lanjut(_) => {}
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct Kasus {
     pub varian: String,
     pub ikat: Option<String>,
@@ -361,14 +663,14 @@ pub struct Kasus {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Param {
     pub nama: String,
     pub ty: Ty,
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Fungsi {
     pub nama: String,
     /// Berkas sumber tempat deklarasi ditulis (untuk diagnostik modul).
@@ -382,7 +684,7 @@ pub struct Fungsi {
     pub luar: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Struk {
     pub nama: String,
     pub berkas: String,
@@ -390,7 +692,7 @@ pub struct Struk {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Enumerasi {
     pub nama: String,
     pub berkas: String,
@@ -400,7 +702,7 @@ pub struct Enumerasi {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Alias {
     pub nama: String,
     pub berkas: String,
@@ -409,13 +711,13 @@ pub struct Alias {
 }
 
 /// `impor "modul"` beserta lokasinya, untuk diagnostik modul yang hilang.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Impor {
     pub nama: String,
     pub span: Span,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Prog {
     pub fungsi: Vec<Fungsi>,
     pub struk: Vec<Struk>,

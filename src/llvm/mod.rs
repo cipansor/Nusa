@@ -12,6 +12,7 @@ mod banding;
 mod ekspresi;
 mod enumerasi;
 mod panggilan;
+mod percabangan;
 mod pernyataan;
 mod pustaka;
 mod teks;
@@ -170,6 +171,9 @@ struct FnCtx {
     /// Pernyataan yang sedang diturunkan dapat menimpa atau membuang teks
     /// yang sudah dibacanya (lihat `lindungi`).
     bahaya: bool,
+    /// `jika`/`cocok` berikutnya langsung disimpan atau dikembalikan
+    /// pernyataan yang sedang diturunkan.
+    cabang_disimpan: bool,
     /// Lingkup variabel irisan yang sedang ditugasi: teks di larik sementara
     /// yang ditunjuknya harus hidup selama variabel itu.
     lingkup_irisan: Option<usize>,
@@ -197,6 +201,7 @@ impl FnCtx {
             gagal: BTreeSet::new(),
             sisa: Vec::new(),
             bahaya: false,
+            cabang_disimpan: false,
             lingkup_irisan: None,
             slot_teks: None,
             panggilan_lurus: 0,
@@ -796,8 +801,7 @@ impl<'a> Codegen<'a> {
     }
 
     pub fn hasil(mut self) -> String {
-        let prog_fns: Vec<Fungsi> = self.prog.fungsi.clone();
-        for f in &prog_fns {
+        for f in &self.prog.fungsi {
             if !f.luar {
                 self.fungsi(f);
             }

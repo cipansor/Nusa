@@ -196,40 +196,32 @@ impl<'a> Mesin<'a> {
                 self.takaman -= 1;
                 return r;
             }
-            S::Cocok {
-                nilai,
-                tabel,
-                kasus,
-                lainnya,
-            } => {
-                let v = self.eks(nilai)?;
-                let Nilai::Varian { indeks, muatan, .. } = v else {
-                    return Err(self.mati("`cocok` memerlukan nilai enumerasi"));
-                };
-                let kasus = tabel
-                    .get(indeks)
-                    .and_then(|k| *k)
-                    .and_then(|k| kasus.get(k as usize));
-                if let Some(k) = kasus {
-                    if let Some(slot) = k.ikat {
-                        match &muatan {
-                            Some(m) => self.ikat(slot, salin(m)),
-                            None => {
-                                return Err(
-                                    self.mati(format!("varian `{}` tidak punya muatan", k.varian))
-                                )
-                            }
-                        }
-                    }
-                    return self.blok(&k.badan);
-                }
-                return match lainnya {
-                    Some(b) => self.blok(b),
-                    None => Err(self.mati("tidak ada `kasus` yang cocok")),
-                };
+            S::Cocok { nilai, kasus } => {
+                let b = self.pilih_kasus(nilai, kasus)?;
+                return self.blok(b);
             }
         }
         Ok(Aliran::Normal)
+    }
+
+    /// Isi kasus yang cocok dengan `nilai`, sesudah muatannya diikat.
+    pub(super) fn pilih_kasus<'k, B>(&mut self, nilai: &E, k: &'k Kasus<B>) -> Hasil<&'k B> {
+        let Nilai::Varian { indeks, muatan, .. } = self.eks(nilai)? else {
+            return Err(self.mati("`cocok` memerlukan nilai enumerasi"));
+        };
+        let kasus = k.tabel.get(indeks).and_then(|i| *i);
+        match kasus.and_then(|i| k.isi.get(i as usize)) {
+            Some((ikat, isi)) => {
+                if let (Some(slot), Some(m)) = (ikat, &muatan) {
+                    self.ikat(*slot, salin(m));
+                }
+                Ok(isi)
+            }
+            None => match &k.lainnya {
+                Some(b) => Ok(b),
+                None => Err(self.mati("tidak ada `kasus` yang cocok")),
+            },
+        }
     }
 
     // ---- penyajian REPL --------------------------------------------------

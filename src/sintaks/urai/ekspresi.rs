@@ -163,9 +163,36 @@ impl Pengurai<'_> {
                 Some(m) => self.tinggi_eks(m),
                 None => 0,
             },
+            ExprKind::Jika(p) => {
+                let t = self.tinggi_eks(&p.kond);
+                t.max(self.tinggi_blok(&p.maka))
+                    .max(self.tinggi_blok(&p.lain))
+            }
+            ExprKind::Cocok(p) => {
+                let mut t = self.tinggi_eks(&p.nilai);
+                for b in p.blok() {
+                    t = t.max(self.tinggi_blok(b));
+                }
+                t
+            }
         };
         let t = anak.saturating_add(1);
         self.tinggi.insert(e.id, t);
+        t
+    }
+
+    /// Tinggi ekspresi tertinggi di dalam cabang, yang ditelusuri dari dalam
+    /// ekspresi yang memuatnya. Sarang bloknya sendiri sudah dibatasi
+    /// `KEDALAMAN_MAKS`.
+    fn tinggi_blok(&mut self, b: &Block) -> u32 {
+        let mut t = match &b.nilai {
+            Some(n) => self.tinggi_eks(n),
+            None => 0,
+        };
+        for s in &b.stmts {
+            s.ekspresi_langsung(&mut |e| t = t.max(self.tinggi_eks(e)));
+            s.blok_langsung(&mut |b| t = t.max(self.tinggi_blok(b)));
+        }
         t
     }
 
@@ -776,6 +803,7 @@ impl Pengurai<'_> {
                     kind: ExprKind::Var(nama),
                 }
             }
+            Tok::Jika | Tok::Cocok => self.percabangan_nilai(),
             lain => {
                 self.diag.push(Diagnostik::galat(
                     self.berkas,

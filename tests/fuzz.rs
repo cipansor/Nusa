@@ -71,6 +71,12 @@ const POTONGAN: &[&str] = &[
     "enumerasi ",
     "cocok ",
     "kasus ",
+    " -> ",
+    "lain { ",
+    "selain jika ",
+    "= jika ",
+    "(jika benar { ",
+    "= cocok ",
     "lainnya ",
     "takaman ",
     "tegas ",
@@ -165,6 +171,7 @@ const BENIH_PROGRAM: &[&str] = &[
     "struk Titik { x: bil, y: bil }\nenumerasi Arah { Utara, Selatan }\nenumerasi Pesan { Angka(bil), Kosong }\nfungsi utama() -> bil {\n    ubah t: Titik = Titik { x: 1, y: 2 };\n    t.x = t.y + 3;\n    cetak(t.x)\n    kembali 0\n}\n",
     "fungsi f(a: &ubah [bil; 3], i: bil) { }\nfungsi utama() -> bil {\n    ubah a: [bil; 3] = [1, 2, 3];\n    f(&ubah a, 1);\n    untuk x dalam a { cetak(x) }\n    kembali 0\n}\n",
     "fungsi utama() -> bil {\n    ub d: Daftar<bil> = daftar();\n    untuk i dalam 0..10 { d.tambah(i * i); }\n    hapus(&ubah d, 0);\n    sisip(&ubah d, 2, 7);\n    cetak(panjang(d), ambil(d, 3), d[1])\n    kembali 0\n}\n",
+    "enumerasi Pesan { Angka(bil), Kata(teks), Kosong }\nfungsi baca(p: Pesan) -> teks {\n    kembali cocok p {\n        kasus Angka(n) -> jika n > 3 { \"besar\" } selain jika n < 0 { gagal(\"minus\") } lain { \"{n}\" },\n        kasus Kata(t) -> { tetap u = t + \"!\"; u }\n        lainnya -> \"-\",\n    }\n}\nfungsi utama() -> bil {\n    ubah x = 1;\n    ubah d: Daftar<teks> = daftar();\n    untuk i dalam 0..5 {\n        tetap t = jika i == 3 { lanjut } lain { x += i; baca(Pesan::Angka(x)) };\n        d = jika x > 4 { d.tambah(t); d } lain { daftar() };\n        cetak(x + (jika x == 2 { x = 9; x } lain { 1 }) * 2, \"{jika x > 1 { t } lain { \"b\" }}\");\n    }\n    kembali jika d.panjang() > 9 { 1 } lain { 0 }\n}\n",
     "fungsi g(n: bil) -> bil\n    perlu n >= 0\n    jamin hasil >= 0\n{\n    ubah i: bil = 0;\n    selama i < n invarian i <= n { i = i + 1 }\n    kembali i\n}\nfungsi utama() -> bil { cetak(g(5)) kembali 0 }\n",
 ];
 
@@ -185,7 +192,8 @@ fn korpus() -> Vec<String> {
         }
     }
     // Program yang tertanam di uji regresi: sumber variasi yang paling kaya.
-    if let Ok(t) = std::fs::read_to_string(akar.join("tests/regresi.rs")) {
+    for uji in ["tests/regresi.rs", "tests/percabangan.rs"] {
+        let t = std::fs::read_to_string(akar.join(uji)).unwrap_or_default();
         for bagian in t.split("r#\"").skip(1) {
             if let Some((isi, _)) = bagian.split_once("\"#") {
                 if isi.contains("fungsi") {

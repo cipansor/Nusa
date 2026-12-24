@@ -10,7 +10,7 @@
 
 use crate::analisis as sema;
 use crate::diag::{self, Diagnostik};
-use crate::sintaks::ast::{Prog, Stmt};
+use crate::sintaks::ast::{ada_pernyataan, Prog, Stmt};
 use crate::sintaks::lex::{self, Tok};
 use crate::sintaks::urai as parse;
 use crate::tafsir as interp;
@@ -18,6 +18,13 @@ use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
 
 const NAMA_BERKAS: &str = "<repl>";
+
+/// Satu masukan berisi pernyataan.
+struct Masukan {
+    teks: String,
+    /// Seluruhnya satu `jika`/`cocok` yang nilainya ditampilkan.
+    nilai: bool,
+}
 
 struct Segmen {
     mulai: u32,
@@ -28,7 +35,7 @@ struct Segmen {
 struct Sesi<'k> {
     keadaan: &'k mut interp::KeadaanSesi,
     deklarasi: Vec<String>,
-    riwayat: Vec<String>,
+    riwayat: Vec<Masukan>,
     stmts_riwayat: usize,
     /// Jumlah entri yang ditolak atau gagal saat dijalankan.
     gagal: usize,
@@ -292,10 +299,39 @@ impl<'k> Sesi<'k> {
     }
 
     fn jalankan_pernyataan(&mut self, entri: &str) -> bool {
-        let (teks, segs) = self.rakit(Some(entri));
-        match urai_periksa(&teks) {
+        // `jika a { 1 } lain { 2 }` menampilkan nilainya, seperti ekspresi
+        // lain. Bila bukan nilai, jalankan sebagai pernyataan biasa.
+        if diawali_kata(entri, "jika") || diawali_kata(entri, "cocok") {
+            let m = Masukan {
+                teks: entri.trim_end().trim_end_matches(';').to_string(),
+                nilai: true,
+            };
+            let (teks, segs) = self.rakit(Some(&m));
+            let hasil = urai_periksa(&teks);
+            let beda_tipe = |d: &Vec<Diagnostik>| d.iter().any(|d| d.kode == "E0401");
+            if hasil.as_ref().map_or_else(beda_tipe, |_| true) {
+                return self.jalankan_terurai(m, &teks, &segs, hasil);
+            }
+        }
+        let m = Masukan {
+            teks: entri.to_string(),
+            nilai: false,
+        };
+        let (teks, segs) = self.rakit(Some(&m));
+        let hasil = urai_periksa(&teks);
+        self.jalankan_terurai(m, &teks, &segs, hasil)
+    }
+
+    fn jalankan_terurai(
+        &mut self,
+        masukan: Masukan,
+        teks: &str,
+        segs: &[Segmen],
+        hasil: HasilPeriksa,
+    ) -> bool {
+        match hasil {
             Err(diags) => {
-                cetak_diags(&diags, &segs, &teks);
+                cetak_diags(&diags, segs, teks);
                 false
             }
             Ok((prog, sema, lunak)) => {
@@ -314,13 +350,13 @@ impl<'k> Sesi<'k> {
                 let cetak_terakhir = total > riwayat
                     && matches!(badan.and_then(|b| b.last()), Some(Stmt::Ekspresi(_)));
                 let peta: Vec<(u32, u32)> = segs.iter().map(|s| (s.mulai, s.n)).collect();
-                cetak_diags(&lunak, &segs, &teks);
+                cetak_diags(&lunak, segs, teks);
                 let _ = std::io::stdout().flush();
                 let kode = self
                     .keadaan
                     .jalan(&prog, &sema, riwayat, cetak_terakhir, &peta);
                 if kode == 0 && total > riwayat {
-                    self.riwayat.push(entri.to_string());
+                    self.riwayat.push(masukan);
                     self.stmts_riwayat = total;
                 }
                 kode == 0
@@ -337,7 +373,10 @@ impl<'k> Sesi<'k> {
     /// ekspresi/kondisional milik masukan sebelumnya. Batas diletakkan *di
     /// antara* potongan, sehingga masukan terakhir tidak diikuti titik koma
     /// buatan yang bisa mengaburkan pesan galat.
-    fn rakit(&self, entri: Option<&str>) -> (String, Vec<Segmen>) {
+    ///
+    /// Masukan yang ditampilkan nilainya dikurung sebagai satu ekspresi.
+    /// Kurungnya di baris sendiri supaya kolom galatnya tidak bergeser.
+    fn rakit(&self, entri: Option<&Masukan>) -> (String, Vec<Segmen>) {
         let mut teks = String::new();
         let mut segs = Vec::new();
         let mut baris = 1u32;
@@ -346,19 +385,19 @@ impl<'k> Sesi<'k> {
         }
         teks.push_str("fungsi utama() {\n");
         baris += 1;
-        let mut badan_ada = false;
-        for r in &self.riwayat {
-            if badan_ada {
+        for (i, m) in self.riwayat.iter().chain(entri).enumerate() {
+            if i > 0 {
                 tambah_batas(&mut teks, &mut baris);
             }
-            tambah_segmen(&mut teks, &mut segs, &mut baris, r);
-            badan_ada = true;
-        }
-        if let Some(e) = entri {
-            if badan_ada {
-                tambah_batas(&mut teks, &mut baris);
+            if m.nilai {
+                teks.push_str("(\n");
+                baris += 1;
             }
-            tambah_segmen(&mut teks, &mut segs, &mut baris, e);
+            tambah_segmen(&mut teks, &mut segs, &mut baris, &m.teks);
+            if m.nilai {
+                teks.push_str(")\n");
+                baris += 1;
+            }
         }
         teks.push_str("}\n");
         (teks, segs)
@@ -423,7 +462,10 @@ fn coba_deklarasi(entri: &str) -> HasilCoba {
     }
 }
 
-fn urai_periksa(teks: &str) -> Result<(Prog, sema::Sema, Vec<Diagnostik>), Vec<Diagnostik>> {
+/// Program yang lolos beserta peringatannya, atau galat-galatnya.
+type HasilPeriksa = Result<(Prog, sema::Sema, Vec<Diagnostik>), Vec<Diagnostik>>;
+
+fn urai_periksa(teks: &str) -> HasilPeriksa {
     let h = lex::lentik(teks, NAMA_BERKAS);
     if diag::ada_galat(&h.diag) {
         return Err(h.diag);
@@ -469,28 +511,7 @@ fn cetak_diags(diags: &[Diagnostik], segs: &[Segmen], teks: &str) {
 /// menjalankan pernyataan di dalam `utama` sintetis tanpa nilai hasil,
 /// sehingga `kembali` bersarang akan menghentikan sesi secara senyap.
 fn ada_kembali(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|st| match st {
-        Stmt::Kembali(..) => true,
-        Stmt::Jika { maka, lain, .. } => {
-            ada_kembali(&maka.stmts)
-                || lain
-                    .as_ref()
-                    .map(|b| ada_kembali(&b.stmts))
-                    .unwrap_or(false)
-        }
-        Stmt::Selama { badan, .. }
-        | Stmt::UntukRentang { badan, .. }
-        | Stmt::UntukIsi { badan, .. } => ada_kembali(&badan.stmts),
-        Stmt::Cocok { kasus, lainnya, .. } => {
-            kasus.iter().any(|k| ada_kembali(&k.badan.stmts))
-                || lainnya
-                    .as_ref()
-                    .map(|b| ada_kembali(&b.stmts))
-                    .unwrap_or(false)
-        }
-        Stmt::Blok(b) | Stmt::Takaman(b) => ada_kembali(&b.stmts),
-        _ => false,
-    })
+    ada_pernyataan(stmts, &|s| matches!(s, Stmt::Kembali(..)))
 }
 
 /// Benar bila `s` dimulai dengan kata `kata` (bukan sekadar awalan huruf),

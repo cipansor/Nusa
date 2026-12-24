@@ -275,6 +275,8 @@ impl<'a> Mesin<'a> {
                 kurang,
             } => return self.panggil(*fungsi, args, *kurang),
             E::Bawaan(b) => return self.bawaan(b),
+            E::Jika(p) => return self.pilih_jika(p),
+            E::Cocok(p) => return self.pilih_cocok(p),
             E::Galat(p) => return Err(self.mati(p.to_string())),
         })
     }
@@ -423,6 +425,30 @@ impl<'a> Mesin<'a> {
 
     // Literal agregat dipisah dari `eks` supaya bingkai `eks`, yang menentukan
     // kedalaman rekursi program pengguna, tetap kecil.
+
+    #[inline(never)]
+    fn pilih_jika(&mut self, p: &PilihJika) -> Hasil<Nilai> {
+        let c = if self.eks_l(&p.kond)? {
+            &p.maka
+        } else {
+            &p.lain
+        };
+        self.cabang(c)
+    }
+
+    #[inline(never)]
+    fn pilih_cocok(&mut self, p: &PilihCocok) -> Hasil<Nilai> {
+        let c = self.pilih_kasus(&p.nilai, &p.kasus)?;
+        self.cabang(c)
+    }
+
+    fn cabang(&mut self, c: &Cabang) -> Hasil<Nilai> {
+        self.blok(&c.isi)?;
+        match &c.nilai {
+            Some(n) => self.eks_milik(n),
+            None => Err(self.mati("cabang ini tidak menghasilkan nilai")),
+        }
+    }
 
     #[inline(never)]
     fn struk_baru(&mut self, nama: &Rc<str>, medan: &[Option<E>]) -> Hasil<Nilai> {

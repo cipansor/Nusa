@@ -1,8 +1,8 @@
 //! Penafsir (interpreter) Nusa.
 //!
-//! Program diturunkan sekali menjadi kode terselesaikan ([`kode`]): nama
+//! Program diturunkan sekali menjadi kode terselesaikan (`kode`): nama
 //! variabel menjadi slot bingkai, tipe numerik menjadi deskriptor, dan
-//! pemanggilan menjadi indeks. Mesin ([`mesin`]) lalu menjalankannya tanpa
+//! pemanggilan menjadi indeks. Mesin (`mesin`) lalu menjalankannya tanpa
 //! pencarian nama atau tabel hash di jalur panas.
 //!
 //! Penjaga runtime, semantik bilangan, dan keluarannya dibuat sama dengan

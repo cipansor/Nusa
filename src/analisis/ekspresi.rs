@@ -7,8 +7,14 @@ impl Pemeriksa<'_> {
     /// menentukan tipe dan operand kiri hanya literal (`0 - x`, `1 < n`),
     /// operand kanan dianalisis lebih dulu sehingga literal mengikuti
     /// tipenya (aman: literal tidak memindah atau meminjam apa pun).
+    /// Kondisi `jika a { 1 } lain { 2 }` membaca variabel, jadi di sana
+    /// operand kanannya harus tanpa panggilan yang bisa memindahkannya.
     pub(super) fn dua_operan(&mut self, a: &Expr, b: &Expr, harap: Option<&Ty>) -> (Ty, Ty) {
-        if harap.is_none() && literal_bulat(a) && !literal_bulat(b) {
+        if harap.is_none()
+            && a.literal_bulat()
+            && !b.literal_bulat()
+            && (a.tanpa_panggilan() || b.tanpa_panggilan())
+        {
             let tb = self.eks(b, None);
             let ta = self.eks(a, Some(&tb));
             (ta, tb)
@@ -24,7 +30,7 @@ impl Pemeriksa<'_> {
     /// `d == f(&ubah d)` ditolak, bukan membaca memori yang sudah berpindah.
     fn dua_dibandingkan(&mut self, a: &Expr, b: &Expr) -> (Ty, Ty) {
         self.ctx.jangan_pindah += 1;
-        let hasil = if b.tanpa_panggilan() || literal_bulat(a) {
+        let hasil = if b.tanpa_panggilan() || a.literal_bulat() {
             self.dua_operan(a, b, None)
         } else {
             let ta = self.eks(a, None);
@@ -70,7 +76,7 @@ impl Pemeriksa<'_> {
 
     /// Tipe yang punya bentuk teks (`x sebagai teks`): sama dengan yang dapat
     /// dicetak `cetak`, dengan keluaran yang sama pula.
-    fn dapat_diteks(&self, t: &Ty) -> bool {
+    pub(super) fn dapat_diteks(&self, t: &Ty) -> bool {
         match t {
             Ty::Nama(n) => self.s.enumerasi.contains_key(n),
             t => self.angka(t) || matches!(t, Ty::Log | Ty::Huruf | Ty::Teks),
@@ -830,6 +836,7 @@ impl Pemeriksa<'_> {
                 self.larik_literal(e, t0, *n, harap_elemen)
             }
             ExprKind::Panggil { nama, args } => self.panggil(e, nama, args, harap),
+            ExprKind::Jika(_) | ExprKind::Cocok(_) => self.percabangan_nilai(e, harap),
         }
     }
 }
@@ -877,27 +884,6 @@ impl Pemeriksa<'_> {
             );
         }
         t
-    }
-}
-
-/// Ekspresi yang hanya berisi literal bilangan bulat (`3`, `-1`, `2 * 8`):
-/// tipenya bebas mengikuti operand lain.
-pub(super) fn literal_bulat(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Bil(_) => true,
-        ExprKind::Uner(UnOp::Neg, x) => literal_bulat(x),
-        ExprKind::Biner(
-            BinOp::Tambah
-            | BinOp::Kurang
-            | BinOp::Kali
-            | BinOp::Bagi
-            | BinOp::Sisa
-            | BinOp::GeserKiri
-            | BinOp::GeserKanan,
-            a,
-            b,
-        ) => literal_bulat(a) && literal_bulat(b),
-        _ => false,
     }
 }
 

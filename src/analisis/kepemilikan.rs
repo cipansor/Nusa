@@ -13,8 +13,9 @@ impl Pemeriksa<'_> {
         b: &Block,
         ikat: Option<(&str, Ty)>,
         gabungan: &mut Option<Delta>,
+        nilai: Option<&mut NilaiCabang>,
     ) {
-        self.blok_ikat(b, ikat);
+        self.blok_ikat(b, ikat, nilai);
         let akhir = alur_blok(b).jatuh.then(|| self.ctx.kd.rekam(dasar));
         self.ctx.kd.kembali(dasar);
         if let Some(d) = akhir {

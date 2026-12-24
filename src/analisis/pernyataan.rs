@@ -4,10 +4,16 @@ use super::*;
 
 impl Pemeriksa<'_> {
     pub(super) fn blok(&mut self, b: &Block) {
-        self.blok_ikat(b, None);
+        self.blok_ikat(b, None, None);
     }
 
     pub(super) fn badan_loop(&mut self, b: &Block) {
+        self.badan(b, None);
+    }
+
+    /// Pernyataan-pernyataan `b`, lalu nilainya bila `b` cabang `jika`/`cocok`
+    /// yang dipakai sebagai nilai.
+    fn badan(&mut self, b: &Block, nilai: Option<&mut NilaiCabang>) {
         let mut jatuh = self.terjangkau;
         // Efek pernyataan yang tidak terjangkau dibuang di akhir blok.
         let mut mati: Option<Tanda> = None;
@@ -22,17 +28,28 @@ impl Pemeriksa<'_> {
             self.terjangkau = simpan;
             jatuh = jatuh && alur_stmt(st).jatuh;
         }
+        if let Some(n) = nilai {
+            let simpan = std::mem::replace(&mut self.terjangkau, jatuh);
+            self.nilai_cabang(b, jatuh, n);
+            self.akhir_pernyataan();
+            self.terjangkau = simpan;
+        }
         if let Some(t) = mati {
             self.ctx.kd.kembali(&t);
         }
     }
 
-    pub(super) fn blok_ikat(&mut self, b: &Block, ikat: Option<(&str, Ty)>) {
+    pub(super) fn blok_ikat(
+        &mut self,
+        b: &Block,
+        ikat: Option<(&str, Ty)>,
+        nilai: Option<&mut NilaiCabang>,
+    ) {
         self.masuk();
         if let Some((nama, ty)) = ikat {
             self.deklarasi_var(nama, ty, false);
         }
-        self.badan_loop(b);
+        self.badan(b, nilai);
         self.keluar();
     }
 
@@ -51,7 +68,7 @@ impl Pemeriksa<'_> {
                     }
                 }
                 let awal = self.ctx.kd.posisi_jurnal();
-                let t_nilai = self.eks(nilai, ty.as_ref());
+                let t_nilai = self.eks_simpan(nilai, ty.as_ref());
                 self.larang_salin_ubah(nilai, &t_nilai);
                 if matches!(t_nilai, Ty::Ref { .. }) && !*tetap {
                     self.galat(
@@ -150,7 +167,7 @@ impl Pemeriksa<'_> {
                     self.galat(*span, "pinjaman tidak dapat dipindahkan ke variabel lain; buat pinjaman baru dengan `&`".into(), "E0370");
                 }
                 let awal = self.ctx.kd.posisi_jurnal();
-                let t_nilai = self.eks(nilai, Some(&t_target));
+                let t_nilai = self.eks_simpan(nilai, Some(&t_target));
                 if mengandung_pinjaman(&t_target) && !matches!(t_target, Ty::Ref { .. }) {
                     // Nilai barunya boleh menunjuk ke tempat lain; pemilik
                     // tempat itu harus hidup selama variabel tujuannya.
@@ -195,24 +212,7 @@ impl Pemeriksa<'_> {
             Stmt::Jika {
                 kond, maka, lain, ..
             } => {
-                let t = self.eks(kond, Some(&Ty::Log));
-                if t != Ty::Log {
-                    self.galat(
-                        kond.span,
-                        format!("kondisi `jika` harus `log`, bukan `{}`", t.sebutan()),
-                        "E0309",
-                    );
-                }
-                let dasar = self.ctx.kd.tanda();
-                let mut gabungan: Option<Delta> = None;
-                self.cabang(&dasar, maka, None, &mut gabungan);
-                match lain {
-                    Some(l) => self.cabang(&dasar, l, None, &mut gabungan),
-                    None => self.gabung_hasil(&mut gabungan, Delta::default()),
-                }
-                if let Some(g) = gabungan {
-                    self.ctx.kd.terapkan(&g);
-                }
+                self.jika(kond, maka, lain.as_ref(), None);
             }
             Stmt::Selama {
                 kond,
@@ -398,7 +398,7 @@ impl Pemeriksa<'_> {
                             "E0371",
                         );
                     }
-                    let t = self.eks(e, Some(&harap));
+                    let t = self.eks_simpan(e, Some(&harap));
                     if !self.cocok(&self.ctx.hasil, &t) {
                         self.galat(
                             e.span,
@@ -508,106 +508,7 @@ impl Pemeriksa<'_> {
                 lainnya,
                 span,
             } => {
-                let t = self.eks(nilai, None);
-                let dasar = self.ctx.kd.tanda();
-                let mut gabungan: Option<Delta> = None;
-                let info = match &t {
-                    Ty::Nama(n) => match self.s.enumerasi.get(n).cloned() {
-                        Some(i) => i,
-                        None => {
-                            self.galat(
-                                nilai.span,
-                                format!("`cocok` memerlukan enumerasi, bukan `{}`", t.sebutan()),
-                                "E0379",
-                            );
-                            for k in kasus {
-                                self.blok(&k.badan);
-                            }
-                            if let Some(b) = lainnya {
-                                self.blok(b);
-                            }
-                            return;
-                        }
-                    },
-                    _ => {
-                        self.galat(
-                            nilai.span,
-                            format!("`cocok` memerlukan enumerasi, bukan `{}`", t.sebutan()),
-                            "E0379",
-                        );
-                        for k in kasus {
-                            self.blok(&k.badan);
-                        }
-                        if let Some(b) = lainnya {
-                            self.blok(b);
-                        }
-                        return;
-                    }
-                };
-                let mut terlihat = HashSet::new();
-                for k in kasus {
-                    let muatan = info.muatan.get(&k.varian).cloned();
-                    if info.posisi(&k.varian).is_none() {
-                        self.galat(
-                            k.span,
-                            format!(
-                                "enumerasi `{}` tidak punya varian `{}` (varian: {})",
-                                t.sebutan(),
-                                k.varian,
-                                daftar_ringkas(info.varian.iter().map(String::as_str))
-                            ),
-                            "E0380",
-                        );
-                    } else if !terlihat.insert(k.varian.clone()) {
-                        self.galat(
-                            k.span,
-                            format!(
-                                "varian `{}` muncul lebih dari sekali pada `cocok`",
-                                k.varian
-                            ),
-                            "E0381",
-                        );
-                    }
-                    let ikat = match (&k.ikat, &muatan) {
-                        (Some(nama), Some(ty)) => Some((nama.as_str(), ty.clone())),
-                        (Some(_), None) => {
-                            self.galat(
-                                k.span,
-                                format!("varian `{}` tidak punya muatan untuk diikat", k.varian),
-                                "E0390",
-                            );
-                            None
-                        }
-                        (None, _) => None,
-                    };
-                    self.cabang(&dasar, &k.badan, ikat, &mut gabungan);
-                }
-                if lainnya.is_none() && terlihat.len() != info.varian.len() {
-                    // Pindai sampai beberapa varian kurang ditemukan saja.
-                    let total = info.varian.len() - terlihat.len();
-                    let mut kurang: Vec<&str> = info
-                        .varian
-                        .iter()
-                        .filter(|v| !terlihat.contains(*v))
-                        .map(String::as_str)
-                        .take(8)
-                        .collect();
-                    let sisa = format!("… ({} lagi)", total.saturating_sub(kurang.len()));
-                    if total > kurang.len() {
-                        kurang.push(&sisa);
-                    }
-                    self.galat(
-                        *span,
-                        format!("`cocok` belum menangani varian: {}", kurang.join(", ")),
-                        "E0382",
-                    );
-                }
-                if let Some(b) = lainnya {
-                    self.cabang(&dasar, b, None, &mut gabungan);
-                }
-                if let Some(g) = gabungan {
-                    self.ctx.kd.terapkan(&g);
-                }
+                self.cocok_varian(nilai, kasus, lainnya.as_ref(), *span, None);
             }
             Stmt::Blok(b) => self.blok(b),
             Stmt::Takaman(b) => {

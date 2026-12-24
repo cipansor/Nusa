@@ -8,6 +8,19 @@ impl Vc<'_> {
     /// mengalikan pekerjaan tanpa batas.
     pub(super) fn beban_badan(&self, b: &Block, j: &Jalur) -> usize {
         let mut total = 0usize;
+        let mut cabang = 0usize;
+        let mut di_ekspresi = |e: &Expr| {
+            e.telusuri_dangkal(&mut |_| {}, &mut |b| {
+                cabang = cabang.saturating_add(self.beban_badan(b, j).saturating_add(1))
+            })
+        };
+        if let Some(n) = &b.nilai {
+            di_ekspresi(n);
+        }
+        for st in &b.stmts {
+            st.ekspresi_langsung(&mut di_ekspresi);
+        }
+        total = total.saturating_add(cabang);
         for st in &b.stmts {
             let biaya = match st {
                 Stmt::UntukRentang {
@@ -300,10 +313,12 @@ pub(super) fn akar_tugas(e: &Expr) -> Option<&str> {
     }
 }
 
-/// Variabel yang dapat berubah saat `e` dievaluasi: dipinjam `&ubah`, atau
-/// penerima metode (`d.tambah(x)`).
+/// Variabel yang dapat berubah saat `e` dievaluasi: dipinjam `&ubah`,
+/// penerima metode (`d.tambah(x)`), atau ditugasi di dalam cabang
+/// `jika`/`cocok`.
 pub(super) fn kumpul_pinjam(e: &Expr, s: &mut Diubah, bayang: &HashSet<String>) {
-    e.telusuri(&mut |x| {
+    let mut cabang = Vec::new();
+    let mut dipinjam = |x: &Expr| {
         let tempat = match &x.kind {
             ExprKind::Alamat { ubah: true, dasar } => dasar,
             ExprKind::Panggil { nama, args } if nama.starts_with("__metode__") => {
@@ -319,7 +334,11 @@ pub(super) fn kumpul_pinjam(e: &Expr, s: &mut Diubah, bayang: &HashSet<String>) 
                 s.elemen.insert(n.to_string());
             }
         }
-    });
+    };
+    e.telusuri_dangkal(&mut dipinjam, &mut |b| cabang.push(b));
+    for b in cabang {
+        kumpul_tugas(b, s, &mut bayang.clone());
+    }
 }
 
 pub(super) fn kumpul_tugas(b: &Block, s: &mut Diubah, bayang: &mut HashSet<String>) {
@@ -380,18 +399,11 @@ pub(super) fn kumpul_tugas(b: &Block, s: &mut Diubah, bayang: &mut HashSet<Strin
             Stmt::Cocok { .. } | Stmt::Kembali(None, _) | Stmt::Henti(_) | Stmt::Lanjut(_) => {}
         }
     }
+    if let Some(n) = &b.nilai {
+        kumpul_pinjam(n, s, bayang);
+    }
 }
 
 pub(super) fn ada_lompat(b: &Block) -> bool {
-    b.stmts.iter().any(|s| match s {
-        Stmt::Henti(_) | Stmt::Lanjut(_) => true,
-        Stmt::Jika { maka, lain, .. } => {
-            ada_lompat(maka) || lain.as_ref().map(ada_lompat).unwrap_or(false)
-        }
-        Stmt::Selama { badan, .. }
-        | Stmt::UntukRentang { badan, .. }
-        | Stmt::UntukIsi { badan, .. } => ada_lompat(badan),
-        Stmt::Blok(b) | Stmt::Takaman(b) => ada_lompat(b),
-        _ => false,
-    })
+    ada_pernyataan(&b.stmts, &|s| matches!(s, Stmt::Henti(_) | Stmt::Lanjut(_)))
 }

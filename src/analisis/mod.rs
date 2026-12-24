@@ -15,11 +15,13 @@ mod ekspresi;
 mod keadaan;
 mod kepemilikan;
 mod panggilan;
+mod percabangan;
 mod pernyataan;
 
 use alur::{alur_blok, alur_stmt, selalu_kembali};
 use deklarasi::{mengandung_pinjaman, mengandung_ref_ubah, nama_tipe};
 use keadaan::{Delta, Gabungan, Keadaan, Tanda};
+use percabangan::NilaiCabang;
 
 #[derive(Clone, Debug)]
 pub struct Sig {
@@ -194,6 +196,8 @@ struct FungsiCtx {
     /// Memeriksa `perlu`, `jamin`, atau `invarian`.
     dalam_kontrak: bool,
     keluar_loop: Vec<KeluarLoop>,
+    /// Ekspresi yang hasilnya langsung disimpan atau dikembalikan.
+    disimpan: Option<u32>,
     /// Pinjaman `&ubah` argumen yang masih "dipesan" (dua fase): bertindak
     /// sebagai pinjaman baca sampai semua argumen panggilan dievaluasi.
     dua_fase: Vec<(u64, usize, Span, String)>,
@@ -461,8 +465,12 @@ impl Pemeriksa<'_> {
         self.ctx.kd.akhir_pernyataan();
     }
 
+    /// Ada pinjaman atas `id` di luar milik pernyataan ini sendiri: disimpan
+    /// sebuah variabel, atau dipegang ekspresi luar yang belum selesai.
     fn pinjaman_dari_lain(&self, id: u64) -> bool {
-        self.ctx.kd.pinjaman(id).iter().any(|p| p.oleh.is_some())
+        let luar = self.ctx.kd.batas_sementara();
+        let d = self.ctx.kd.pinjaman(id);
+        d.iter().any(|p| p.oleh.is_some() || p.kedalaman < luar)
     }
 
     /// Catat pinjaman baru atas `id`; posisinya dikembalikan. Bila batas

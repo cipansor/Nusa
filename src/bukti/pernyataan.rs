@@ -2,8 +2,20 @@
 
 use super::*;
 
+/// Nama nilai cabang di lingkungan selama digabung. Kata kunci, jadi tidak
+/// mungkin sama dengan nama variabel.
+const NILAI_CABANG: &str = "jika";
+
 impl Vc<'_> {
     pub(super) fn blok(&mut self, b: &Block, j: &mut Jalur) {
+        if let Some(n) = self.isi_blok(b, j) {
+            j.env.insert(NILAI_CABANG.into(), n);
+        }
+    }
+
+    /// Jalankan `b`, lalu hitung nilainya selagi variabel di dalamnya masih
+    /// terlihat.
+    fn isi_blok(&mut self, b: &Block, j: &mut Jalur) -> Option<Nl> {
         self.pulih.push(Vec::new());
         self.bayang.push(HashSet::new());
         for s in &b.stmts {
@@ -12,6 +24,8 @@ impl Vc<'_> {
             }
             self.stmt(s, j);
         }
+        let nilai = b.nilai.as_ref().filter(|_| j.hidup);
+        let nilai = nilai.map(|n| self.eks(n, j));
         if let Some(lama) = self.pulih.pop() {
             for (n, v) in lama.into_iter().rev() {
                 match v {
@@ -25,6 +39,51 @@ impl Vc<'_> {
             }
         }
         self.bayang.pop();
+        nilai
+    }
+
+    fn jika(&mut self, kond: &Expr, maka: &Block, lain: Option<&Block>, j: &mut Jalur) {
+        let k = self.eks(kond, j);
+        let mut a = j.clone();
+        a.pc.push(k.term.clone());
+        persempit(&mut a, kond, true);
+        self.blok(maka, &mut a);
+        let mut b = j.clone();
+        b.pc.push(format!("(not {})", k.term));
+        persempit(&mut b, kond, false);
+        if let Some(l) = lain {
+            self.blok(l, &mut b);
+        }
+        *j = self.gabung(&k.term, &j.pc, a, b);
+    }
+
+    /// `jika … { a } lain { b }` sebagai nilai: tiap cabang menitipkan
+    /// nilainya di lingkungannya, sehingga ikut digabung seperti variabel yang
+    /// diubah kedua cabang.
+    pub(super) fn jika_nilai(&mut self, p: &JikaNilai, ty: &Ty, j: &mut Jalur) -> Nl {
+        // Pinjaman yang disimpan di dalam cabang bukan argumen panggilan di
+        // luarnya, lihat `pinjam_ubah`.
+        let dipinjam = std::mem::take(&mut self.dipinjam_ubah);
+        self.jika(&p.kond, &p.maka, Some(&p.lain), j);
+        self.dipinjam_ubah = dipinjam;
+        let nilai = j.env.get(NILAI_CABANG).cloned();
+        j.env.remove(NILAI_CABANG);
+        match nilai {
+            Some(n) if j.hidup => {
+                // Nilai antara tidak berarti apa-apa di contoh penyangkal.
+                for s in [Some(&n.term), n.panjang.as_ref()].into_iter().flatten() {
+                    if s.starts_with(NILAI_CABANG) {
+                        self.simbol.remove(s);
+                    }
+                }
+                n
+            }
+            _ => {
+                // Kedua cabang keluar: sisa ekspresinya tidak pernah dihitung.
+                j.pc.push("false".into());
+                self.buram("jika", ty)
+            }
+        }
     }
 
     pub(super) fn stmt(&mut self, st: &Stmt, j: &mut Jalur) {
@@ -124,18 +183,7 @@ impl Vc<'_> {
             Stmt::Jika {
                 kond, maka, lain, ..
             } => {
-                let k = self.eks(kond, j);
-                let mut a = j.clone();
-                a.pc.push(k.term.clone());
-                persempit(&mut a, kond, true);
-                self.blok(maka, &mut a);
-                let mut b = j.clone();
-                b.pc.push(format!("(not {})", k.term));
-                persempit(&mut b, kond, false);
-                if let Some(l) = lain {
-                    self.blok(l, &mut b);
-                }
-                *j = self.gabung(&k.term, &j.pc, a, b);
+                self.jika(kond, maka, lain.as_ref(), j);
             }
             Stmt::Selama {
                 kond,
@@ -328,7 +376,7 @@ impl Vc<'_> {
                 if let Some(e) = nilai {
                     let mut n = self.eks(e, j);
                     self.lengkapi_panjang(&mut n, j);
-                    let jamin = self.fungsi.jamin.clone();
+                    let jamin = &self.fungsi.jamin;
                     if !jamin.is_empty() {
                         let nama_fungsi = self.fungsi.nama.clone();
                         if self.kontrak_aktif.contains(&nama_fungsi) {
@@ -349,7 +397,7 @@ impl Vc<'_> {
                                 }
                             }
                             let lama_spek = self.spek_mulai();
-                            for c in &jamin {
+                            for c in jamin {
                                 let t = self.eks(c, &mut jj);
                                 let pc = jj.pc.clone();
                                 let desk = "jamin (postcondition) pada `kembali`".to_string();
@@ -403,12 +451,14 @@ impl Vc<'_> {
             Stmt::Henti(_) | Stmt::Lanjut(_) => {
                 j.hidup = false;
             }
-            Stmt::Cocok { .. } => {
-                self.lewat = Some("`cocok` belum dimodelkan oleh verifier".into());
-                j.hidup = false;
-            }
+            Stmt::Cocok { .. } => self.lewati_cocok(j),
             Stmt::Blok(b) | Stmt::Takaman(b) => self.blok(b, j),
         }
+    }
+
+    pub(super) fn lewati_cocok(&mut self, j: &mut Jalur) {
+        self.lewat = Some("`cocok` belum dimodelkan oleh verifier".into());
+        j.hidup = false;
     }
 
     /// Penugasan ke medan atau elemen bertingkat: batas indeks dan isi

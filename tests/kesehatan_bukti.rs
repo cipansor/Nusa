@@ -130,6 +130,22 @@ const PELANGGAR: &[&str] = &[
     r#"tetap t = 5 sebagai teks; cetak(b[t sebagai bil])"#,
     r#"tetap t = "{1}{2}"; cetak(b[t sebagai bil])"#,
     r#"tetap t = "abc"; untuk c dalam t { jika c >= 'c' { cetak(b[2]) } }"#,
+    "ubah x = 1; cetak(x + (jika b[0] == 1 { x = 5; 0 } lain { 0 })); cetak(b[x])",
+    "ubah x = 1; tetap y = jika b[0] == 1 { x = 5; 0 } lain { 0 }; cetak(b[x + y])",
+    "tetap y = jika b[0] == 1 { 5 } lain { 0 }; cetak(b[y])",
+    "tetap y = jika b[1] == 1 { 0 } selain jika b[1] == 2 { 2 } lain { 1 }; cetak(b[y])",
+    "tetap y = jika b[0] == 0 { gagal(\"x\") } lain { 5 }; cetak(b[y])",
+    "ubah a = [1,2,3]; tetap y = jika benar { isi(&ubah a); 0 } lain { 0 }; cetak(b[a[0] + y])",
+    "ubah a = [1,2,3]; a[jika benar { a[0] = 100; 1 } lain { 2 }] = 5; cetak(b[a[0]])",
+    "ubah a = [1,2,3]; a = jika b[0] == 1 { [100, 1, 1] } lain { a }; cetak(b[a[0]])",
+    "ubah x = 0; untuk i dalam 0..400 { tetap y = jika i == 3 { x = 9; 1 } lain { 0 }; a2(y) } cetak(b[x])",
+    "ubah x = 0; ubah i = 0; selama (jika i < 400 { x = i; benar } lain { salah }) { i += 1 } cetak(b[x])",
+    "ubah x = 0; untuk i dalam 0..4 { tetap y = jika i == 3 { x = 9; henti } lain { 0 }; a2(y) } cetak(b[x])",
+    "ubah x = 0; { ubah x = jika benar { x = 7; 1 } lain { 0 }; x = 0; } cetak(b[x])",
+    "tetap w = W::C; tetap y = cocok w { kasus A -> 0, kasus B -> 1, kasus C -> 2 }; cetak(b[y])",
+    "ubah x = 0; tetap w = W::C; tetap y = cocok w { kasus C -> { x = 5; 0 } lainnya -> 0 }; cetak(b[x + y])",
+    r#"tetap t = jika b[0] == 1 { "a" } lain { "abc" }; cetak(t[1])"#,
+    r#"jika salah dan (jika benar { b[7] == 1 } lain { salah }) { } tetap y = (jika b[0] == 1 { 2 } lain { 0 }); cetak(b[y])"#,
     "ubah s = bs(); isi(&ubah s.a); cetak(b[s.a[0]])",
     "ubah s = bs(); { tetap r = &ubah s.a; r[0] = 100; } cetak(b[s.a[0]])",
     "ubah s = bs(); s.d.tambah(1); s.d.tambah(1); cetak(b[panjang(s.d)])",
@@ -303,6 +319,12 @@ fn pola_wajar_tetap_terbukti() {
     const WAJAR: &[&str] = &[
         "ubah i = 0; selama i < panjang(b) dan b[i] != 2 invarian i >= 0 { i += 1; }",
         "tetap m = [[1, 1], [0, 1]]; tetap r = m[1]; cetak(b[r[0]])",
+        "tetap y = jika b[0] > 1 { 1 } lain { 0 }; cetak(b[y])",
+        "tetap k = kali2(3); tetap y = jika k < 0 { 0 } selain jika k > 1 { 1 } lain { k }; cetak(b[y])",
+        "tetap k = b[0] - 1; tetap y = jika k == 0 { gagal(\"nol\") } lain { k }; cetak(10 / y)",
+        "ubah x = 9; tetap y = jika b[0] == 1 { x = 1; 0 } lain { x = 0; 1 }; cetak(b[x], b[y], b[1 - x])",
+        "ubah x = 0; untuk i dalam 0..3 { x += jika i == 1 { 1 } lain { 0 } } cetak(b[x])",
+        r#"tetap t = jika b[0] == 1 { "a" } lain { "abc" }; cetak(t[0])"#,
         "ubah m = [[0; 2]; 3]; m[2] = [1, 1]; untuk i dalam 0..3 { cetak(b[m[i][1]]) }",
         "ubah a = [0; 300]; untuk i dalam 0..300 { a[i] = i; }",
         "ubah a = [3; 9]; a[4] = 1; cetak(b[a[4]])",
@@ -428,8 +450,46 @@ impl Gen {
                 _ => "2".into(),
             },
             88..=93 => format!("tambah1({})", self.bil(sc, d - 1)),
+            94..=97 => {
+                let (k, a, b) = (self.log(sc, 0), self.cabang(sc, d), self.cabang(sc, d));
+                format!("(jika {k} {{ {a} }} lain {{ {b} }})")
+            }
             _ => self.r.bawah(5).to_string(),
         }
+    }
+
+    /// Isi cabang `jika` di dalam ekspresi: kadang mengubah variabel luar
+    /// atau membayanginya sebelum menghasilkan nilainya.
+    fn cabang(&mut self, sc: &Lingkup, d: usize) -> String {
+        let e = self.bil(sc, d - 1);
+        if !self.efek {
+            return e;
+        }
+        let (x, larik) = (self.bil(sc, d - 1), self.r.peluang(20));
+        match (self.r.bawah(5), self.pilih(sc, larik, true)) {
+            (0 | 1, Some(v)) if !larik => format!("{} = {x}; {e}", v.nama),
+            (0 | 1, Some(v)) if v.panjang == 3 => format!("isi(&ubah {}, {x}); {e}", v.nama),
+            (2, Some(v)) if !larik => format!("ubah {0} = {x}; {0} = {0} % 9; {e}", v.nama),
+            _ => e,
+        }
+    }
+
+    /// Cabang bertingkat baris dari `jika` yang hasilnya disimpan, dengan
+    /// titik pengamatan di dalamnya.
+    fn blok_nilai(&mut self, sc: &Lingkup, loop_: bool, lompat: bool) {
+        let mut sc = sc.clone();
+        self.dalam += 1;
+        for _ in 0..self.r.bawah(3) {
+            self.stmt(&mut sc, loop_);
+            self.titik(&sc);
+        }
+        self.dalam -= 1;
+        if lompat && self.r.peluang(12) {
+            let l = if loop_ { "lanjut" } else { "kembali" };
+            return self.k(l);
+        }
+        let e = self.bil(&sc, 1);
+        self.k(format!("{e};"));
     }
 
     fn indeks(&mut self, sc: &Lingkup, n: usize) -> String {
@@ -484,7 +544,28 @@ impl Gen {
             panjang,
             ubah,
         };
-        match self.r.bawah(112) {
+        match self.r.bawah(120) {
+            112..=119 if self.dalam < 4 => {
+                let lama = self.pilih(sc, false, true).filter(|_| self.r.peluang(50));
+                let n = lama
+                    .as_ref()
+                    .map_or_else(|| self.baru("v"), |v| v.nama.clone());
+                let awal = if lama.is_some() { "" } else { "ubah " };
+                let k = self.log(sc, 1);
+                self.k(format!("{awal}{n} = jika {k} {{"));
+                self.blok_nilai(sc, loop_, true);
+                if self.r.peluang(40) {
+                    let k = self.log(sc, 1);
+                    self.k(format!("}} selain jika {k} {{"));
+                    self.blok_nilai(sc, loop_, true);
+                }
+                self.k("} lain {");
+                self.blok_nilai(sc, loop_, false);
+                self.k("};");
+                if lama.is_none() {
+                    sc.push(var(&n, 0, true));
+                }
+            }
             // Teks muncul sebagai panjangnya: skalar yang hanya bisa dibaca.
             100..=111 => {
                 let punya: Vec<String> = sc

@@ -31,8 +31,7 @@ fungsi utama() -> bil {
     }
     jika panjang(a) == 2 dan a[0] == "selesai" {
         // Yang diketik orang bisa apa saja, jadi periksa dulu.
-        ubah n = 0;
-        jika a[1].bisa_bil() { n = a[1] sebagai bil }
+        tetap n = jika a[1].bisa_bil() { a[1] sebagai bil } lain { 0 };
         jika n < 1 atau n > panjang(semua) {
             cetak("tidak ada catatan nomor {a[1]}")
             kembali 1

@@ -43,6 +43,7 @@ impl<'a> Codegen<'a> {
                     ty: t,
                 },
             },
+            ExprKind::Jika(_) | ExprKind::Cocok(_) => self.percabangan_nilai(e, t),
             ExprKind::Biner(op, a, b) => match op {
                 BinOp::Dan | BinOp::Atau => self.dan_atau(*op, a, b),
                 BinOp::Sama

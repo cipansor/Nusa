@@ -261,13 +261,13 @@ impl Pengurai<'_> {
         let badan = if luar {
             if let Some(sp) = self.harap(Tok::TitikKoma, "akhir deklarasi `luar fungsi`") {
                 Block {
-                    stmts: Vec::new(),
                     span: sp,
+                    ..Default::default()
                 }
             } else {
                 Block {
-                    stmts: Vec::new(),
                     span: mulai,
+                    ..Default::default()
                 }
             }
         } else {

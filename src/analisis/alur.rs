@@ -12,6 +12,14 @@ pub(super) struct Alur {
     pub(super) gagal: bool,
 }
 
+const JATUH: Alur = Alur {
+    jatuh: true,
+    henti: false,
+    lanjut: false,
+    kembali: false,
+    gagal: false,
+};
+
 pub(super) fn alur_gabung(a: Alur, b: Alur) -> Alur {
     Alur {
         jatuh: a.jatuh || b.jatuh,
@@ -24,10 +32,15 @@ pub(super) fn alur_gabung(a: Alur, b: Alur) -> Alur {
 
 pub(super) fn alur_stmt(s: &Stmt) -> Alur {
     match s {
-        Stmt::Kembali(..) => Alur {
-            kembali: true,
-            ..Default::default()
-        },
+        Stmt::Ikat { nilai, .. } | Stmt::Tugas { nilai, .. } => alur_nilai(nilai),
+        Stmt::Kembali(nilai, _) => {
+            let a = nilai.as_ref().map_or(JATUH, alur_nilai);
+            Alur {
+                jatuh: false,
+                kembali: a.kembali || a.jatuh,
+                ..a
+            }
+        }
         Stmt::Henti(_) => Alur {
             henti: true,
             ..Default::default()
@@ -41,13 +54,7 @@ pub(super) fn alur_stmt(s: &Stmt) -> Alur {
             let a = alur_blok(maka);
             match lain {
                 Some(l) => alur_gabung(a, alur_blok(l)),
-                None => alur_gabung(
-                    a,
-                    Alur {
-                        jatuh: true,
-                        ..Default::default()
-                    },
-                ),
+                None => alur_gabung(a, JATUH),
             }
         }
         Stmt::Cocok { kasus, lainnya, .. } => {
@@ -71,38 +78,40 @@ pub(super) fn alur_stmt(s: &Stmt) -> Alur {
                 ..Default::default()
             }
         }
-        Stmt::Ekspresi(e) => match &e.kind {
-            ExprKind::Panggil { nama, .. } if nama == "gagal" => Alur {
-                gagal: true,
-                ..Default::default()
-            },
-            _ => Alur {
-                jatuh: true,
-                ..Default::default()
-            },
-        },
-        _ => Alur {
-            jatuh: true,
+        Stmt::Ekspresi(e) if e.panggil_gagal() => Alur {
+            gagal: true,
             ..Default::default()
         },
+        Stmt::Ekspresi(_) | Stmt::Tegas { .. } => JATUH,
+    }
+}
+
+/// Alur ekspresi yang hasilnya langsung disimpan atau dikembalikan. Hanya di
+/// sana cabang `jika`/`cocok` boleh keluar lewat `kembali`, `henti`, atau
+/// `lanjut` (E0403), jadi ekspresi lain selalu jatuh ke pernyataan berikutnya.
+fn alur_nilai(e: &Expr) -> Alur {
+    match &e.kind {
+        ExprKind::Jika(p) => alur_gabung(alur_blok(&p.maka), alur_blok(&p.lain)),
+        ExprKind::Cocok(p) => p
+            .blok()
+            .fold(Alur::default(), |a, b| alur_gabung(a, alur_blok(b))),
+        _ => JATUH,
     }
 }
 
 pub(super) fn alur_blok(b: &Block) -> Alur {
-    let mut a = Alur {
-        jatuh: true,
-        ..Default::default()
+    let mut a = JATUH;
+    let mut lanjutkan = |x: Alur| {
+        a = Alur {
+            jatuh: x.jatuh,
+            ..alur_gabung(a, x)
+        };
+        x.jatuh
     };
-    for s in &b.stmts {
-        if !a.jatuh {
-            break;
+    if b.stmts.iter().all(|s| lanjutkan(alur_stmt(s))) {
+        if let Some(n) = &b.nilai {
+            lanjutkan(alur_nilai(n));
         }
-        let x = alur_stmt(s);
-        a.henti |= x.henti;
-        a.lanjut |= x.lanjut;
-        a.kembali |= x.kembali;
-        a.gagal |= x.gagal;
-        a.jatuh = x.jatuh;
     }
     a
 }

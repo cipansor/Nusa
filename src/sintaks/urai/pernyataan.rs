@@ -17,14 +17,14 @@ impl Pengurai<'_> {
                 self.maju();
             }
             return Block {
-                stmts: Vec::new(),
                 span: sp,
+                ..Default::default()
             };
         }
         if self.harap(Tok::LBrace, "awal blok").is_none() {
             return Block {
-                stmts: Vec::new(),
                 span: sp,
+                ..Default::default()
             };
         }
         self.kedalaman += 1;
@@ -57,7 +57,187 @@ impl Pengurai<'_> {
             }
         }
         self.kedalaman -= 1;
-        Block { stmts, span: sp }
+        Block {
+            stmts,
+            span: sp,
+            ..Default::default()
+        }
+    }
+
+    /// Isi satu kasus: blok `{ … }`, atau satu pernyataan atau nilai tanpa
+    /// kurung sesudah `->` (`kasus Merah -> "merah",`). Koma penutupnya boleh
+    /// ada, boleh tidak.
+    fn isi_kasus(&mut self) -> Block {
+        let titik_dua = self.makan(&Tok::TitikDua);
+        let mut panah = self.makan(&Tok::Panah) || titik_dua;
+        if *self.intip() == Tok::Sama && *self.intip_n(1) == Tok::Besar {
+            self.diag.push(Diagnostik::galat(
+                self.berkas,
+                self.intip_span(),
+                "isi kasus ditulis sesudah `->`, bukan `=>`".into(),
+                "E0101",
+            ));
+            self.maju();
+            self.maju();
+            panah = true;
+        }
+        let sp = self.intip_span();
+        let berkurung = matches!(
+            self.intip(),
+            Tok::LBrace | Tok::RBrace | Tok::Kasus | Tok::Lainnya | Tok::Selesai
+        );
+        // Tanpa kurung pun satu tingkat dihitung: `-> cocok a { … -> cocok …`.
+        let b = if !panah || berkurung || self.kedalaman >= KEDALAMAN_MAKS {
+            self.blok()
+        } else {
+            self.kedalaman += 1;
+            let stmts = self.stmt().into_iter().collect();
+            self.kedalaman -= 1;
+            Block {
+                stmts,
+                span: sp,
+                ..Default::default()
+            }
+        };
+        self.makan(&Tok::Koma);
+        b
+    }
+
+    /// `jika …` atau `cocok …` di tempat yang memerlukan nilai. Diurai persis
+    /// seperti pernyataannya, lalu ekspresi terakhir tiap cabangnya menjadi
+    /// nilai cabang itu.
+    pub(super) fn percabangan_nilai(&mut self) -> Expr {
+        let sp = self.intip_span();
+        let larang_struk = std::mem::take(&mut self.larang_struk_lit);
+        let larang_compound = std::mem::take(&mut self.larang_compound);
+        let st = self.stmt();
+        self.larang_struk_lit = larang_struk;
+        self.larang_compound = larang_compound;
+        let Some(st) = st else {
+            return self.eks_bil(0, sp);
+        };
+        match self.jadikan_nilai(st) {
+            Ok(e) => {
+                self.terlalu_tinggi(&e);
+                e
+            }
+            Err(_) => {
+                self.diag.push(
+                    Diagnostik::galat(
+                        self.berkas,
+                        sp,
+                        "tidak ada cabang yang menghasilkan nilai, padahal di sini diperlukan nilai"
+                            .into(),
+                        "E0125",
+                    )
+                    .saran(
+                        "akhiri cabangnya dengan sebuah ekspresi, mis. `jika a > b { a } lain { b }`",
+                    ),
+                );
+                self.eks_bil(0, sp)
+            }
+        }
+    }
+
+    /// Ubah pernyataan `jika`/`cocok` menjadi ekspresi. Dikembalikan apa
+    /// adanya bila tidak satu pun cabangnya berakhir dengan ekspresi. Setiap
+    /// pernyataan dikunjungi paling banyak sekali, jadi biayanya linear.
+    fn jadikan_nilai(&mut self, st: Stmt) -> Result<Expr, Box<Stmt>> {
+        let (kind, span) = match st {
+            Stmt::Jika {
+                kond,
+                maka,
+                lain,
+                span,
+            } => {
+                let maka = self.blok_bernilai(maka);
+                let lain = lain.map(|l| self.blok_bernilai(l));
+                let ada = |b: &Block| b.nilai.is_some();
+                if !ada(&maka) && !lain.as_ref().is_some_and(ada) {
+                    return Err(Box::new(Stmt::Jika {
+                        kond,
+                        maka,
+                        lain,
+                        span,
+                    }));
+                }
+                if lain.is_none() {
+                    self.diag.push(
+                        Diagnostik::galat(
+                            self.berkas,
+                            span,
+                            "`jika` yang dipakai sebagai nilai harus punya `lain`: tanpa itu tidak ada nilainya bila kondisinya salah".into(),
+                            "E0124",
+                        )
+                        .saran("tambahkan `lain { … }` dengan nilai penggantinya"),
+                    );
+                }
+                let lain = lain.unwrap_or_default();
+                (
+                    ExprKind::Jika(Box::new(JikaNilai::baru(kond, maka, lain))),
+                    span,
+                )
+            }
+            Stmt::Cocok {
+                nilai,
+                kasus,
+                lainnya,
+                span,
+            } => {
+                let kasus: Vec<Kasus> = kasus
+                    .into_iter()
+                    .map(|k| Kasus {
+                        badan: self.blok_bernilai(k.badan),
+                        ..k
+                    })
+                    .collect();
+                let lainnya = lainnya.map(|b| self.blok_bernilai(b));
+                let c = CocokNilai {
+                    nilai,
+                    kasus,
+                    lainnya,
+                    span,
+                };
+                if c.blok().all(|b| b.nilai.is_none()) {
+                    return Err(Box::new(Stmt::Cocok {
+                        nilai: c.nilai,
+                        kasus: c.kasus,
+                        lainnya: c.lainnya,
+                        span,
+                    }));
+                }
+                (ExprKind::Cocok(Box::new(c)), span)
+            }
+            lain => return Err(Box::new(lain)),
+        };
+        Ok(Expr {
+            id: self.id_baru(),
+            span,
+            kind,
+        })
+    }
+
+    /// Pisahkan nilai blok dari pernyataannya. `gagal(…)` di ujung tetap
+    /// pernyataan: ia menghentikan program, jadi tidak menghasilkan nilai.
+    fn blok_bernilai(&mut self, mut b: Block) -> Block {
+        let nilai = match b.stmts.pop() {
+            Some(Stmt::Ekspresi(e)) if !e.panggil_gagal() => Ok(e),
+            Some(s @ (Stmt::Jika { .. } | Stmt::Cocok { .. })) => self.jadikan_nilai(s),
+            Some(s) => Err(Box::new(s)),
+            None => return b,
+        };
+        match nilai {
+            Ok(e) => {
+                b.literal = match &e.kind {
+                    ExprKind::Jika(p) => p.maka.bebas_tipe() && p.lain.bebas_tipe(),
+                    ExprKind::Cocok(p) => p.blok().all(Block::bebas_tipe),
+                    _ => e.ikut_konteks(),
+                };
+                b.nilai = Some(Box::new(e));
+            }
+            Err(s) => b.stmts.push(*s),
+        }
+        b
     }
 
     pub(super) fn stmt(&mut self) -> Option<Stmt> {
@@ -123,6 +303,7 @@ impl Pengurai<'_> {
                         Some(Block {
                             stmts: vec![dalam?],
                             span: sp2,
+                            ..Default::default()
                         })
                     } else {
                         Some(self.blok())
@@ -199,7 +380,10 @@ impl Pengurai<'_> {
             }
             Tok::Kembali => {
                 self.maju();
-                let nilai = if matches!(self.intip(), Tok::TitikKoma | Tok::RBrace) {
+                let nilai = if matches!(
+                    self.intip(),
+                    Tok::TitikKoma | Tok::RBrace | Tok::Koma | Tok::Kasus | Tok::Lainnya
+                ) {
                     None
                 } else {
                     Some(self.ekspresi())
@@ -270,9 +454,7 @@ impl Pengurai<'_> {
                                 break;
                             }
                         }
-                        self.makan(&Tok::TitikDua);
-                        self.makan(&Tok::Panah);
-                        let b = self.blok();
+                        let b = self.isi_kasus();
                         kasus.push(Kasus {
                             varian: nama,
                             ikat,
@@ -280,9 +462,7 @@ impl Pengurai<'_> {
                             span: ksp,
                         });
                     } else if self.makan(&Tok::Lainnya) {
-                        self.makan(&Tok::TitikDua);
-                        self.makan(&Tok::Panah);
-                        lainnya = Some(self.blok());
+                        lainnya = Some(self.isi_kasus());
                     } else {
                         let s2 = self.intip_span();
                         self.diag.push(Diagnostik::galat(
@@ -383,7 +563,7 @@ impl Pengurai<'_> {
         let bin = Expr {
             id: self.id_baru(),
             span: span_bin,
-            kind: ExprKind::Biner(op, Box::new(target.clone()), Box::new(nilai)),
+            kind: ExprKind::Biner(op, Box::new(target.salin()), Box::new(nilai)),
         };
         let tugas = Stmt::Tugas {
             target,
@@ -397,6 +577,7 @@ impl Pengurai<'_> {
         Stmt::Blok(Block {
             stmts: awal,
             span: sp,
+            ..Default::default()
         })
     }
 

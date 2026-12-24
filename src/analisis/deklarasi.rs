@@ -152,10 +152,11 @@ impl Sema {
                     indeks.insert(v.clone(), i);
                 }
             }
-            for (v, t) in &e.muatan {
-                if !indeks.contains_key(v) {
+            // Menurut urutan varian, supaya urutan galatnya tetap.
+            for (i, v) in e.varian.iter().enumerate() {
+                let Some(t) = e.muatan.get(v).filter(|_| indeks.get(v) == Some(&i)) else {
                     continue;
-                }
+                };
                 if !self.tipe_sah(t) {
                     self.galat(berkas, e.span, self.pesan_tipe("muatan varian", t), "E0203");
                 } else if !Self::muatan_sah(t) {
@@ -553,6 +554,7 @@ impl Sema {
             dalam_jamin: false,
             dalam_kontrak: false,
             keluar_loop: Vec::new(),
+            disimpan: None,
             dua_fase: Vec::new(),
             jumlah_param: f.params.len() as u64,
         };

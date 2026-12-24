@@ -267,8 +267,30 @@ pub(crate) enum E {
         kurang: bool,
     },
     Bawaan(Box<Bawaan>),
+    /// `jika` dan `cocok` di dalam ekspresi. Yang hasilnya langsung disimpan
+    /// diturunkan menjadi pernyataan, lihat `Penurun::tanam`.
+    Jika(Box<PilihJika>),
+    Cocok(Box<PilihCocok>),
     /// Galat runtime yang sudah diketahui saat penurunan.
     Galat(Rc<str>),
+}
+
+/// Cabang bernilai: isinya dijalankan, lalu nilainya dihitung.
+pub(crate) struct Cabang {
+    pub isi: Blok,
+    /// `None` bila isinya selalu menghentikan program.
+    pub nilai: Option<E>,
+}
+
+pub(crate) struct PilihJika {
+    pub kond: E,
+    pub maka: Cabang,
+    pub lain: Cabang,
+}
+
+pub(crate) struct PilihCocok {
+    pub nilai: E,
+    pub kasus: Kasus<Cabang>,
 }
 
 pub(crate) struct Potong {
@@ -429,17 +451,17 @@ pub(crate) enum S {
     Takaman(Blok),
     Cocok {
         nilai: E,
-        /// Indeks varian → indeks `kasus`.
-        tabel: Box<[Option<u32>]>,
-        kasus: Box<[Kasus]>,
-        lainnya: Option<Blok>,
+        kasus: Kasus<Blok>,
     },
 }
 
-pub(crate) struct Kasus {
-    pub varian: Rc<str>,
-    pub ikat: Option<u32>,
-    pub badan: Blok,
+/// Pilihan `cocok` menurut varian; `B` isi tiap kasusnya.
+pub(crate) struct Kasus<B> {
+    /// Indeks varian → indeks `isi`.
+    pub tabel: Box<[Option<u32>]>,
+    /// Slot ikatan muatan dan isi tiap kasus.
+    pub isi: Box<[(Option<u32>, B)]>,
+    pub lainnya: Option<B>,
 }
 
 pub(crate) type Blok = Box<[S]>;

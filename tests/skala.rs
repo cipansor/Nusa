@@ -578,3 +578,110 @@ fn literal_penuh_kurung_kurawal_linear() {
         assert!(t.as_secs() < 10, "kasus {i}: {t:?}");
     }
 }
+
+#[test]
+fn percabangan_bernilai_linear_di_semua_tahap() {
+    // Rantai `selain jika` 900 cabang di dalam ekspresi, cabang bersarang
+    // berisi pernyataan, dan ribuan cabang yang memindahkan `Daftar`.
+    let rantai = |akhir: &str| {
+        let cabang: Vec<String> = (0..900)
+            .map(|i| format!("jika n == {i} {{ {i} }}"))
+            .collect();
+        format!("{} lain {{ {akhir} }}", cabang.join(" selain "))
+    };
+    let mut isi = String::new();
+    for k in 0..10 {
+        isi += &format!(
+            "fungsi r{k}(n: bil) -> bil {{ kembali 1 + ({}) * 2 }}\n",
+            rantai("-1")
+        );
+    }
+    let mut sarang = String::from("1");
+    for i in 0..12 {
+        sarang = format!(
+            "jika n > {i} {{ tetap a{i} = n + {i}; a{i} % 7 + ({sarang}) }} lain {{ {i} }}"
+        );
+    }
+    for k in 0..150 {
+        isi += &format!("fungsi s{k}(n: bil) -> bil {{ ubah z = 0; z = {sarang}; kembali z }}\n");
+    }
+    isi += "fungsi p(n: bil) -> bil {\n    ubah d: Daftar<teks> = daftar();\n";
+    for i in 0..1000 {
+        isi += &format!(
+            "    d = jika n > {i} {{ d.tambah(\"a{{n}}\"); d }} selain jika n < 0 {{ daftar() }} lain {{ kembali d.panjang() }};\n"
+        );
+    }
+    isi += "    kembali d.panjang()\n}\nfungsi utama() { cetak(r0(899), \" \", r9(5000), \" \", s0(100), \" \", p(3), \" \", p(5000), \" \", p(-1)) }\n";
+    let harap = "1799 -1 42 3 1000 0\n";
+    let f = tulis("percabangan.ns", &isi);
+    let f = f.to_str().unwrap();
+    for perintah in ["periksa", "ir", "jalan"] {
+        let (o, lama) = jalankan_terukur(&[perintah, f]);
+        assert!(o.status.success(), "{perintah}: {}", galat(&o));
+        assert!(lama < BATAS, "{perintah}: {lama:?}");
+        if perintah == "jalan" {
+            assert_eq!(String::from_utf8_lossy(&o.stdout), harap);
+        }
+    }
+    if let Some((biner, lama)) = bangun_terukur("percabangan.ns", &isi) {
+        assert!(lama < BATAS, "bangun: {lama:?}");
+        let o = Command::new(&biner).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), harap);
+    }
+
+    // Di atas batasnya: galat biasa, bukan tumpukan habis.
+    for (nama, isi, kode) in [
+        (
+            "rantai_jika_nilai.ns",
+            format!(
+                "fungsi utama() {{ tetap n = 1; tetap x = {} lain {{ 0 }}; }}",
+                vec!["jika n == 1 { 1 }"; 100_000].join(" selain ")
+            ),
+            "E0115",
+        ),
+        (
+            "sarang_jika_nilai.ns",
+            format!(
+                "fungsi utama() {{ tetap x = {} }}",
+                "jika benar { ".repeat(100_000)
+            ),
+            "E0115",
+        ),
+    ] {
+        let f = tulis(nama, &isi);
+        let (o, lama) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+        assert_eq!(o.status.code(), Some(1), "{nama}: {}", galat(&o));
+        assert!(galat(&o).contains(kode), "{nama}: {}", galat(&o));
+        assert!(lama < BATAS, "{nama}: {lama:?}");
+    }
+}
+
+#[test]
+fn cabang_yang_mengembalikan_variabelnya_sendiri_tidak_menyalin() {
+    // `a = jika .. { a[i] = v; a } lain { a }` menyalin seluruh larik dua
+    // kali per putaran bila tidak dikenali: 8 miliar elemen di sini.
+    let isi = "struk P { a: [bil; 5000], t: teks, d: Daftar<bil> }
+fungsi utama() {
+    ubah a = [0; 20000];
+    ubah p = P { a: [0; 5000], t: \"\", d: daftar() };
+    untuk i dalam 0..200000 {
+        a = jika i % 2 == 0 { a[i % 20000] = i; a } selain jika i % 3 == 0 { a } lain { a };
+        p = jika i % 2 == 0 { p.d.tambah(i); p } lain { p };
+        p.t = jika i % 5000 == 0 { p.t + \"x\" } lain { p.t };
+    }
+    a = a;
+    cetak(a[8], \" \", p.d.panjang(), \" \", p.t.panjang());
+}
+";
+    let harap = "180008 100000 40\n";
+    let f = tulis("cabang_sendiri.ns", isi);
+    let (o, lama) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), harap, "{}", galat(&o));
+    assert!(lama < BATAS, "{lama:?}");
+    if let Some((biner, _)) = bangun_terukur("cabang_sendiri.ns", isi) {
+        let mulai = std::time::Instant::now();
+        let o = Command::new(&biner).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), harap);
+        assert!(mulai.elapsed() < BATAS);
+    }
+}

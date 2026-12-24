@@ -664,6 +664,11 @@ impl Vc<'_> {
                     rentang: None,
                 }
             }
+            ExprKind::Jika(p) => self.jika_nilai(p, &t, j),
+            ExprKind::Cocok(_) => {
+                self.lewati_cocok(j);
+                self.buram("cocok", &t)
+            }
             ExprKind::Panggil { nama, args } => {
                 self.dipinjam_ubah.push(Vec::new());
                 let hasil = self.panggil_eks(e, nama, args, j);
@@ -908,14 +913,12 @@ impl Vc<'_> {
                         },
                     );
                 }
-                let perlu = f.perlu.clone();
-                let jamin = f.jamin.clone();
                 if self.kontrak_aktif.iter().any(|x| x == nama) {
                     self.lewat = Some(format!("kontrak `{}` rekursif belum dimodelkan", nama));
                 } else {
                     self.kontrak_aktif.push(nama.to_string());
                     let lama_spek = self.spek_mulai();
-                    for e in &perlu {
+                    for e in &f.perlu {
                         let t = self.eks(e, &mut jj);
                         let pc = jj.pc.clone();
                         let desk = format!("prasyarat `{}` saat dipanggil", nama);
@@ -929,7 +932,7 @@ impl Vc<'_> {
                     // pemanggil; return verifier tetap memeriksanya.
                     let koleksi = matches!(hasil, Ty::Array(_, _) | Ty::Irisan(_));
                     if !koleksi {
-                        for e in &jamin {
+                        for e in &f.jamin {
                             let t = self.eks(e, &mut jj);
                             j.pc.push(t.term);
                         }

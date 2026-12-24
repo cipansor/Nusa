@@ -4,15 +4,7 @@ use super::*;
 
 impl<'a> Codegen<'a> {
     pub(super) fn blok(&mut self, b: &Block) {
-        self.blok_ikat(b, None);
-    }
-
-    pub(super) fn blok_ikat(&mut self, b: &Block, ikat: Option<(&str, Ty, String)>) {
         self.masuk();
-        if let Some((nama, ty, reg)) = ikat {
-            let l = self.slot_lokal(&Val { reg, ty });
-            self.ikat(nama, l);
-        }
         for s in &b.stmts {
             self.stmt(s);
         }
@@ -24,10 +16,35 @@ impl<'a> Codegen<'a> {
         let sisa = self.ctx.sisa.len();
         let bahaya = self.pernyataan_berbahaya(st);
         let bahaya = std::mem::replace(&mut self.ctx.bahaya, bahaya);
+        self.ctx.cabang_disimpan = st.percabangan_disimpan().is_some();
         self.stmt_isi(st, sisa);
         self.kuras(sisa);
         self.ctx.bahaya = bahaya;
         self.lepas_sementara(mulai);
+    }
+
+    /// `x = nilai`, dengan `x` di `p`.
+    pub(super) fn tugas_variabel(&mut self, p: &str, ty: &Ty, nilai: &Expr) {
+        // `x = x` tidak menyalin apa pun: bentuk itu muncul dari
+        // `x = jika a { x[i] = v; x } lain { x }`.
+        if let ExprKind::Var(n) = &nilai.kind {
+            if self.cari(n).is_some_and(|l| l.ptr == p) {
+                return;
+            }
+        }
+        let v = self.ekspresi_lihat(nilai);
+        let v = self.ubah_tipe(v, ty);
+        self.miliki(&v);
+        self.ganti_isi(p, ty, &v);
+    }
+
+    /// Timpa isi `p` dengan `v`, yang sudah menjadi milik tempat itu.
+    fn ganti_isi(&mut self, p: &str, ty: &Ty, v: &Val) {
+        if self.perlu_rawat(ty) {
+            let lama = self.lihat(p, ty);
+            self.lepas_nilai(&lama, ty);
+        }
+        self.simpan(p, ty, &v.reg);
     }
 
     /// `sisa`: titipan pernyataan ini dimulai di sini. Pernyataan yang
@@ -51,6 +68,19 @@ impl<'a> Codegen<'a> {
             }
             Stmt::Tugas { target, nilai, .. } => {
                 let t_target = self.sema.tipe.get(&target.id).cloned().unwrap_or(Ty::Bil);
+                if matches!(target.kind, ExprKind::Var(_)) {
+                    let p = self.tempat_ptr(target);
+                    return match nilai.kind {
+                        ExprKind::Jika(_) | ExprKind::Cocok(_) => {
+                            self.percabangan_tugas(nilai, p, t_target)
+                        }
+                        _ => {
+                            self.ctx.lingkup_irisan = self.lingkup_akar(target);
+                            self.tugas_variabel(&p, &t_target, nilai);
+                            self.ctx.lingkup_irisan = None;
+                        }
+                    };
+                }
                 self.ctx.lingkup_irisan = self.lingkup_akar(target);
                 let mut v = if target.tanpa_panggilan() {
                     self.ekspresi_lihat(nilai)
@@ -62,43 +92,12 @@ impl<'a> Codegen<'a> {
                 // Ditahan sebelum isi lama dilepas: `s = s[1..]`.
                 self.miliki(&v);
                 let p = self.tempat_ptr(target);
-                if self.perlu_rawat(&t_target) {
-                    let lama = self.lihat(&p, &t_target);
-                    self.lepas_nilai(&lama, &t_target);
-                }
-                self.simpan(&p, &t_target, &v.reg);
+                self.ganti_isi(&p, &t_target, &v);
             }
             Stmt::Jika {
                 kond, maka, lain, ..
             } => {
-                let k = self.ekspresi(kond);
-                self.kuras(sisa);
-                let lt = self.lbl("jika.maka");
-                let le = self.lbl("jika.lain");
-                let lm = self.lbl("jika.tamat");
-                if lain.is_some() {
-                    self.emit(&format!("br i1 {}, label %{}, label %{}", k.reg, lt, le));
-                } else {
-                    self.emit(&format!("br i1 {}, label %{}, label %{}", k.reg, lt, lm));
-                }
-                let sebelum = self.ctx.buntu;
-                self.ctx.buntu = false;
-                self.ctx.badan.push_str(&format!("{}:\n", lt));
-                self.blok(maka);
-                let buntu_maka = self.ctx.buntu;
-                if !buntu_maka {
-                    self.emit(&format!("br label %{}", lm));
-                }
-                if let Some(l) = lain {
-                    self.ctx.buntu = false;
-                    self.ctx.badan.push_str(&format!("{}:\n", le));
-                    self.blok(l);
-                    if !self.ctx.buntu {
-                        self.emit(&format!("br label %{}", lm));
-                    }
-                }
-                self.ctx.badan.push_str(&format!("{}:\n", lm));
-                self.ctx.buntu = sebelum && buntu_maka;
+                self.jika(kond, maka, lain.as_ref(), None);
             }
             Stmt::Selama { kond, badan, .. } => {
                 let lc = self.lbl("selama.cek");
@@ -299,63 +298,7 @@ impl<'a> Codegen<'a> {
                 lainnya,
                 ..
             } => {
-                // Nilai sementara (`cocok f()`) hidup sampai semua kasus selesai.
-                self.masuk();
-                let v = self.ekspresi(nilai);
-                self.simpan_titipan(sisa);
-                let enum_nama = match self.sema.tipe.get(&nilai.id).cloned() {
-                    Some(Ty::Nama(n)) => n,
-                    _ => String::new(),
-                };
-                let info = self.sema.enumerasi.get(&enum_nama).cloned();
-                let tag = self.tag_varian(&v, &enum_nama);
-                let enum_ty = format!("%enum.{}", enum_nama);
-                let akhir = self.lbl("cocok.tamat");
-                let bawaan = self.lbl("cocok.lain");
-                let label_kasus: Vec<String> =
-                    kasus.iter().map(|_| self.lbl("cocok.kasus")).collect();
-                // Satu `switch`: rantai perbandingan membuat `llc` lambat dan
-                // programnya mencoba setiap varian berurutan.
-                let mut cabang = String::new();
-                let mut ada = HashSet::new();
-                for (k, l) in kasus.iter().zip(&label_kasus) {
-                    let idx = info.as_ref().and_then(|e| e.posisi(&k.varian)).unwrap_or(0);
-                    if ada.insert(idx) {
-                        cabang.push_str(&format!(" i32 {}, label %{}", idx, l));
-                    }
-                }
-                let lain = if lainnya.is_some() { &bawaan } else { &akhir };
-                self.emit(&format!(
-                    "switch i32 {}, label %{} [{} ]",
-                    tag, lain, cabang
-                ));
-                for (i, k) in kasus.iter().enumerate() {
-                    self.ctx.badan.push_str(&format!("{}:\n", label_kasus[i]));
-                    self.ctx.buntu = false;
-                    let muatan = info.as_ref().and_then(|e| e.muatan.get(&k.varian)).cloned();
-                    let ikat = match (&k.ikat, muatan) {
-                        (Some(nama), Some(ty)) => {
-                            let reg = self.bongkar_muatan(&v.reg, &enum_ty, &ty);
-                            Some((nama.as_str(), ty, reg))
-                        }
-                        _ => None,
-                    };
-                    self.blok_ikat(&k.badan, ikat);
-                    if !self.ctx.buntu {
-                        self.emit(&format!("br label %{}", akhir));
-                    }
-                }
-                if let Some(b) = lainnya {
-                    self.ctx.badan.push_str(&format!("{}:\n", bawaan));
-                    self.ctx.buntu = false;
-                    self.blok(b);
-                    if !self.ctx.buntu {
-                        self.emit(&format!("br label %{}", akhir));
-                    }
-                }
-                self.ctx.badan.push_str(&format!("{}:\n", akhir));
-                self.ctx.buntu = false;
-                self.keluar();
+                self.cocok(nilai, kasus, lainnya.as_ref(), None);
             }
             Stmt::Blok(b) => self.blok(b),
             Stmt::Takaman(b) => {

@@ -154,16 +154,14 @@ impl Vc<'_> {
                 catatan: vec![],
             };
         }
-        let perlu = f.perlu.clone();
         let lama_spek = self.spek_mulai();
-        for e in &perlu {
+        for e in &f.perlu {
             let n = self.eks(e, &mut j);
             j.pc.push(n.term);
             persempit(&mut j, e, true);
         }
         self.spek_selesai(lama_spek);
-        let badan = f.badan.clone();
-        self.blok(&badan, &mut j);
+        self.blok(&f.badan, &mut j);
         if self.lewat.is_none() {
             self.putuskan();
         }

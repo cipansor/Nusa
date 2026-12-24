@@ -93,6 +93,12 @@ fn buang_jalur(medan: &mut Vec<String>, jalur: &str) {
     medan.drain(mulai..akhir);
 }
 
+/// Pinjaman sementara ekspresi luar selama cabang di dalamnya diperiksa.
+pub(super) struct SementaraLuar {
+    batas: usize,
+    calon: HashSet<u64>,
+}
+
 /// Posisi jurnal dan banyaknya lingkup saat dipotret.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Tanda {
@@ -196,6 +202,9 @@ pub(super) struct Keadaan {
     log_status: Vec<Kunci>,
     /// Calon id yang memegang pinjaman sementara (superset).
     sementara: HashSet<u64>,
+    /// Pinjaman sementara dari lingkup yang lebih dangkal dari ini milik
+    /// ekspresi luar yang belum selesai, lihat [`Keadaan::masuk_ekspresi`].
+    batas_sementara: usize,
     /// Per kedalaman: calon id yang memegang pinjaman tersimpan dari
     /// kedalaman itu (superset).
     tersimpan: Vec<HashSet<u64>>,
@@ -209,6 +218,7 @@ impl Keadaan {
             jurnal: Vec::new(),
             log_status: Vec::new(),
             sementara: HashSet::new(),
+            batas_sementara: 0,
             tersimpan: Vec::new(),
         }
     }
@@ -446,9 +456,31 @@ impl Keadaan {
         }
         let mut calon: Vec<u64> = self.sementara.drain().collect();
         calon.sort_unstable();
+        let batas = self.batas_sementara;
         for id in calon {
-            self.saring(id, |p| p.oleh.is_some());
+            self.saring(id, |p| p.oleh.is_some() || p.kedalaman < batas);
         }
+    }
+
+    /// Pernyataan yang diperiksa sesudah ini berada di dalam ekspresi yang
+    /// belum selesai (cabang `jika`/`cocok` sebagai nilai): akhir pernyataan
+    /// di sana tidak mengakhiri pinjaman sementara ekspresi luarnya. Dipanggil
+    /// tepat sebelum lingkup cabangnya dibuka.
+    pub(super) fn masuk_ekspresi(&mut self) -> SementaraLuar {
+        SementaraLuar {
+            batas: std::mem::replace(&mut self.batas_sementara, self.lingkup.len()),
+            calon: std::mem::take(&mut self.sementara),
+        }
+    }
+
+    pub(super) fn batas_sementara(&self) -> usize {
+        self.batas_sementara
+    }
+
+    pub(super) fn keluar_ekspresi(&mut self, luar: SementaraLuar) {
+        self.batas_sementara = luar.batas;
+        let dalam = std::mem::replace(&mut self.sementara, luar.calon);
+        self.sementara.extend(dalam);
     }
 
     pub(super) fn posisi_jurnal(&self) -> usize {
