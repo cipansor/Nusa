@@ -10,15 +10,16 @@
 //! perilaku yang setara (diuji oleh `uji/jalankan.sh`).
 
 mod kode;
-mod masukan;
 mod mesin;
 mod nilai;
 mod sajian;
+mod sistem;
 mod teks;
 mod turun;
 
 use crate::analisis::Sema;
 use crate::sintaks::ast::Prog;
+use std::ffi::OsString;
 use std::io::Write;
 
 /// Batas kedalaman panggilan fungsi penafsir.
@@ -35,11 +36,13 @@ const CADANGAN: usize = 4 << 20;
 
 /// Jalankan `utama()` program yang sudah lolos pemeriksaan. Hasilnya kode
 /// keluar proses: nilai kembalian `utama` (mod 256), atau 1 bila terjadi
-/// galat runtime (pesannya ditulis ke stderr).
-pub fn jalan(prog: &Prog, sema: &Sema) -> i32 {
+/// galat runtime (pesannya ditulis ke stderr). `argumen` yang dilihat
+/// program lewat `argumen()`.
+pub fn jalan(prog: &Prog, sema: &Sema, argumen: &[OsString]) -> i32 {
     dalam_utas(&|anggaran| {
         let kode = turun::turunkan(prog, sema);
         let mut m = mesin::Mesin::baru(&kode, sema, anggaran);
+        m.luar = sistem::Luar::stdin().dengan_argumen(argumen);
         let hasil = m.mulai();
         selesai(&mut m, hasil)
     })
@@ -54,15 +57,15 @@ pub struct KeadaanSesi {
     /// `None` bila belum ada atau masukan terakhir gagal di tengah jalan;
     /// riwayat lalu diputar ulang sekali untuk memulihkannya.
     bingkai: Option<Vec<nilai::Nilai>>,
-    /// Dipakai bergantian dengan pembaca REPL sendiri.
-    masukan: masukan::Masukan,
+    /// Stdin-nya dipakai bergantian dengan pembaca REPL sendiri.
+    luar: sistem::Luar,
 }
 
 impl KeadaanSesi {
     /// Lupakan semua variabel.
     pub fn kosongkan(&mut self) {
         self.bingkai = None;
-        self.masukan.lupakan_rekaman();
+        self.luar.lupakan_rekaman();
     }
 
     /// Jalankan satu masukan. `jumlah_riwayat` pernyataan pertama `utama`
@@ -82,8 +85,8 @@ impl KeadaanSesi {
         let kode = turun::turunkan(prog, sema);
         let mut m = mesin::Mesin::baru(&kode, sema, self.anggaran);
         m.atur_peta_baris(peta_baris);
-        std::mem::swap(&mut m.masukan, &mut self.masukan);
-        let penanda = m.masukan.mulai(self.bingkai.is_none());
+        std::mem::swap(&mut m.luar, &mut self.luar);
+        let penanda = m.luar.mulai(self.bingkai.is_none());
         let hasil = m
             .mulai_sesi(self.bingkai.take(), jumlah_riwayat, cetak_terakhir)
             .map(|b| {
@@ -91,20 +94,20 @@ impl KeadaanSesi {
                 0
             });
         if hasil.is_err() {
-            m.masukan.batalkan(penanda);
+            m.luar.batalkan(penanda);
         }
-        std::mem::swap(&mut m.masukan, &mut self.masukan);
+        std::mem::swap(&mut m.luar, &mut self.luar);
         selesai(&mut m, hasil)
     }
 }
 
 /// Jalankan `kerja` di utas penafsir dengan keadaan sesi yang masih kosong.
-pub fn dengan_sesi(kerja: &(dyn Fn(&mut KeadaanSesi) -> i32 + Sync)) -> i32 {
+pub fn dengan_sesi(argumen: &[OsString], kerja: &(dyn Fn(&mut KeadaanSesi) -> i32 + Sync)) -> i32 {
     dalam_utas(&|anggaran| {
         kerja(&mut KeadaanSesi {
             anggaran,
             bingkai: None,
-            masukan: masukan::Masukan::sesi(),
+            luar: sistem::Luar::sesi().dengan_argumen(argumen),
         })
     })
 }
@@ -121,15 +124,22 @@ pub struct HasilUji {
 
 /// Jalankan `utama()` untuk pengujian: keluaran ditampung di memori dan
 /// eksekusi berhenti setelah `langkah` putaran loop/panggilan
-/// (galat "batas langkah habis"). Tidak menulis ke stdout/stderr, dan tidak
-/// membaca stdin atau berkas apa pun: `masukan` pengganti papan ketiknya.
-pub fn jalan_uji(prog: &Prog, sema: &Sema, langkah: u64, masukan: &[u8]) -> HasilUji {
+/// (galat "batas langkah habis"). Tidak menulis ke stdout/stderr, tidak
+/// membaca stdin, dan tidak menyentuh berkas apa pun: `masukan` pengganti
+/// papan ketiknya.
+pub fn jalan_uji(
+    prog: &Prog,
+    sema: &Sema,
+    langkah: u64,
+    masukan: &[u8],
+    argumen: &[OsString],
+) -> HasilUji {
     let hasil = std::sync::Mutex::new(None);
     dalam_utas(&|anggaran| {
         let kode = turun::turunkan(prog, sema);
         let mut m = mesin::Mesin::baru(&kode, sema, anggaran);
         m.keluar = sajian::Keluaran::tertampung();
-        m.masukan = masukan::Masukan::tetap(masukan);
+        m.luar = sistem::Luar::tetap(masukan).dengan_argumen(argumen);
         m.batasi_langkah(langkah);
         let r = m.mulai();
         let keluaran = m.keluar.ambil_tampungan();

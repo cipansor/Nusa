@@ -10,6 +10,7 @@
 use super::nilai::{Proyeksi, Teks};
 use crate::pustaka::Pustaka;
 use crate::sintaks::ast::Ty;
+use crate::sistem::Sistem;
 use std::rc::Rc;
 
 /// Cara melipat hasil aritmetika ke lebar tipenya (dipakai saat penjaga
@@ -316,14 +317,6 @@ pub(crate) enum Arg {
     Sel(P),
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Baca {
-    Baris,
-    AdaBaris,
-    Berkas,
-    Bisa,
-}
-
 pub(crate) enum Bawaan {
     Cetak {
         baris_baru: bool,
@@ -353,9 +346,9 @@ pub(crate) enum Bawaan {
         baris: u32,
     },
     Gagal(E),
-    Baca {
-        cara: Baca,
-        arg: Option<E>,
+    Sistem {
+        apa: Sistem,
+        args: Box<[E]>,
         baris: u32,
     },
     Pustaka {

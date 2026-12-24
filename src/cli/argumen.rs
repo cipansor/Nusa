@@ -2,6 +2,7 @@
 //! tetapi ramah (sinonim, `--opsi=nilai`, dan `--` untuk mengakhiri opsi).
 
 use crate::analisis::saran_terdekat;
+use std::ffi::OsString;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Perintah {
@@ -81,6 +82,12 @@ impl Perintah {
         }
     }
 
+    /// Menjalankan programnya, jadi kata sesudah nama berkas adalah argumen
+    /// program itu.
+    fn menjalankan(self) -> bool {
+        matches!(self, Perintah::Jalan | Perintah::Jalankan)
+    }
+
     /// Butuh satu argumen posisi (berkas atau nama).
     fn butuh_posisi(self) -> bool {
         !matches!(self, Perintah::Repl | Perintah::Bantuan | Perintah::Versi)
@@ -93,6 +100,8 @@ pub struct Opsi {
     pub perintah: Perintah,
     /// Berkas sumber (atau nama program untuk `baru`, atau topik `bantuan`).
     pub berkas: Option<String>,
+    /// Argumen untuk program yang dijalankan, apa adanya.
+    pub argumen: Vec<OsString>,
     /// Kode sumber langsung (`-e`), dijalankan seperti REPL.
     pub eval: Option<String>,
     pub keluaran: Option<String>,
@@ -108,6 +117,7 @@ impl Opsi {
         Opsi {
             perintah,
             berkas: None,
+            argumen: Vec::new(),
             eval: None,
             keluaran: None,
             opt: 2,
@@ -163,10 +173,15 @@ fn butuh_nilai(nama: &str) -> bool {
 }
 
 /// Uraikan argumen (tanpa nama program).
-pub fn urai(arg: &[String]) -> Result<Opsi, GalatArg> {
+///
+/// Untuk perintah yang menjalankan program, kata sesudah nama berkas adalah
+/// argumen programnya. Opsi nusa tetap boleh ditulis di mana saja; semua yang
+/// sesudah `--` tidak pernah dianggap opsi.
+pub fn urai(arg: &[OsString]) -> Result<Opsi, GalatArg> {
     let Some(pertama) = arg.first() else {
         return Ok(Opsi::baru(Perintah::Repl));
     };
+    let pertama = &*pertama.to_string_lossy();
     let (perintah, sisa) = match Perintah::dari_nama(pertama) {
         Some(p) => (p, &arg[1..]),
         None if pertama.starts_with('-') => (Perintah::Jalan, arg),
@@ -182,21 +197,26 @@ pub fn urai(arg: &[String]) -> Result<Opsi, GalatArg> {
         }
     };
     let mut o = Opsi::baru(perintah);
-    let mut posisi: Vec<String> = Vec::new();
+    let mut posisi: Vec<OsString> = Vec::new();
     let mut hanya_posisi = false;
     let mut i = 0;
     while i < sisa.len() {
-        let a = &sisa[i];
+        let mentah = &sisa[i];
+        let a = &*mentah.to_string_lossy();
         i += 1;
-        if hanya_posisi || !a.starts_with('-') || a == "-" {
-            posisi.push(a.clone());
+        // Tidak ada opsi yang berawalan angka: `-5` pasti untuk programnya.
+        let negatif = perintah.menjalankan()
+            && a.starts_with('-')
+            && a[1..].starts_with(|c: char| c.is_ascii_digit());
+        if hanya_posisi || !a.starts_with('-') || a == "-" || negatif {
+            posisi.push(mentah.clone());
             continue;
         }
         if a == "--" {
             hanya_posisi = true;
             continue;
         }
-        if matches!(a.as_str(), "-h" | "--bantuan" | "--help") {
+        if matches!(a, "-h" | "--bantuan" | "--help") {
             let topik = (perintah != Perintah::Bantuan).then(|| perintah.nama().to_string());
             let mut b = Opsi::baru(Perintah::Bantuan);
             b.berkas = topik;
@@ -204,7 +224,7 @@ pub fn urai(arg: &[String]) -> Result<Opsi, GalatArg> {
         }
         let (nama_mentah, nilai_sisip) = match a.split_once('=') {
             Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
-            _ => (a.as_str(), None),
+            _ => (a, None),
         };
         let nama = kanonik(nama_mentah);
         if !SEMUA_OPSI.contains(&nama) && !nama.starts_with("-O") {
@@ -212,8 +232,15 @@ pub fn urai(arg: &[String]) -> Result<Opsi, GalatArg> {
                 format!("opsi `{}` tidak dikenal", nama_mentah),
                 Some(perintah),
             );
-            g.saran = saran_terdekat(nama_mentah, SEMUA_OPSI.iter().copied())
-                .map(|s| format!("mungkin maksud Anda `{}`?", s));
+            let dekat = saran_terdekat(nama_mentah, SEMUA_OPSI.iter().copied());
+            g.saran = match dekat {
+                Some(s) => Some(format!("mungkin maksud Anda `{}`?", s)),
+                None if perintah.menjalankan() => Some(format!(
+                    "bila `{}` argumen untuk program Anda, tulis sesudah `--`",
+                    a
+                )),
+                None => None,
+            };
             return Err(g);
         }
         // `-O2` gaya kompiler C.
@@ -244,7 +271,7 @@ pub fn urai(arg: &[String]) -> Result<Opsi, GalatArg> {
                         ));
                     };
                     i += 1;
-                    Some(v.clone())
+                    Some(v.to_string_lossy().into_owned())
                 }
             }
         } else {
@@ -278,6 +305,7 @@ pub fn urai(arg: &[String]) -> Result<Opsi, GalatArg> {
             _ => {}
         }
     }
+    let teks = |p: OsString| p.to_string_lossy().into_owned();
     match perintah {
         Perintah::Bantuan => {
             if posisi.len() > 1 {
@@ -286,28 +314,26 @@ pub fn urai(arg: &[String]) -> Result<Opsi, GalatArg> {
                     None,
                 ));
             }
-            o.berkas = posisi.pop();
+            o.berkas = posisi.pop().map(teks);
         }
-        _ if o.eval.is_some() => {
-            if !posisi.is_empty() {
-                return Err(galat(
-                    "`-e` tidak dapat digabung dengan berkas".into(),
-                    Some(perintah),
-                ));
-            }
-        }
+        _ if o.eval.is_some() => o.argumen = posisi,
         p if p.butuh_posisi() => {
-            if posisi.len() > 1 {
+            if posisi.len() > 1 && !p.menjalankan() {
+                let semua: Vec<String> = posisi.into_iter().map(teks).collect();
                 return Err(galat(
                     format!(
                         "terlalu banyak argumen: {} (hanya satu berkas)",
-                        posisi.join(" ")
+                        semua.join(" ")
                     ),
                     Some(perintah),
                 ));
             }
-            match posisi.pop() {
-                Some(b) => o.berkas = Some(b),
+            let mut posisi = posisi.into_iter();
+            match posisi.next() {
+                Some(b) => {
+                    o.berkas = Some(teks(b));
+                    o.argumen = posisi.collect();
+                }
                 None => {
                     let apa = if p == Perintah::Baru {
                         "sebutkan nama program, mis. `nusa baru halo`"
@@ -319,9 +345,13 @@ pub fn urai(arg: &[String]) -> Result<Opsi, GalatArg> {
             }
         }
         _ => {
-            if let Some(a) = posisi.first() {
+            if let Some(a) = posisi.into_iter().next() {
                 return Err(galat(
-                    format!("`nusa {}` tidak menerima argumen `{}`", perintah.nama(), a),
+                    format!(
+                        "`nusa {}` tidak menerima argumen `{}`",
+                        perintah.nama(),
+                        teks(a)
+                    ),
                     Some(perintah),
                 ));
             }
@@ -335,7 +365,7 @@ mod tests {
     use super::*;
 
     fn u(a: &[&str]) -> Result<Opsi, GalatArg> {
-        urai(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        urai(&a.iter().map(OsString::from).collect::<Vec<_>>())
     }
 
     #[test]
@@ -392,5 +422,30 @@ mod tests {
     fn tanda_hubung_ganda_mengakhiri_opsi() {
         let o = u(&["jalan", "--", "-aneh.ns"]).unwrap();
         assert_eq!(o.berkas.as_deref(), Some("-aneh.ns"));
+        let o = u(&["jalan", "--", "-aneh.ns", "--senyap", "--"]).unwrap();
+        assert_eq!(o.berkas.as_deref(), Some("-aneh.ns"));
+        assert_eq!(o.argumen, ["--senyap", "--"]);
+        assert!(!o.senyap);
+    }
+
+    #[test]
+    fn argumen_untuk_program() {
+        let o = u(&["x.ns", "a", "", "-5", "--senyap", "b c", "--", "-v", "-e"]).unwrap();
+        assert_eq!(o.berkas.as_deref(), Some("x.ns"));
+        assert_eq!(o.argumen, ["a", "", "-5", "b c", "-v", "-e"]);
+        assert!(o.senyap && o.eval.is_none());
+        let o = u(&["jalankan", "--opt", "0", "x.ns", "bangun", "y.ns"]).unwrap();
+        assert_eq!((o.perintah, o.opt), (Perintah::Jalankan, 0));
+        assert_eq!(o.argumen, ["bangun", "y.ns"]);
+        let o = u(&["-e", "cetak(1)", "a", "b"]).unwrap();
+        assert_eq!(o.argumen, ["a", "b"]);
+        // Opsi asing: tunjukkan cara meneruskannya ke program.
+        let g = u(&["x.ns", "--warna-warni"]).unwrap_err();
+        assert!(g.saran.unwrap().contains("sesudah `--`"));
+        // Perintah lain tetap hanya menerima satu berkas.
+        for p in ["bangun", "periksa", "ir", "bukti", "baru"] {
+            assert!(u(&[p, "x.ns", "a"]).is_err(), "{p}");
+            assert!(u(&[p, "x.ns", "-5"]).is_err(), "{p}");
+        }
     }
 }

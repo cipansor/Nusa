@@ -181,7 +181,7 @@ impl<'a> Mesin<'a> {
                 penerima,
                 args,
             } => self.pustaka(*fungsi, penerima, args),
-            Bawaan::Baca { cara, arg, baris } => self.baca_masukan(*cara, arg.as_ref(), *baris),
+            Bawaan::Sistem { apa, args, baris } => self.sistem(*apa, args, *baris),
             Bawaan::Gagal(e) => {
                 let v = self.eks(e)?;
                 let t = self.ke_teks(&v, Sajian::Biasa)?;

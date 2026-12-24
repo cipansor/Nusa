@@ -13,20 +13,21 @@
 //! `uji/jalankan.sh`.
 
 use super::kode::*;
-use super::masukan::Masukan;
 use super::nilai::*;
 use super::sajian::{self, Keluaran};
+use super::sistem::Luar;
 use crate::analisis::Sema;
 use crate::sintaks::ast::Ty;
+use crate::sistem::Sistem;
 use std::borrow::Cow;
 use std::cell::{Ref, RefMut};
 use std::rc::Rc;
 
 mod ekspresi;
-mod masukan;
 mod panggilan;
 mod pernyataan;
 mod pustaka;
+mod sistem;
 mod tempat;
 
 /// Kesalahan runtime: dicetak sebagai `Nusa: ...`, lalu keluar dengan kode 1.
@@ -124,7 +125,7 @@ pub(crate) struct Mesin<'a> {
     /// huruf adalah potongannya, tanpa alokasi.
     huruf: Option<Teks>,
     pub keluar: Keluaran,
-    pub masukan: Masukan,
+    pub luar: Luar,
 }
 
 impl<'a> Mesin<'a> {
@@ -145,7 +146,7 @@ impl<'a> Mesin<'a> {
             peta_baris: Vec::new(),
             huruf: None,
             keluar: Keluaran::baru(),
-            masukan: Masukan::stdin(),
+            luar: Luar::stdin(),
         }
     }
 

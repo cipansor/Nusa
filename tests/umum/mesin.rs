@@ -1,6 +1,9 @@
 //! Pembantu uji yang menjalankan satu program di semua mesin: penafsir, biner
 //! biasa, dan (bila clang ada) biner ber-AddressSanitizer + LeakSanitizer.
 
+#![allow(dead_code)] // tiap berkas uji memakai sebagian saja
+
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -16,6 +19,11 @@ pub fn tulis(kelompok: &str, nama: &str, isi: &str) -> PathBuf {
 
 /// Jalankan `program` dengan `masukan` sebagai stdin-nya.
 pub fn jalankan(program: &Path, args: &[&str], masukan: &[u8]) -> Output {
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    jalankan_os(program, &args, masukan)
+}
+
+fn jalankan_os(program: &Path, args: &[&OsStr], masukan: &[u8]) -> Output {
     let mut c = Command::new(program);
     c.args(args)
         .env("NO_COLOR", "1")
@@ -89,20 +97,66 @@ pub fn biner(f: &Path) -> Vec<PathBuf> {
     semua
 }
 
+/// Satu cara menjalankan sebuah program: penafsir atau salah satu binernya.
+pub struct Mesin {
+    pub nama: String,
+    program: PathBuf,
+    awal: Vec<OsString>,
+}
+
+impl Mesin {
+    pub fn jalan(&self, masukan: &[u8]) -> Output {
+        self.jalan_argumen(&[] as &[&str], masukan)
+    }
+
+    /// `args` menjadi `argumen()` program.
+    pub fn jalan_argumen(&self, args: &[impl AsRef<OsStr>], masukan: &[u8]) -> Output {
+        let semua: Vec<&OsStr> = self
+            .awal
+            .iter()
+            .map(OsString::as_os_str)
+            .chain(args.iter().map(AsRef::as_ref))
+            .collect();
+        jalankan_os(&self.program, &semua, masukan)
+    }
+
+    /// Perintah yang belum dijalankan, untuk uji yang mengatur pipanya sendiri.
+    pub fn perintah(&self) -> Command {
+        let mut c = Command::new(&self.program);
+        c.args(&self.awal);
+        c
+    }
+}
+
+/// Penafsir dan semua biner untuk program ini.
+pub fn semua_mesin(f: &Path) -> Vec<Mesin> {
+    let mut semua = vec![Mesin {
+        nama: "penafsir".into(),
+        program: env!("CARGO_BIN_EXE_nusa").into(),
+        awal: [
+            "jalan".as_ref(),
+            "--boleh-takaman".as_ref(),
+            f.as_os_str(),
+            "--".as_ref(),
+        ]
+        .map(OsStr::to_os_string)
+        .to_vec(),
+    }];
+    semua.extend(biner(f).into_iter().map(|b| Mesin {
+        nama: b.display().to_string(),
+        program: b,
+        awal: Vec::new(),
+    }));
+    semua
+}
+
 /// Program sah: semua mesin mencetak `harap` lalu keluar dengan kode 0.
 pub fn berjalan(kelompok: &str, nama: &str, isi: &str, masukan: &[u8], harap: &str) {
     let f = tulis(kelompok, nama, isi);
-    let o = jalankan(
-        env!("CARGO_BIN_EXE_nusa").as_ref(),
-        &["jalan", "--boleh-takaman", f.to_str().unwrap()],
-        masukan,
-    );
-    assert_eq!(teks(&o.stdout), harap, "penafsir\n{}", teks(&o.stderr));
-    assert!(o.status.success(), "{}", teks(&o.stderr));
-    for b in biner(&f) {
-        let o = jalankan(&b, &[], masukan);
+    for m in semua_mesin(&f) {
+        let o = m.jalan(masukan);
         let galat = teks(&o.stderr);
-        assert_eq!(teks(&o.stdout), harap, "{}\n{galat}", b.display());
-        assert!(o.status.success(), "{}: {galat}", b.display());
+        assert_eq!(teks(&o.stdout), harap, "{}\n{galat}", m.nama);
+        assert!(o.status.success(), "{}: {galat}", m.nama);
     }
 }

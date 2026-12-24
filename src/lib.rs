@@ -53,6 +53,7 @@ pub mod llvm;
 pub mod pustaka;
 pub mod repl;
 pub mod sintaks;
+pub mod sistem;
 pub mod tafsir;
 
 /// Versi Nusa (sama dengan versi crate).

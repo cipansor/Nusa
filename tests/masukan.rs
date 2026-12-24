@@ -5,31 +5,12 @@
 #[path = "umum/mesin.rs"]
 mod mesin;
 
-use mesin::{berjalan, biner, jalankan, nusa, teks, tulis};
+use mesin::{berjalan, jalankan, nusa, semua_mesin, teks, tulis};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const NUSA: &str = env!("CARGO_BIN_EXE_nusa");
-
-/// Program yang sama di semua mesin: nama mesin, program, dan argumennya.
-fn semua_mesin(f: &Path) -> Vec<(String, PathBuf, Vec<String>)> {
-    let jalur = f.to_str().unwrap().to_string();
-    let args = vec!["jalan".into(), "--boleh-takaman".into(), jalur];
-    let mut semua = vec![("penafsir".to_string(), PathBuf::from(NUSA), args)];
-    semua.extend(
-        biner(f)
-            .into_iter()
-            .map(|b| (b.display().to_string(), b, Vec::new())),
-    );
-    semua
-}
-
-fn jalan_dengan(m: &(String, PathBuf, Vec<String>), masukan: &[u8]) -> Output {
-    let args: Vec<&str> = m.2.iter().map(String::as_str).collect();
-    jalankan(&m.1, &args, masukan)
-}
 
 /// Baris yang harus dilihat program: seperti `str::lines`, untuk byte.
 fn baris_harap(masukan: &[u8]) -> Vec<Vec<u8>> {
@@ -95,12 +76,12 @@ fn baris_dibaca_sama_di_semua_mesin() {
         }
         harap.extend_from_slice(format!("{}salah\n", baris.len()).as_bytes());
         for x in &mesin {
-            let o = jalan_dengan(x, &m);
+            let o = x.jalan(&m);
             let ringkas = teks(&m[..m.len().min(20)]);
             assert!(
                 o.stdout == harap && o.status.success(),
                 "{}: {} byte {ringkas:?}: {}",
-                x.0,
+                x.nama,
                 m.len(),
                 teks(&o.stderr)
             );
@@ -132,11 +113,11 @@ fn baris_dari_berkas() {
         }
         harap.extend_from_slice(format!("{}\n", baris.len()).as_bytes());
         for x in &mesin {
-            let o = jalan_dengan(x, b"");
+            let o = x.jalan(b"");
             assert!(
                 o.stdout == harap && o.status.success(),
                 "{}: {} byte: {}",
-                x.0,
+                x.nama,
                 m.len(),
                 teks(&o.stderr)
             );
@@ -189,9 +170,10 @@ fn keluaran_disiram_sebelum_menunggu() {
         "siram",
         "fungsi utama() { tulis(\"halo \"); tetap n = baca_baris(\"nama? \"); tulis(\"hai {n} \"); jika ada_baris() { cetak(baca_baris()) } }\n",
     );
-    for (nama, program, args) in semua_mesin(&f) {
-        let mut p = Command::new(program)
-            .args(args)
+    for m in semua_mesin(&f) {
+        let nama = &m.nama;
+        let mut p = m
+            .perintah()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -290,17 +272,17 @@ fn kegagalan_membaca_sama_di_semua_mesin() {
             format!("fungsi utama() {{\n  cetak(\"mulai\")\n  takaman {{ cetak({eks}) }}\n}}\n");
         let f = tulis("masukan", &format!("gagal{i}"), &isi);
         for m in semua_mesin(&f) {
-            let o = jalan_dengan(&m, masukan);
+            let o = m.jalan(masukan);
             let galat = teks(&o.stderr);
-            assert!(!o.status.success(), "{}: {eks} lolos", m.0);
-            assert!(teks(&o.stdout).starts_with("mulai\n"), "{}: {eks}", m.0);
+            assert!(!o.status.success(), "{}: {eks} lolos", m.nama);
+            assert!(teks(&o.stdout).starts_with("mulai\n"), "{}: {eks}", m.nama);
             let baris = galat.lines().next().unwrap_or("");
             assert!(
                 baris.starts_with("Nusa: ")
                     && baris.ends_with(&format!("{pesan} pada baris 3"))
                     && !galat.contains("AddressSanitizer: "),
                 "{}: {eks}: {galat}",
-                m.0
+                m.nama
             );
         }
     }
@@ -472,9 +454,9 @@ fn masukan_besar_linear() {
         );
         for m in semua_mesin(&f) {
             let t = Instant::now();
-            let o = jalan_dengan(&m, masukan);
-            assert!(teks(&o.stdout).trim_end() == harap, "{nama} {}: {}", m.0, teks(&o.stderr));
-            assert!(t.elapsed() < Duration::from_secs(30), "{nama} {}", m.0);
+            let o = m.jalan(masukan);
+            assert!(teks(&o.stdout).trim_end() == harap, "{nama} {}: {}", m.nama, teks(&o.stderr));
+            assert!(t.elapsed() < Duration::from_secs(30), "{nama} {}", m.nama);
         }
     }
 }

@@ -43,6 +43,7 @@ Perintah:
 
 ```bash
 nusa berkas.ns                      # jalankan (penafsir, tanpa alat luar)
+nusa berkas.ns a "b c" -- -v        # sama, dengan argumen untuk programnya (3.14)
 nusa -e 'cetak("Halo, {2 + 3}")'    # potongan kode langsung
 nusa repl                           # coba-coba interaktif (atau cukup `nusa`)
 nusa baru proyek                    # buat proyek baru dari templat
@@ -649,6 +650,48 @@ jika bisa_baca("data.txt") {
 
 Contoh lengkapnya ada di `contoh/kas.ns`.
 
+### 3.14 Menulis berkas dan argumen baris perintah
+
+```
+fungsi utama() {
+    tetap a = argumen()                       // nusa salin.ns asal.txt tujuan.txt
+    jika panjang(a) != 2 {
+        cetak("pemakaian: <asal> <tujuan>")
+        kembali
+    }
+    jika bisa_baca(a[1]) { cetak("{a[1]} sudah ada, ditimpa") }
+    tulis_berkas(a[1], baca_berkas(a[0]))
+    tambah_berkas("riwayat.txt", "{a[0]} ke {a[1]}\n")
+}
+```
+
+| Fungsi | Hasil |
+|---|---|
+| `tulis_berkas(jalur, isi)` | buat berkas, atau **ganti seluruh isinya** |
+| `tambah_berkas(jalur, isi)` | buat berkas, atau sambung di ujungnya |
+| `bisa_tulis(jalur)` | benar bila berkas itu boleh ditulis, atau boleh dibuat di direktorinya |
+| `argumen()` | `Daftar<teks>` berisi argumen program, tanpa nama programnya |
+
+- Gagal menulis **selalu menghentikan program** dengan sebabnya (direktorinya
+  tidak ditemukan, akses ditolak, ruang penyimpanan habis, ..), tidak pernah
+  diam-diam. Izin bisa ditanyakan lebih dulu lewat `bisa_tulis`; penyimpanan
+  yang penuh baru ketahuan saat menulis.
+- Isinya ditulis apa adanya, tanpa baris baru tambahan. Tulis `"{s}\n"` untuk
+  sebaris, atau `d.gabung("\n")` untuk `Daftar<teks>`.
+- Begitu fungsinya selesai, isinya bisa langsung dibaca lagi: tidak ada berkas
+  yang harus dibuka atau ditutup. Untuk ribuan potongan kecil, kumpulkan dulu
+  dengan `isi += …` lalu tulis sekali; itu jauh lebih cepat.
+- `tulis_berkas` mengosongkan isi lama lebih dulu. Bila penyimpanannya penuh di
+  tengah jalan, isi lama itu sudah hilang; simpan salinannya bila penting.
+- Di baris perintah, kata sesudah nama berkas adalah argumen program, juga
+  bilangan negatif. Yang berawalan `-` lainnya ditulis sesudah `--`, supaya
+  salah ketik opsi `nusa` tetap ketahuan. Biner hasil `nusa bangun` menerima
+  argumennya langsung: `./salin asal.txt tujuan.txt`.
+- Di REPL, sesi yang dipulihkan setelah galat tidak menulis berkas dua kali.
+
+Contoh lengkapnya ada di `contoh/catatan.ns`: buku catatan yang tersimpan di
+berkas.
+
 ---
 
 ## 4. Keamanan memori
@@ -741,7 +784,7 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0396` | metode teks (`cari`, `pisah`, `gabung`, …) dipanggil pada tipe lain |
 | `E0397` | jumlah argumen metode teks salah |
 | `E0398` | argumen metode teks bukan `teks` atau `huruf` |
-| `E0399` | `perlu`, `jamin`, atau `invarian` membaca masukan |
+| `E0399` | `perlu`, `jamin`, atau `invarian` menyentuh papan ketik, berkas, atau argumen |
 | `E0211` | ada jalur yang tidak mengembalikan nilai |
 
 ### 4.1 Contoh: peminjaman eksklusif
@@ -784,7 +827,7 @@ irisan) diterjemahkan menjadi **kondisi verifikasi** (VC) dalam SMT-LIB2:
   diketahui lewat `bisa_bil`, literal, dan `n sebagai teks`. Isi selebihnya
   tidak dimodelkan;
 * nilai yang **tidak dimodelkan** (medan struk, `pecah`, perbandingan teks,
-  hasil bawaan koleksi, semua yang dibaca dari papan ketik atau berkas)
+  hasil bawaan koleksi, semua yang dibaca dari papan ketik, berkas, atau argumen)
   menjadi simbol segar tanpa batasan selain rentang
   tipenya — tidak pernah diganti konstanta seperti `0`, sehingga verifier
   tidak dapat "membuktikan" sesuatu yang bergantung pada isinya;
@@ -879,6 +922,7 @@ biayanya nol.
 | `s sebagai bil`, `s` bukan angka | `Nusa: teks bukan bilangan pada baris 3` | penjaga tetap ada |
 | `baca_baris()` saat masukan habis | `Nusa: masukan habis pada baris 3` | penjaga tetap ada |
 | `baca_berkas(j)` gagal | ``Nusa: berkas `data.txt` tidak bisa dibaca (tidak ditemukan) pada baris 3`` | penjaga tetap ada |
+| `tulis_berkas(j, s)` gagal | ``Nusa: berkas `x/hasil.txt` tidak bisa ditulis (direktorinya tidak ditemukan) pada baris 3`` | penjaga tetap ada |
 | `x << n`, `n` di luar lebar | `Nusa: geser tidak sah` | penjaga dihapus |
 | `x sebagai T` tidak muat (termasuk negatif ke `nat`, NaN ke bulat) | `Nusa: luber bilangan (overflow)` | penjaga dihapus |
 | `tegas salah` | ``Nusa: `tegas` gagal pada baris N: <pesan>`` | — |
@@ -975,6 +1019,7 @@ dengan batas yang jelas alih-alih macet atau kehabisan tumpukan:
 | `teks` yang dibangun sedikit demi sedikit | penyangganya tumbuh dua kali lipat di kedua ujung: sejuta `s += "x"` atau `s = "(" + s + ")"` di bawah 0,1 detik di penafsir dan 0,03 detik di biner; potongan tidak menyalin |
 | `cari`, `pisah`, `ganti`, `gabung`, `teks sebagai bil` | linear untuk isi apa pun (pencarian dua arah Crochemore–Perrin); teks 8 MB selesai di bawah 0,5 detik di kedua mesin |
 | membaca masukan | linear terhadap byte yang dibaca; 3 juta baris dijumlahkan dalam ±0,1 detik di biner dan ±0,7 detik di penafsir. Berkas tanpa ujung seperti `/dev/zero` berhenti di batas 1 GiB |
+| menulis berkas, `argumen()` | linear terhadap byte yang ditulis atau panjang argumennya |
 | teks literal penuh `{` atau `"` | sarang interpolasi maks. 8 tingkat, jadi lexer tetap linear |
 | Z3 | 60 detik per fungsi dan anggaran total `NUSA_BUKTI_DETIK` (bawaan 300 detik); setelah habis, sisa kewajiban dilaporkan *tidak diketahui* |
 | `opt`/`llc` (super-linear terhadap ukuran satu fungsi) | IR di atas 512 KB hanya melewati pass linear per fungsi; fungsi di atas 30.000 baris IR atau 3.000 blok diturunkan tanpa optimasi (`optnone`); blok lurus dipecah setiap 64 panggilan |
@@ -1006,16 +1051,17 @@ setiap tahap bisa dipakai dan diuji langsung dari Rust.
 | Modul | Isi | Baris |
 |---|---|---|
 | `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `ekspresi`, `interpolasi`) | ±3.500 |
-| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `panggilan` (dua fase, pinjaman ulang) | ±4.970 |
-| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `masukan.rs` (papan ketik dan berkas), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `masukan`) | ±4.500 |
-| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga masukan) | ±4.670 |
+| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `panggilan` (dua fase, pinjaman ulang) | ±4.980 |
+| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `sistem`) | ±4.640 |
+| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem) | ±4.700 |
 | `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `teks`, `z3` (batas waktu keras) | ±3.650 |
 | `src/pustaka.rs` | metode `teks` yang dipakai bersama semua tahap: nama, tipe, pencarian dua arah, pembaca bilangan | ±450 |
+| `src/sistem.rs` | fungsi yang menyentuh papan ketik, berkas, dan argumen: nama, argumen, tipe | ±110 |
 | `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±880 |
-| `src/cli/` | pengurai argumen ketat dengan saran, perintah | ±840 |
+| `src/cli/` | pengurai argumen ketat dengan saran, perintah | ±900 |
 | `src/repl.rs` | REPL interaktif: sesi, pemetaan galat lokal | ±600 |
 | `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±130 |
-| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga dan pustaka teks, masukan, tumpukan program | ±820 |
+| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga dan pustaka teks, masukan, berkas, tumpukan program | ±920 |
 
 IR yang dihasilkan memakai satu `alloca` per variabel (gaya `-O0`) dan
 menyerahkan seluruh optimasi (termasuk *mem2reg*) ke LLVM — sederhana untuk
@@ -1026,7 +1072,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # unit, 189 regresi, pinjaman, teks, masukan, skala, dan tiga fuzz
+cargo test                 # unit, 189 regresi, pinjaman, teks, masukan, berkas, skala, dan tiga fuzz
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -1051,7 +1097,9 @@ pinjaman; yang sah dijalankan di kedua mesin. `tests/teks.rs` menjalankan
 program `teks` di penafsir, biner biasa, dan biner ber-AddressSanitizer +
 LeakSanitizer: hasilnya harus sama, tanpa bocor. `tests/masukan.rs` melakukan
 hal yang sama untuk `baca_baris` dan `baca_berkas`, dengan ujung baris di
-sekitar batas penyangga, byte bukan UTF-8, dan berkas yang tidak bisa dibaca.
+sekitar batas penyangga, byte bukan UTF-8, dan berkas yang tidak bisa dibaca;
+`tests/berkas.rs` untuk penulisan berkas dan argumen, termasuk isi berkas yang
+ditinggalkan, penyimpanan penuh, dan REPL yang memutar ulang riwayat.
 
 Sesi panjang (benih dicetak agar temuan bisa diulang; program yang berbeda
 disimpan di `target/tmp/diferensial-<benih>/beda*.ns`):
@@ -1068,7 +1116,7 @@ artifact release; setiap minggu juga sesi fuzz dan diferensial panjang dengan
 benih baru.
 
 ```
-test result: ok. 24 passed; 0 failed          (unit)
+test result: ok. 26 passed; 0 failed          (unit)
 test result: ok. 1 passed; 0 failed           (diferensial)
 test result: ok. 2 passed; 0 failed           (fuzz)
 test result: ok. 189 passed; 0 failed         (regresi)
@@ -1076,12 +1124,13 @@ test result: ok. 8 passed; 0 failed           (pinjaman)
 test result: ok. 3 passed; 0 failed           (kesehatan_bukti)
 test result: ok. 14 passed; 0 failed          (teks)
 test result: ok. 8 passed; 0 failed           (masukan)
+test result: ok. 8 passed; 0 failed           (berkas)
 test result: ok. 18 passed; 0 failed          (skala)
-ringkasan uji: 68 lulus, 0 gagal
+ringkasan uji: 74 lulus, 0 gagal
 ```
 
-Cakupan: 13 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
-dengan biner** pada 12 contoh dan satu program unit (bilangan bertipe sempit,
+Cakupan: 14 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
+dengan biner** pada 13 contoh dan satu program unit (bilangan bertipe sempit,
 `sebagai`, `lanjut`/`henti`, teks, larik), verifikasi formal (semua terbukti
 vs. jujur tak terbukti), penjaga runtime di kedua mode, penolakan
 `--bebas-jaga`, dan 8 program tidak aman yang **wajib** ditolak dengan kode
@@ -1108,7 +1157,7 @@ tanpa payload, `pilihan` + `cocok` dengan pemeriksaan kelengkapan, alias
 `jenis`, `impor` modul dengan deteksi duplikasi, kontrol alur lengkap, kontrak
 + invarian + `tegas`, verifikasi SMT untuk tipe bulat dan larik, penjaga
 runtime, `teks` yang bisa disambung, dipotong, dicari, dipisah, dan diubah ke
-angka, `Daftar<teks>`, membaca papan ketik dan berkas,
+angka, `Daftar<teks>`, papan ketik, berkas, argumen baris perintah,
 `--bebas-jaga`, blok `takaman` yang wajib diaktifkan eksplisit, pesan
 galat berbahasa Indonesia dengan saran "mungkin maksud Anda", interpolasi di
 setiap teks literal, **tiga cara menjalankan (REPL + penafsir + kompiler)**, dan
@@ -1123,7 +1172,9 @@ Yang **belum** (dan tidak diklaim ada):
   nominal berlebar tetap untuk alias belum ada;
 * `teks` belum mengenal aksara Unicode (semua ukuran dalam byte), dan
   interpolasi belum punya pengatur format (lebar kolom, jumlah desimal);
-* menulis berkas dan membaca argumen baris perintah dari program Nusa;
+* `jika` dan `cocok` sebagai ekspresi (`tetap n = jika …`);
+* mengelola berkas selain membaca dan menulis isinya (menghapus, mengganti
+  nama, menjelajahi direktori);
 * fungsi generik, closure, dan tipe hasil `impl`/trait;
 * `Daftar<T>` untuk `T` yang memuat `Daftar` lain (kepemilikan bersarang
   ditolak, E0203);
@@ -1150,7 +1201,7 @@ Yang **belum** (dan tidak diklaim ada):
 * penafsir dan kompiler sama-sama belum mendukung closure/generik, jadi
   seluruh bahasa yang dijelaskan di README ini berperilaku sama di kedua mode.
 
-Peta jalan: pola `pilih` → menulis berkas → modul & `impor` →
+Peta jalan: pola `pilih` → `jika` sebagai ekspresi → modul & `impor` →
 generik → lemma/induksi di `smt.rs`.
 
 ---

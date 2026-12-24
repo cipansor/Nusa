@@ -1289,7 +1289,7 @@ impl Generator<'_> {
     }
 
     fn stmt(&mut self, d: usize) {
-        match self.r.bawah(34) {
+        match self.r.bawah(35) {
             27 | 28 => self.daftar_teks(),
             29 | 30 => self.paket(),
             31 => {
@@ -1574,6 +1574,24 @@ impl Generator<'_> {
                 };
                 self.baris(&baris);
             }
+            34 => {
+                // Hanya berkas yang ditunjuk ujinya (argumen pertama) yang
+                // pernah ditulis.
+                let j = "argumen()[0]";
+                let e = self.eks(T::Teks, 1);
+                let baris = match self.r.bawah(8) {
+                    0 => format!("tulis_berkas({j}, {e});"),
+                    1 | 2 => format!("tambah_berkas({j}, {e});"),
+                    3 => format!("tambah_berkas({j}, 'h'); cetak(baca_berkas({j}));"),
+                    4 => format!("cetak(bisa_tulis({j}), bisa_baca({j}), bisa_tulis(\"tidak/ada\"));"),
+                    5 => format!("cetak(argumen().gabung({e})[panjang({j})..]);"),
+                    6 if self.r.peluang(self.jebakan * 3) => {
+                        format!("cetak(baca_berkas({j}), argumen()[{}]);", self.r.bawah(4))
+                    }
+                    _ => "untuk a dalam argumen() { jika a.bisa_bil() { cetak(a sebagai bil + 1); } }".into(),
+                };
+                self.baris(&baris);
+            }
             32 => {
                 // Baca angka dari teks; tanpa penjaga hanya sebagai jebakan.
                 let t = self.eks_angka(1);
@@ -1722,6 +1740,9 @@ impl Generator<'_> {
         self.baris("}");
     }
 }
+
+/// Argumen program acak sesudah jalur berkas yang boleh ditulisnya.
+pub const ARGUMEN: [&str; 2] = ["a,b", "-7"];
 
 /// Masukan (stdin) acak untuk sebuah program: kadang kosong, dengan segala
 /// ujung baris.

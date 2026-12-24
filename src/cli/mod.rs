@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! nusa berkas.ns            jalankan langsung (penafsir, tanpa alat luar)
+//! nusa berkas.ns a b        sama, dengan `argumen()` berisi `a` dan `b`
 //! nusa -e 'cetak(1 + 2)'    jalankan potongan kode seperti REPL
 //! nusa bangun berkas.ns     kompilasi ke biner native lewat LLVM
 //! nusa repl                 sesi interaktif
@@ -15,6 +16,7 @@ use crate::kompilasi::{self, bangun, OpsiMuat, Program};
 use crate::repl;
 use crate::tafsir;
 use argumen::{Opsi, Perintah};
+use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::Command;
@@ -25,7 +27,7 @@ const TUMPUKAN: usize = 256 * 1024 * 1024;
 
 /// Jalankan CLI di utas bertumpukan besar dan kembalikan kode keluar.
 pub fn utama_dengan_tumpukan() -> i32 {
-    let arg: Vec<String> = std::env::args().skip(1).collect();
+    let arg: Vec<OsString> = std::env::args_os().skip(1).collect();
     match std::thread::Builder::new()
         .name("nusa".into())
         .stack_size(TUMPUKAN)
@@ -40,7 +42,7 @@ pub fn utama_dengan_tumpukan() -> i32 {
 }
 
 /// Titik masuk CLI dengan argumen yang sudah dipisahkan (tanpa nama program).
-pub fn utama(arg: &[String]) -> i32 {
+pub fn utama(arg: &[OsString]) -> i32 {
     if arg.is_empty() {
         if std::io::stdin().is_terminal() {
             return repl::jalankan();
@@ -75,7 +77,7 @@ pub fn utama(arg: &[String]) -> i32 {
         Perintah::Repl => repl::jalankan(),
         Perintah::Baru => baru(&o),
         Perintah::Jalan => match &o.eval {
-            Some(kode) => repl::jalankan_teks(kode),
+            Some(kode) => repl::jalankan_teks(kode, &o.argumen),
             None => jalan(&o),
         },
         Perintah::Periksa => periksa(&o),
@@ -119,7 +121,7 @@ fn jalan(o: &Opsi) -> i32 {
         Ok(p) => p,
         Err(k) => return k,
     };
-    tafsir::jalan(&p.ast, &p.sema)
+    tafsir::jalan(&p.ast, &p.sema, &o.argumen)
 }
 
 fn periksa(o: &Opsi) -> i32 {
@@ -262,7 +264,7 @@ fn jalankan(o: &Opsi) -> i32 {
         return k;
     }
     let _ = std::io::stdout().flush();
-    match Command::new(&keluar).status() {
+    match Command::new(&keluar).args(&o.argumen).status() {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
             errln!("nusa: gagal menjalankan biner: {}", e);
@@ -339,12 +341,14 @@ fn baru(o: &Opsi) -> i32 {
 fn bantuan(topik: Option<&str>) {
     let rinci = topik.and_then(Perintah::dari_nama).map(|p| match p {
         Perintah::Jalan => {
-            "nusa jalan <berkas.ns> [--boleh-takaman] [--senyap]
-nusa <berkas.ns>
-nusa -e '<kode>'
+            "nusa jalan <berkas.ns> [argumen program ...] [--boleh-takaman] [--senyap]
+nusa <berkas.ns> [argumen program ...]
+nusa -e '<kode>' [argumen program ...]
 
 Tafsirkan program langsung tanpa membuat biner dan tanpa alat luar.
 Penjaga runtime (batas indeks, luber, bagi nol) selalu menyala.
+Kata sesudah nama berkas menjadi `argumen()` program. Yang berawalan `-` ditulis
+sesudah `--`, supaya tidak dikira opsi nusa: nusa hitung.ns data.txt -- -v
 Dengan -e, kode dijalankan seperti baris-baris REPL: tanpa `fungsi utama`,
 dan nilai ekspresi terakhir dicetak. Contoh:
     nusa -e 'cetak(\"Halo\")'
@@ -364,9 +368,10 @@ Variabel lingkungan: NUSA_LLC, NUSA_OPT, NUSA_CC (alat), NUSA_TANPA_CACHE=1 (mat
 cache runtime di ~/.cache/nusa)."
         }
         Perintah::Jalankan => {
-            "nusa jalankan <berkas.ns> [--opt N] [--bebas-jaga]
+            "nusa jalankan <berkas.ns> [argumen program ...] [--opt N] [--bebas-jaga]
 
-Kompilasi ke biner sementara lalu jalankan; kode keluar program diteruskan."
+Kompilasi ke biner sementara lalu jalankan; kode keluar program diteruskan.
+Argumen program yang berawalan `-` ditulis sesudah `--`."
         }
         Perintah::Periksa => {
             "nusa periksa <berkas.ns>
@@ -413,7 +418,7 @@ nusa versi                tampilkan versi"
         "Nusa {} — bahasa pemrograman sistem berbahasa Indonesia
 
 PEMAKAIAN:
-    nusa <berkas.ns>              jalankan program (penafsir, tanpa alat luar)
+    nusa <berkas.ns> [argumen]    jalankan program (penafsir, tanpa alat luar)
     nusa <perintah> [argumen] [opsi]
 
 PERINTAH:

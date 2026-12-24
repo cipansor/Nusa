@@ -111,8 +111,8 @@ const PANGGILAN_LURUS_MAKS: u32 = 64;
 
 /// Titik masuk biner: runtime menyiapkan tumpukan lalu memanggil program.
 const MAIN: &str = "
-define i32 @main() {
-  %kode = call i32 @nusa_mulai(i32 ()* @nusa.masuk)
+define i32 @main(i32 %argc, i8** %argv) {
+  %kode = call i32 @nusa_mulai(i32 ()* @nusa.masuk, i32 %argc, i8** %argv)
   ret i32 %kode
 }
 ";
@@ -986,7 +986,7 @@ impl<'a> Codegen<'a> {
         }
         s.push_str("@nusa_batas_tumpukan = external global i64\n");
         s.push_str("declare i8* @llvm.stacksave()\n");
-        s.push_str("declare i32 @nusa_mulai(i32 ()*)\n");
+        s.push_str("declare i32 @nusa_mulai(i32 ()*, i32, i8**)\n");
         s.push_str("declare void @nusa_rekursi() cold noreturn\n");
         s.push_str("declare void @nusa_gagal(i32, i32) cold noreturn\n");
         s.push_str("declare void @nusa_tegas(i8*, i64, i32) cold noreturn\n");
@@ -1016,6 +1016,9 @@ impl<'a> Codegen<'a> {
         s.push_str("declare void @nusa_baca_berkas(%teks*, i8*, i64, i32)\n");
         s.push_str("declare i32 @nusa_ada_baris(i32)\n");
         s.push_str("declare i32 @nusa_bisa_baca(i8*, i64)\n");
+        s.push_str("declare void @nusa_tulis_berkas(i8*, i64, i8*, i64, i32, i32)\n");
+        s.push_str("declare i32 @nusa_bisa_tulis(i8*, i64)\n");
+        s.push_str("declare void @nusa_argumen(i8*)\n");
         s.push_str("declare i32 @nusa_teks_bisa_bil(i8*, i64)\n");
         s.push_str("declare i32 @nusa_teks_bisa_pecah(i8*, i64)\n");
         s.push_str("declare i64 @nusa_teks_ke_bulat(i8*, i64, i64, i64, i32)\n");

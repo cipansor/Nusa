@@ -101,6 +101,10 @@ const PELANGGAR: &[&str] = &[
     r#"jika bukan ada_baris() { cetak(b[2]) }"#,
     r#"ubah n = 0; selama n < 3 dan bukan ada_baris() { n += 1 } cetak(b[n])"#,
     r#"tetap d = "a\nb\n".baris(); cetak(b[panjang(d)])"#,
+    r#"tulis_berkas("/dev/null", "ab"); tegas panjang(baca_berkas("/dev/null")) == 2"#,
+    r#"tetap s = baca_berkas("/dev/null"); tambah_berkas("/dev/null", s + "x"); tetap t = baca_berkas("/dev/null"); tegas t != s"#,
+    r#"jika bukan bisa_tulis("/dev/null") { cetak(b[2]) }"#,
+    r#"tegas bisa_tulis("/dev/null") atau panjang(argumen()) > 0"#,
     r#"tetap t = "2"; cetak(b[t sebagai bil])"#,
     r#"tetap t = ekor("1"); cetak(t sebagai bil)"#,
     r#"tetap t = "300"; jika t.bisa_bil() { cetak(t sebagai nat8) }"#,
@@ -319,6 +323,7 @@ fn pola_wajar_tetap_terbukti() {
         r#"ubah d: Daftar<teks> = daftar(); d.tambah("a"); tegas b[0] == 1, "isi {d.gabung(", ")}""#,
         r#"jika ada_baris() { tetap s = baca_baris("? "); jika panjang(s) > 0 { cetak(s[0], s[1..]) } }"#,
         r#"ubah n = 0; selama n < 2 dan ada_baris() invarian n >= 0 { baca_baris(); cetak(b[n]); n += 1 }"#,
+        r#"jika bisa_tulis("a") { tulis_berkas("a", "{b[1]}"); tambah_berkas("a", "abc"[1..]) }"#,
         r#"tetap s = baca_berkas("LICENSE"); jika s.bisa_bil() { cetak(s sebagai bil) }"#,
         r#"tetap t = 5 sebagai teks; jika panjang(t) >= 2 { cetak(t[1..][0]) }"#,
     ];

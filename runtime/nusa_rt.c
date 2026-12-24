@@ -1,4 +1,5 @@
-/* Runtime Nusa: pemeriksaan runtime, pencetakan, masukan, teks, dan Daftar. */
+/* Runtime Nusa: pemeriksaan runtime, pencetakan, masukan, berkas, teks, dan
+ * Daftar. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,6 +7,7 @@
 #include <errno.h>
 #if defined(__unix__) || defined(__APPLE__)
 #define NUSA_POSIX 1
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -135,7 +137,15 @@ static void *nusa_jalankan(void *arg) {
 }
 #endif
 
-int32_t nusa_mulai(int32_t (*masuk)(void)) {
+/* Argumen baris perintah tanpa nama programnya, untuk `argumen()`. */
+static char **nusa_argv;
+static int32_t nusa_argc;
+
+int32_t nusa_mulai(int32_t (*masuk)(void), int32_t argc, char **argv) {
+    if (argc > 1) {
+        nusa_argc = argc - 1;
+        nusa_argv = argv + 1;
+    }
 #ifdef NUSA_POSIX
     static const size_t ukuran[] = {(size_t)256 << 20, (size_t)64 << 20, (size_t)16 << 20};
     nusa_penjaga = (size_t)1 << 20;
@@ -633,8 +643,8 @@ void nusa_cetak_varian(int32_t tag, const nusa_teks *tabel, int32_t n) {
     putchar('\n');
 }
 
-/* Masukan: papan ketik (stdin) dan berkas. Aturan dan pesannya sama dengan
- * penafsir (`src/tafsir/masukan.rs`). */
+/* Dunia luar: papan ketik (stdin), berkas, dan argumen baris perintah. Aturan
+ * dan pesannya sama dengan penafsir (`src/tafsir/sistem.rs`). */
 
 /* Batas satu kali baca, supaya berkas tanpa ujung (`/dev/zero`) berakhir
  * dengan galat, bukan dengan memori mesin yang habis. */
@@ -718,22 +728,34 @@ void nusa_baca_baris(nusa_teks *hasil, const char *tanya, int64_t tn, int32_t ba
     *hasil = (nusa_teks){b->byte, b->akhir, b};
 }
 
-_Noreturn static void nusa_gagal_berkas(const char *p, int64_t n, int galat, int32_t baris) {
+/* Bukan `errno`: jalur kosong atau memuat byte nol. */
+#define NUSA_NAMA_SALAH (-1)
+
+_Noreturn static void nusa_gagal_berkas(const char *p, int64_t n, int galat, int tulis,
+                                        int32_t baris) {
     const char *sebab = NULL;
     switch (galat) {
     case 0: sebab = "lebih dari 1 GiB"; break;
     case ENOENT:
-    case ENOTDIR: sebab = "tidak ditemukan"; break;
+    case ENOTDIR: sebab = tulis ? "direktorinya tidak ditemukan" : "tidak ditemukan"; break;
     case EACCES:
     case EPERM: sebab = "akses ditolak"; break;
     case EISDIR: sebab = "itu direktori"; break;
     case ENAMETOOLONG: sebab = "nama terlalu panjang"; break;
+    case ENOSPC: sebab = "ruang penyimpanan habis"; break;
+#ifdef EDQUOT
+    case EDQUOT: sebab = "ruang penyimpanan habis"; break;
+#endif
+#ifdef EROFS
+    case EROFS: sebab = "penyimpanannya hanya bisa dibaca"; break;
+#endif
+    case NUSA_NAMA_SALAH: sebab = "nama tidak sah"; break;
     default: break;
     }
     fflush(stdout);
     fputs("Nusa: berkas `", stderr);
     fwrite(p, 1, (size_t)(n < 256 ? n : 256), stderr);
-    fputs("` tidak bisa dibaca (", stderr);
+    fputs(tulis ? "` tidak bisa ditulis (" : "` tidak bisa dibaca (", stderr);
     if (sebab) fputs(sebab, stderr);
     else fprintf(stderr, "galat sistem %d", galat);
     fprintf(stderr, ") pada baris %d\n", (int)baris);
@@ -766,15 +788,15 @@ int32_t nusa_bisa_baca(const char *p, int64_t n) {
 void nusa_baca_berkas(nusa_teks *hasil, const char *p, int64_t n, int32_t baris) {
     char jalur[NUSA_JALUR_MAKS + 1];
     int galat = nusa_jalur(jalur, p, n);
-    if (galat) nusa_gagal_berkas(p, n, galat, baris);
+    if (galat) nusa_gagal_berkas(p, n, galat, 0, baris);
     FILE *f = fopen(jalur, "rb");
-    if (!f) nusa_gagal_berkas(p, n, errno, baris);
+    if (!f) nusa_gagal_berkas(p, n, errno, 0, baris);
     int64_t kira = 4096;
 #ifdef NUSA_POSIX
     struct stat st;
     /* Satu byte lebih, supaya ujungnya ketahuan tanpa memperbesar. */
     if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
-        if (st.st_size > NUSA_BACA_MAKS) nusa_gagal_berkas(p, n, 0, baris);
+        if (st.st_size > NUSA_BACA_MAKS) nusa_gagal_berkas(p, n, 0, 0, baris);
         kira = (int64_t)st.st_size + 1;
     }
 #endif
@@ -784,16 +806,88 @@ void nusa_baca_berkas(nusa_teks *hasil, const char *p, int64_t n, int32_t baris)
         errno = 0;
         size_t k = fread(b->byte + b->akhir, 1, ruang, f);
         b->akhir += (int64_t)k;
-        if (b->akhir > NUSA_BACA_MAKS) nusa_gagal_berkas(p, n, 0, baris);
+        if (b->akhir > NUSA_BACA_MAKS) nusa_gagal_berkas(p, n, 0, 0, baris);
         if (k == ruang) {
             b = nusa_penyangga_tumbuh(b, b->kap + 1);
             continue;
         }
-        if (ferror(f)) nusa_gagal_berkas(p, n, errno, baris);
+        if (ferror(f)) nusa_gagal_berkas(p, n, errno, 0, baris);
         break;
     }
     fclose(f);
     *hasil = (nusa_teks){b->byte, b->akhir, b};
+}
+
+/* Buat berkas atau ganti isinya; dengan `tambah`, sambung di ujungnya. */
+void nusa_tulis_berkas(const char *p, int64_t n, const char *isi, int64_t m, int32_t tambah,
+                       int32_t baris) {
+    char jalur[NUSA_JALUR_MAKS + 1];
+    int galat = nusa_jalur(jalur, p, n);
+    if (galat) nusa_gagal_berkas(p, n, galat == ENOENT ? NUSA_NAMA_SALAH : galat, 1, baris);
+    FILE *f = fopen(jalur, tambah ? "ab" : "wb");
+    if (!f) nusa_gagal_berkas(p, n, errno, 1, baris);
+    /* Tanpa penyangga: `m` byte ditulis sekaligus, jadi tambahan dari dua
+     * program ke satu berkas tidak saling menyela. */
+    setvbuf(f, NULL, _IONBF, 0);
+#ifdef NUSA_POSIX
+    /* `/dev/stderr` atau terminal: yang dicetak lebih dulu tampil lebih dulu. */
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) fflush(stdout);
+#endif
+    errno = 0;
+    if (m > 0 && fwrite(isi, 1, (size_t)m, f) != (size_t)m) nusa_gagal_berkas(p, n, errno, 1, baris);
+    if (fclose(f) != 0) nusa_gagal_berkas(p, n, errno, 1, baris);
+}
+
+/* Tanpa mengubah apa pun: berkas yang ada dibuka tanpa dikosongkan, dan
+ * direktori diuji dengan berkas percobaan yang langsung dihapus (izin saja
+ * tidak cukup: penyimpanannya bisa hanya-baca). */
+int32_t nusa_bisa_tulis(const char *p, int64_t n) {
+    char jalur[NUSA_JALUR_MAKS + 64];
+    if (nusa_jalur(jalur, p, n)) return 0;
+#ifdef NUSA_POSIX
+    struct stat st;
+    if (stat(jalur, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) return 0;
+        int fd = open(jalur, O_WRONLY);
+        if (fd < 0) return 0;
+        close(fd);
+        return 1;
+    }
+    if (errno != ENOENT) return 0;
+    long nomor = (long)getpid();
+#else
+    FILE *ada = fopen(jalur, "r+b");
+    if (ada) {
+        fclose(ada);
+        return 1;
+    }
+    long nomor = 0;
+#endif
+    size_t awal = (size_t)n;
+    while (awal > 0 && jalur[awal - 1] != '/') awal--;
+    if (awal == (size_t)n) return 0;
+    for (int ke = 0; ke < 16; ke++) {
+        snprintf(jalur + awal, sizeof jalur - awal, ".nusa-%ld-%d", nomor, ke);
+        FILE *f = fopen(jalur, "wbx");
+        if (f) {
+            fclose(f);
+            return remove(jalur) == 0;
+        }
+        if (errno != EEXIST) return 0;
+    }
+    return 0;
+}
+
+/* Isinya milik sistem dan hidup selama program: tanpa pemilik, seperti
+ * literal. */
+void nusa_argumen(nusa_daftar *hasil) {
+    nusa_daftar d = {NULL, 0, 0};
+    for (int32_t i = 0; i < nusa_argc; i++) {
+        nusa_teks t = {nusa_argv[i], (int64_t)strlen(nusa_argv[i]), NULL};
+        nusa_daftar_tambah(&d.data, &d.panjang, &d.kap, &t, sizeof t);
+    }
+    *hasil = d;
 }
 
 void nusa_cetak_bil(int64_t v) { printf("%lld\n", (long long)v); }

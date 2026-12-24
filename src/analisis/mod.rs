@@ -5,6 +5,7 @@ use crate::diag::Diagnostik;
 use crate::pustaka::Pustaka;
 use crate::sintaks::ast::*;
 use crate::sintaks::lex::KATA_KUNCI;
+use crate::sistem::Sistem;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -241,6 +242,10 @@ pub const BAWAAN: &[&str] = &[
     "ada_baris",
     "baca_berkas",
     "bisa_baca",
+    "tulis_berkas",
+    "tambah_berkas",
+    "bisa_tulis",
+    "argumen",
 ];
 
 /// Nama kanonik untuk sinonim fungsi bawaan (gaya PR #1/#3).

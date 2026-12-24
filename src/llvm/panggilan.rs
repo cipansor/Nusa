@@ -182,6 +182,9 @@ impl<'a> Codegen<'a> {
     }
 
     pub(super) fn bawaan(&mut self, e: &Expr, nama: &str, args: &[Expr]) -> Val {
+        if let Some(apa) = crate::sistem::Sistem::dari_nama(nama) {
+            return self.sistem(apa, args, e.span.baris);
+        }
         match nama {
             "cetak" | "tulis" => {
                 let simpan = self.ctx.jangan_pindah;
@@ -382,9 +385,6 @@ impl<'a> Codegen<'a> {
                 let v = Val { reg, ty: elemen };
                 self.lindungi(&v);
                 v
-            }
-            "baca_baris" | "ada_baris" | "baca_berkas" | "bisa_baca" => {
-                self.masukan(nama, args.first(), e.span.baris)
             }
             "gagal" => {
                 let v = self.ekspresi(&args[0]);

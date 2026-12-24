@@ -396,14 +396,10 @@ impl Pemeriksa<'_> {
         }
     }
 
-    /// Fungsi bawaan pembaca masukan.
-    fn masukan(&mut self, e: &Expr, nama: &str, args: &[Expr]) -> Ty {
-        let (sedikit, banyak, contoh, hasil) = match nama {
-            "baca_baris" => (0, 1, "baca_baris(\"Nama: \")", Ty::Teks),
-            "ada_baris" => (0, 0, "ada_baris()", Ty::Log),
-            "baca_berkas" => (1, 1, "baca_berkas(\"data.txt\")", Ty::Teks),
-            _ => (1, 1, "bisa_baca(\"data.txt\")", Ty::Log),
-        };
+    /// Papan ketik, berkas, dan argumen baris perintah.
+    fn sistem(&mut self, e: &Expr, l: Sistem, args: &[Expr]) -> Ty {
+        let nama = l.nama();
+        let (sedikit, banyak) = l.banyak_argumen();
         if self.ctx.dalam_kontrak {
             self.galat(
                 e.span,
@@ -422,7 +418,7 @@ impl Pemeriksa<'_> {
                     "`{}` dipanggil dengan {} argumen; tulis misalnya `{}`",
                     nama,
                     args.len(),
-                    contoh
+                    l.contoh()
                 ),
                 "E0354",
             );
@@ -430,14 +426,23 @@ impl Pemeriksa<'_> {
         for a in args {
             let t = self.eks(a, Some(&Ty::Teks));
             if pas && !matches!(t, Ty::Teks | Ty::Huruf) {
-                self.galat(
-                    a.span,
-                    format!("argumen `{}` harus `teks`, bukan `{}`", nama, t.sebutan()),
-                    "E0355",
-                );
+                let pesan = format!("argumen `{}` harus `teks`, bukan `{}`", nama, t.sebutan());
+                let saran = match &t {
+                    Ty::Daftar(d) | Ty::Irisan(d) | Ty::Array(d, _) if **d == Ty::Teks => {
+                        Some("gabungkan dulu, mis. `d.gabung(\"\\n\")`")
+                    }
+                    t if self.angka(t) || *t == Ty::Log => {
+                        Some("sisipkan di dalam teks, mis. `\"{nilai}\"`")
+                    }
+                    _ => None,
+                };
+                match saran {
+                    Some(s) => self.galat_saran(a.span, pesan, "E0355", s.into()),
+                    None => self.galat(a.span, pesan, "E0355"),
+                }
             }
         }
-        hasil
+        l.hasil()
     }
 
     /// Metode pustaka teks, mis. `s.cari(x)`; `args[0]` penerimanya.
@@ -656,6 +661,9 @@ impl Pemeriksa<'_> {
         }
         if !self.probe_pindah {
             self.s.panggil.insert(e.id, Panggilan::Bawaan(nama.clone()));
+        }
+        if let Some(l) = Sistem::dari_nama(&nama) {
+            return self.sistem(e, l, args);
         }
         match nama.as_str() {
             "cetak" | "tulis" => {
@@ -927,9 +935,6 @@ impl Pemeriksa<'_> {
                         Ty::Bil
                     }
                 }
-            }
-            "baca_baris" | "ada_baris" | "baca_berkas" | "bisa_baca" => {
-                self.masukan(e, &nama, args)
             }
             "gagal" => {
                 if args.len() != 1 {

@@ -61,8 +61,30 @@ for f in contoh/*.ns; do
 done
 
 echo "== kesetaraan penafsir dengan hasil kompilasi =="
-for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan kata kas; do
+for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan kata kas catatan; do
   harap_sama "$d"
+done
+
+echo "== argumen dan berkas: contoh/catatan.ns =="
+# Urutan perintah yang sama, masing-masing di direktorinya sendiri.
+catatan() { # direktori, perintah...
+  local d=$1; shift
+  mkdir "$TMP/$d"
+  (
+    cd "$TMP/$d" || exit 1
+    "$@" lihat; "$@" tambah "beli beras"; "$@" tambah "bayar listrik, air"
+    "$@" tambah ""; "$@" lihat; "$@" selesai 2; "$@" selesai 9; echo "kode $?"
+    "$@" selesai dua; "$@" lihat; "$@" selesai 1; "$@" selesai 1; "$@" lihat
+    echo "isi: $(wc -c <catatan.txt | tr -d ' ')"
+  ) >"$TMP/$d.out" 2>&1
+}
+AKAR=$PWD
+case $NUSA in /*) NUSA_PENUH=$NUSA ;; *) NUSA_PENUH=$AKAR/$NUSA ;; esac
+catatan catatan-tafsir "$NUSA_PENUH" jalan "$AKAR/contoh/catatan.ns"
+catatan catatan-biner "$TMP/biner-catatan"
+for d in catatan-tafsir catatan-biner; do
+  if diff "uji/harapan/catatan-sesi.txt" "$TMP/$d.out" >"$TMP/beda"; then ok "$d == harapan"
+  else no "$d ≠ harapan"; sed -n '1,8p' "$TMP/beda" | sed 's/^/        /'; fi
 done
 
 echo "== unit kecil: bilangan, tipe sempit, teks, kontrol =="

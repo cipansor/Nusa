@@ -22,14 +22,24 @@ fn nusa(args: &[&str]) -> Output {
         .expect("menjalankan nusa")
 }
 
-/// Jalankan dengan berkas `masukan` sebagai stdin.
-fn dengan_masukan(program: &Path, args: &[&str], masukan: &Path) -> Output {
-    Command::new(program)
+/// Jalankan dengan berkas `masukan` sebagai stdin dan `tujuan` (yang belum
+/// ada) sebagai berkas yang boleh ditulis program. Isi akhirnya ikut kembali.
+fn jalankan(
+    program: &Path,
+    args: &[&str],
+    masukan: &Path,
+    tujuan: &Path,
+) -> (Output, Option<Vec<u8>>) {
+    let _ = std::fs::remove_file(tujuan);
+    let o = Command::new(program)
         .args(args)
+        .arg(tujuan)
+        .args(umum::ARGUMEN)
         .env("NO_COLOR", "1")
         .stdin(File::open(masukan).unwrap())
         .output()
-        .expect("menjalankan program uji")
+        .expect("menjalankan program uji");
+    (o, std::fs::read(tujuan).ok())
 }
 
 fn ada_perakit() -> bool {
@@ -44,9 +54,12 @@ fn ada_perakit() -> bool {
         })
 }
 
-/// Ringkasan perilaku yang dibandingkan: kode keluar, stdout, dan baris
-/// galat runtime (`Nusa: ...`). Peringatan kompilasi tidak ikut.
-fn perilaku(o: &Output) -> (Option<i32>, String, Vec<String>) {
+/// Ringkasan perilaku yang dibandingkan: kode keluar, stdout, baris galat
+/// runtime (`Nusa: ...`), dan berkas yang ditulis. Peringatan kompilasi tidak
+/// ikut.
+type Perilaku = (Option<i32>, String, Vec<String>, Option<Vec<u8>>);
+
+fn perilaku((o, tertulis): (Output, Option<Vec<u8>>)) -> Perilaku {
     let galat = String::from_utf8_lossy(&o.stderr)
         .lines()
         .filter(|l| l.starts_with("Nusa:"))
@@ -56,6 +69,7 @@ fn perilaku(o: &Output) -> (Option<i32>, String, Vec<String>) {
         o.status.code(),
         String::from_utf8_lossy(&o.stdout).into_owned(),
         galat,
+        tertulis,
     )
 }
 
@@ -92,8 +106,9 @@ fn penafsir_dan_biner_setara_pada_program_acak() {
         let masukan = f.with_extension("in");
         std::fs::write(&masukan, umum::masukan(&mut r)).unwrap();
         let penafsir = Path::new(env!("CARGO_BIN_EXE_nusa"));
-        let args = ["jalan", "--boleh-takaman", fs];
-        let tafsir = perilaku(&dengan_masukan(penafsir, &args, &masukan));
+        let tujuan = f.with_extension("tulis");
+        let args = ["jalan", "--boleh-takaman", fs, "--"];
+        let tafsir = perilaku(jalankan(penafsir, &args, &masukan, &tujuan));
         let bin = dir.join(format!("p{k}"));
         let b = nusa(&["bangun", "--boleh-takaman", fs, "-o", bin.to_str().unwrap()]);
         assert!(
@@ -101,7 +116,7 @@ fn penafsir_dan_biner_setara_pada_program_acak() {
             "bangun gagal untuk program yang lolos periksa:\n{src}\n{}",
             String::from_utf8_lossy(&b.stderr)
         );
-        let biner = perilaku(&dengan_masukan(&bin, &[], &masukan));
+        let biner = perilaku(jalankan(&bin, &[], &masukan, &tujuan));
         if tafsir != biner {
             let simpan = dir.join(format!("beda{}.ns", beda.len()));
             let _ = std::fs::write(&simpan, &src);

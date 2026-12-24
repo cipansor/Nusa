@@ -14,6 +14,7 @@ use crate::sintaks::ast::{Prog, Stmt};
 use crate::sintaks::lex::{self, Tok};
 use crate::sintaks::urai as parse;
 use crate::tafsir as interp;
+use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
 
 const NAMA_BERKAS: &str = "<repl>";
@@ -41,13 +42,13 @@ enum Alur {
 /// Titik masuk `nusa repl`. Selalu keluar dengan kode 0: kesalahan di dalam
 /// sesi dilaporkan, lalu sesi berlanjut.
 pub fn jalankan() -> i32 {
-    interp::dengan_sesi(&|k| Sesi::baru(k).jalankan())
+    interp::dengan_sesi(&[], &|k| Sesi::baru(k).jalankan())
 }
 
 /// Jalankan teks seperti masukan REPL non-interaktif (`nusa -e`).
 /// Kode keluar 1 bila ada entri yang gagal, selain itu 0.
-pub fn jalankan_teks(teks: &str) -> i32 {
-    interp::dengan_sesi(&|k| Sesi::baru(k).jalankan_teks(teks))
+pub fn jalankan_teks(teks: &str, argumen: &[OsString]) -> i32 {
+    interp::dengan_sesi(argumen, &|k| Sesi::baru(k).jalankan_teks(teks))
 }
 
 impl<'k> Sesi<'k> {

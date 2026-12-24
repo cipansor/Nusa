@@ -1,7 +1,8 @@
-//! Metode pustaka teks: panggilan ke runtime (`nusa_teks_*`).
+//! Metode pustaka teks dan fungsi sistem: panggilan ke runtime.
 
 use super::*;
 use crate::pustaka::Pustaka;
+use crate::sistem::Sistem;
 
 impl<'a> Codegen<'a> {
     pub(super) fn pustaka(&mut self, f: Pustaka, args: &[Expr]) -> Val {
@@ -53,50 +54,70 @@ impl<'a> Codegen<'a> {
                 }
             }
             Pustaka::Pisah | Pustaka::Baris => {
-                let ty = f.hasil();
-                let t = self.llty(&ty);
-                let slot = self.alloca(&t);
-                let p = self.tmp();
-                self.emit(&format!("{} = bitcast {}* {} to i8*", p, t, slot));
-                let n = f.nama();
-                self.emit(&format!("call void @nusa_teks_{}(i8* {}, {})", n, p, argv));
-                let reg = self.muat(&slot, &ty);
-                let v = Val { reg, ty };
-                self.hasil_baru(&v);
-                v
+                let fungsi = format!("nusa_teks_{}", f.nama());
+                self.daftar_baru(&fungsi, f.hasil(), &format!(", {}", argv))
             }
             Pustaka::Ganti => self.teks_baru("nusa_teks_ganti", &argv),
             Pustaka::Gabung => self.teks_baru("nusa_teks_gabung", &argv),
         }
     }
 
-    /// Fungsi bawaan pembaca masukan: `baca_baris`, `ada_baris`,
-    /// `baca_berkas`, `bisa_baca`.
-    pub(super) fn masukan(&mut self, nama: &str, arg: Option<&Expr>, baris: u32) -> Val {
-        let [p, n] = match arg {
-            Some(a) => {
-                let v = self.ekspresi(a);
-                let v = self.ke_teks(v);
-                let [p, n, _] = self.urai_teks(&v.reg);
-                [p, n]
-            }
-            None => ["null".into(), "0".into()],
-        };
-        let argv = match nama {
-            "ada_baris" => format!("i32 {}", baris),
-            "bisa_baca" => format!("i8* {}, i64 {}", p, n),
-            _ => {
-                let argv = format!("i8* {}, i64 {}, i32 {}", p, n, baris);
-                return self.teks_baru(&format!("nusa_{}", nama), &argv);
-            }
-        };
-        let (r, c) = (self.tmp(), self.tmp());
-        self.emit(&format!("{} = call i32 @nusa_{}({})", r, nama, argv));
-        self.emit(&format!("{} = icmp ne i32 {}, 0", c, r));
-        Val {
-            reg: c,
-            ty: Ty::Log,
+    /// Papan ketik, berkas, dan argumen baris perintah.
+    pub(super) fn sistem(&mut self, apa: Sistem, args: &[Expr], baris: u32) -> Val {
+        let mut argv = Vec::new();
+        for a in args {
+            let v = self.ekspresi(a);
+            let v = self.ke_teks(v);
+            let [p, n, _] = self.urai_teks(&v.reg);
+            argv.push(format!("i8* {}, i64 {}", p, n));
         }
+        if apa == Sistem::BacaBaris && args.is_empty() {
+            argv.push("i8* null, i64 0".into());
+        }
+        match apa {
+            Sistem::TulisBerkas | Sistem::TambahBerkas => {
+                argv.push(format!("i32 {}", (apa == Sistem::TambahBerkas) as i32));
+            }
+            Sistem::Argumen => return self.daftar_baru("nusa_argumen", apa.hasil(), ""),
+            _ => {}
+        }
+        if !matches!(apa, Sistem::BisaBaca | Sistem::BisaTulis) {
+            argv.push(format!("i32 {}", baris));
+        }
+        let argv = argv.join(", ");
+        match apa.hasil() {
+            Ty::Teks => self.teks_baru(&format!("nusa_{}", apa.nama()), &argv),
+            Ty::Log => {
+                let (r, c) = (self.tmp(), self.tmp());
+                self.emit(&format!("{} = call i32 @nusa_{}({})", r, apa.nama(), argv));
+                self.emit(&format!("{} = icmp ne i32 {}, 0", c, r));
+                Val {
+                    reg: c,
+                    ty: Ty::Log,
+                }
+            }
+            _ => {
+                self.emit(&format!("call void @nusa_tulis_berkas({})", argv));
+                Val {
+                    reg: "0".into(),
+                    ty: Ty::Kosong,
+                }
+            }
+        }
+    }
+
+    /// `Daftar<T>` baru dari fungsi runtime; `args` argumen sesudah tempat
+    /// hasilnya.
+    fn daftar_baru(&mut self, fungsi: &str, ty: Ty, args: &str) -> Val {
+        let t = self.llty(&ty);
+        let slot = self.alloca(&t);
+        let p = self.tmp();
+        self.emit(&format!("{} = bitcast {}* {} to i8*", p, t, slot));
+        self.emit(&format!("call void @{}(i8* {}{})", fungsi, p, args));
+        let reg = self.muat(&slot, &ty);
+        let v = Val { reg, ty };
+        self.hasil_baru(&v);
+        v
     }
 
     /// `teks sebagai <bilangan>`. Selalu diperiksa, juga di `takaman`: tidak
