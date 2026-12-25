@@ -388,6 +388,83 @@ mod tests {
         assert_eq!(keluaran_bawaan("x.txt"), PathBuf::from("x.txt.bin"));
     }
 
+    /// `Sema::ukuran` menentukan ruang muatan di `%enum.E`. Bila hasilnya di
+    /// bawah susunan LLVM, menulis muatan merusak memori di sebelahnya.
+    #[test]
+    fn ukuran_tipe_sama_dengan_susunan_llvm() {
+        let (Some(alat::Perakit::Llc(llc)), Some(tata)) = (alat::perakit(), tata_letak()) else {
+            return;
+        };
+        let Some(opt) = alat::opt(&llc) else {
+            return;
+        };
+        let p = crate::kompilasi::muat_teks(
+            "ukuran.ns",
+            "struk A { a: bil8, b: bil, c: log }
+             struk B { a: [A; 3], b: huruf, c: [nat8; 5], d: teks }
+             struk C { d: Daftar<A>, b: log, e: E, w: W }
+             struk D { a: log, b: W, c: nat8 }
+             enumerasi W { P, Q }
+             enumerasi E { N, A(bil8, A, bil8), B(log, bil32, log), T(huruf, teks), W(W, W, W) }
+             enumerasi F { B(B, E, bil8), D(D, D, D, D), C([D; 3], pecah), Satu(log) }
+             enumerasi G { C(log, C, bil32), D(Daftar<bil>), L([[F; 2]; 3]), K(nat8, nat8) }
+             enumerasi H { B(log) }
+             fungsi utama() -> bil { kembali 0 }",
+            crate::kompilasi::OpsiMuat::default(),
+        )
+        .unwrap_or_else(|_| panic!("program uji harus sah"));
+        let mut isi = ir(&p, true, 0);
+        let mut harap = Vec::new();
+        for n in ["A", "B", "C", "D", "E", "F", "G", "H"] {
+            let jenis = match p.sema.struk.contains_key(n) {
+                true => "struk",
+                false => "enum",
+            };
+            let (ukuran, _) = p.sema.ukuran(&crate::sintaks::ast::Ty::Nama(n.into()));
+            harap.push((format!("%{jenis}.{n}"), ukuran, true));
+            for (i, m) in p
+                .sema
+                .enumerasi
+                .get(n)
+                .iter()
+                .flat_map(|e| e.muatan.iter().enumerate())
+            {
+                if !m.is_empty() {
+                    let ruang = p.sema.kata_muatan(n) * 8;
+                    harap.push((format!("%muatan.{n}.{i}"), ruang, false));
+                }
+            }
+        }
+        for (i, (t, _, _)) in harap.iter().enumerate() {
+            isi.push_str(&format!(
+                "define i64 @ukur{i}() {{\n  ret i64 ptrtoint ({t}* getelementptr ({t}, {t}* null, i32 1) to i64)\n}}\n"
+            ));
+        }
+        let dir = tmp::TempDir::baru("nusa-ukuran").unwrap();
+        let berkas = dir.path().join("ukuran.ll");
+        std::fs::write(&berkas, isi).unwrap();
+        let o = Command::new(opt)
+            .args(["-S", "-O1", &format!("--data-layout={tata}")])
+            .arg(&berkas)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let teks = String::from_utf8_lossy(&o.stdout);
+        for (i, (t, ukuran, tepat)) in harap.iter().enumerate() {
+            let badan = teks.split(&format!("@ukur{i}()")).nth(1).unwrap();
+            let llvm: u64 = badan
+                .split("ret i64 ")
+                .nth(1)
+                .and_then(|s| s.lines().next())
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or_else(|| panic!("{t}: {}", &badan[..120]));
+            assert!(
+                llvm == *ukuran || !tepat && llvm < *ukuran,
+                "{t}: LLVM {llvm} byte, `Sema` {ukuran}"
+            );
+        }
+    }
+
     #[test]
     fn kunci_runtime_stabil_dan_peka_kompiler() {
         let a = kunci_runtime(Path::new("/usr/bin/cc"));

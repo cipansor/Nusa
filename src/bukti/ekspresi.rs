@@ -26,11 +26,7 @@ impl Vc<'_> {
     /// logika, dan enumerasi tanpa muatan (nomor varian).
     fn termodel(&self, t: &Ty) -> bool {
         match t {
-            Ty::Nama(n) => self
-                .sema
-                .enumerasi
-                .get(n)
-                .is_some_and(|e| e.muatan.is_empty()),
+            Ty::Nama(n) => self.sema.enumerasi.get(n).is_some_and(|e| !e.bermuatan),
             lain => yg_bulat(lain) || bool_ty(lain),
         }
     }
@@ -625,7 +621,7 @@ impl Vc<'_> {
                 varian,
                 muatan,
             } => {
-                if let Some(m) = muatan {
+                for m in muatan {
                     self.eks(m, j);
                     self.lewat.get_or_insert_with(|| {
                         "konstruksi enumerasi bermuatan belum dimodelkan oleh verifier".into()

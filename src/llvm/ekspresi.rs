@@ -202,10 +202,7 @@ impl<'a> Codegen<'a> {
                 enumerasi,
                 varian,
                 muatan,
-            } => {
-                let muatan = muatan.as_ref().map(|m| self.ekspresi(m));
-                self.buat_varian(enumerasi, varian, muatan)
-            }
+            } => self.varian_baru(enumerasi, varian, muatan),
             ExprKind::Ulang { nilai, n } => self.larik_ulang(nilai, *n, t),
             ExprKind::ArrayLit(isi) => {
                 if let Some(v) = self.literal_global(e, &t) {
@@ -223,6 +220,7 @@ impl<'a> Codegen<'a> {
                     self.alloca(&at)
                 };
                 for (i, x) in isi.iter().enumerate() {
+                    let (mulai, sisa) = (self.ctx.slot_pakai.len(), self.ctx.sisa.len());
                     let v = self.ekspresi_lihat(x);
                     let ep = self.tmp();
                     self.emit(&format!(
@@ -230,6 +228,11 @@ impl<'a> Codegen<'a> {
                         ep, at, at, p, i
                     ));
                     self.simpan(&ep, &el, &v.reg);
+                    // Slot sementaranya dipakai lagi oleh elemen berikutnya,
+                    // kecuali masih ditunjuk titipan.
+                    if self.ctx.sisa.len() == sisa {
+                        self.lepas_sementara(mulai);
+                    }
                 }
                 let r = self.lihat(&p, &t);
                 Val { reg: r, ty: t }

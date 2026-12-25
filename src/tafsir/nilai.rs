@@ -43,7 +43,8 @@ pub(crate) enum Nilai {
     Varian {
         nama: Rc<str>,
         indeks: usize,
-        muatan: Option<Box<Nilai>>,
+        /// Dibagi antarklon seperti `Struk::medan`.
+        muatan: Option<Rc<Vec<Nilai>>>,
     },
     /// Pinjaman seluruh variabel.
     Ref(Sel),
@@ -59,6 +60,8 @@ pub(crate) enum Nilai {
 pub(crate) enum Proyeksi {
     Medan(usize),
     Indeks(i64),
+    /// Muatan ke-sekian dari varian yang sedang tersimpan.
+    Muatan(usize),
 }
 
 #[derive(Clone)]
@@ -95,19 +98,34 @@ pub(crate) fn salin(v: &Nilai) -> Nilai {
         } => Nilai::Varian {
             nama: nama.clone(),
             indeks: *indeks,
-            muatan: muatan.as_ref().map(|m| Box::new(salin(m))),
+            // Tanpa agregat di dalamnya, muatan cukup dibagi: isinya hanya
+            // berubah lewat `Rc::make_mut`.
+            muatan: muatan.as_ref().map(|m| match m.iter().any(agregat) {
+                true => Rc::new(m.iter().map(salin).collect()),
+                false => m.clone(),
+            }),
         },
         lain => lain.clone(),
     }
+}
+
+/// Nilai yang dapat memuat larik, jadi salinannya harus disalin dalam.
+fn agregat(v: &Nilai) -> bool {
+    matches!(
+        v,
+        Nilai::Larik(_)
+            | Nilai::Struk { .. }
+            | Nilai::Varian {
+                muatan: Some(_),
+                ..
+            }
+    )
 }
 
 /// Jadikan `v` nilai baru yang tidak berbagi larik dengan nilai lain, seperti
 /// [`salin`], tetapi tanpa menyalin larik/struk yang memang tidak dipegang
 /// siapa pun lagi (literal, hasil fungsi).
 pub(crate) fn miliki(v: &mut Nilai) {
-    fn agregat(v: &Nilai) -> bool {
-        matches!(v, Nilai::Larik(_) | Nilai::Struk { .. })
-    }
     let sendiri = match v {
         Nilai::Larik(d) => match Rc::get_mut(d) {
             Some(isi) => {
@@ -120,7 +138,10 @@ pub(crate) fn miliki(v: &mut Nilai) {
             }
             None => false,
         },
-        Nilai::Struk { medan, .. } => match Rc::get_mut(medan) {
+        Nilai::Struk { medan: isi, .. }
+        | Nilai::Varian {
+            muatan: Some(isi), ..
+        } => match Rc::get_mut(isi) {
             Some(isi) => {
                 isi.iter_mut().filter(|m| agregat(m)).for_each(miliki);
                 true

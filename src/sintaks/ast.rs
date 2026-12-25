@@ -1,7 +1,5 @@
 //! Pohon sintaks abstrak bahasa NUSA.
 
-use std::collections::HashMap;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Span {
     pub baris: u32,
@@ -188,8 +186,9 @@ impl Expr {
             | ExprKind::Sebagai { nilai: a, .. }
             | ExprKind::Ulang { nilai: a, .. } => a.tanpa_panggilan(),
             ExprKind::StrukLit { medan, .. } => medan.iter().all(|(_, m)| m.tanpa_panggilan()),
-            ExprKind::Varian { muatan, .. } => muatan.iter().all(|m| m.tanpa_panggilan()),
-            ExprKind::ArrayLit(isi) => isi.iter().all(Expr::tanpa_panggilan),
+            ExprKind::Varian { muatan: isi, .. } | ExprKind::ArrayLit(isi) => {
+                isi.iter().all(Expr::tanpa_panggilan)
+            }
         }
     }
 
@@ -254,7 +253,7 @@ impl Expr {
             } => ExprKind::Varian {
                 enumerasi: enumerasi.clone(),
                 varian: varian.clone(),
-                muatan: kotak_opsi(muatan),
+                muatan: muatan.iter().map(Expr::salin).collect(),
             },
             ExprKind::ArrayLit(isi) => ExprKind::ArrayLit(isi.iter().map(Expr::salin).collect()),
             ExprKind::Ulang { nilai, n } => ExprKind::Ulang {
@@ -356,7 +355,9 @@ impl Expr {
             | ExprKind::Alamat { dasar: a, .. }
             | ExprKind::Sebagai { nilai: a, .. }
             | ExprKind::Ulang { nilai: a, .. } => a.telusuri_dangkal(f, blok),
-            ExprKind::Panggil { args, .. } | ExprKind::ArrayLit(args) => {
+            ExprKind::Panggil { args, .. }
+            | ExprKind::ArrayLit(args)
+            | ExprKind::Varian { muatan: args, .. } => {
                 args.iter().for_each(|x| x.telusuri_dangkal(f, blok))
             }
             ExprKind::StrukLit { medan, .. } => {
@@ -370,9 +371,6 @@ impl Expr {
             ExprKind::Cocok(p) => {
                 p.nilai.telusuri_dangkal(f, blok);
                 p.blok().for_each(blok);
-            }
-            ExprKind::Varian { muatan, .. } => {
-                muatan.iter().for_each(|m| m.telusuri_dangkal(f, blok))
             }
         }
     }
@@ -422,7 +420,7 @@ pub enum ExprKind {
     Varian {
         enumerasi: String,
         varian: String,
-        muatan: Option<Box<Expr>>,
+        muatan: Vec<Expr>,
     },
     ArrayLit(Vec<Expr>),
     /// `[nilai; n]`: `nilai` dievaluasi sekali lalu disalin `n` kali.
@@ -657,8 +655,11 @@ impl Stmt {
 
 #[derive(Debug)]
 pub struct Kasus {
+    pub id: u32,
     pub varian: String,
-    pub ikat: Option<String>,
+    /// Nama untuk tiap muatan, `None` untuk `_`. Kosong bila polanya tidak
+    /// menyebut muatan sama sekali (`kasus A`).
+    pub ikat: Vec<Option<String>>,
     pub badan: Block,
     pub span: Span,
 }
@@ -696,9 +697,14 @@ pub struct Struk {
 pub struct Enumerasi {
     pub nama: String,
     pub berkas: String,
-    pub varian: Vec<String>,
-    /// Tipe muatan tiap varian; varian tanpa muatan tidak ada di peta ini.
-    pub muatan: HashMap<String, Ty>,
+    pub varian: Vec<Varian>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Varian {
+    pub nama: String,
+    pub muatan: Vec<Ty>,
     pub span: Span,
 }
 

@@ -103,6 +103,21 @@ impl Pengurai<'_> {
         b
     }
 
+    /// Nama-nama di `kasus Pindah(x, _, y)` sesudah `(`. `false` bila polanya
+    /// rusak (sudah dilaporkan).
+    fn ikatan_muatan(&mut self, ikat: &mut Vec<Option<String>>) -> bool {
+        while !self.makan(&Tok::RPar) {
+            let Some((n, _)) = self.harap_ident("nama ikatan muatan") else {
+                return false;
+            };
+            ikat.push((n != "_").then_some(n));
+            if !self.makan(&Tok::Koma) {
+                return self.harap(Tok::RPar, "akhir ikatan muatan").is_some();
+            }
+        }
+        true
+    }
+
     /// `jika …` atau `cocok …` di tempat yang memerlukan nilai. Diurai persis
     /// seperti pernyataannya, lalu ekspresi terakhir tiap cabangnya menjadi
     /// nilai cabang itu.
@@ -442,20 +457,13 @@ impl Pengurai<'_> {
                             Some(x) => x,
                             None => break,
                         };
-                        let mut ikat = None;
-                        if self.makan(&Tok::LPar) && !self.makan(&Tok::RPar) {
-                            let Some((n, _)) = self.harap_ident("nama ikatan muatan") else {
-                                break;
-                            };
-                            if n != "_" {
-                                ikat = Some(n);
-                            }
-                            if self.harap(Tok::RPar, "akhir ikatan muatan").is_none() {
-                                break;
-                            }
+                        let mut ikat = Vec::new();
+                        if self.makan(&Tok::LPar) && !self.ikatan_muatan(&mut ikat) {
+                            break;
                         }
                         let b = self.isi_kasus();
                         kasus.push(Kasus {
+                            id: self.id_baru(),
                             varian: nama,
                             ikat,
                             badan: b,

@@ -74,6 +74,72 @@ impl Pemeriksa<'_> {
         t
     }
 
+    /// `Enumerasi::Varian(muatan, …)`.
+    fn varian(&mut self, span: Span, enumerasi: &str, varian: &str, muatan: &[Expr]) -> Ty {
+        let info = self.s.enumerasi.get(enumerasi).cloned();
+        let posisi = info.as_ref().and_then(|e| e.posisi(varian));
+        let tipe: &[Ty] = match &info {
+            Some(e) => e.muatan_varian(varian),
+            None => &[],
+        };
+        match (&info, posisi) {
+            (None, _) => self.galat(
+                span,
+                format!("enumerasi `{}` belum dideklarasikan", enumerasi),
+                "E0348",
+            ),
+            (Some(e), None) => self.galat(
+                span,
+                format!(
+                    "enumerasi `{}` tidak punya varian `{}` (varian: {})",
+                    enumerasi,
+                    varian,
+                    daftar_ringkas(e.varian.iter().map(String::as_str))
+                ),
+                "E0347",
+            ),
+            _ if tipe.is_empty() && !muatan.is_empty() => self.galat(
+                muatan[0].span,
+                format!("varian `{}` tidak punya muatan", varian),
+                "E0388",
+            ),
+            _ if tipe.len() != muatan.len() => self.galat(
+                span,
+                format!(
+                    "varian `{}` memerlukan {}, {}",
+                    varian,
+                    sebutan_muatan(tipe),
+                    match muatan.len() {
+                        0 => "tetapi tidak diberi".to_string(),
+                        n => format!("tetapi diberi {}", n),
+                    }
+                ),
+                "E0387",
+            ),
+            _ => {}
+        }
+        for (i, m) in muatan.iter().enumerate() {
+            let harap = tipe.get(i);
+            let t = self.eks(m, harap);
+            if let Some(h) = harap.filter(|h| **h != t) {
+                self.galat(
+                    m.span,
+                    format!(
+                        "muatan varian `{}` harus `{}`, bukan `{}`",
+                        varian,
+                        h.sebutan(),
+                        t.sebutan()
+                    ),
+                    "E0303",
+                );
+            }
+        }
+        match info {
+            Some(_) => Ty::Nama(enumerasi.to_string()),
+            None => Ty::Kosong,
+        }
+    }
+
     /// Tipe yang punya bentuk teks (`x sebagai teks`): sama dengan yang dapat
     /// dicetak `cetak`, dengan keluaran yang sama pula.
     pub(super) fn dapat_diteks(&self, t: &Ty) -> bool {
@@ -222,13 +288,6 @@ impl Pemeriksa<'_> {
                                     tb.sebutan()
                                 ),
                                 "E0325",
-                            );
-                        }
-                        if self.s.mengandung_enum_bermuatan(&ta) {
-                            self.galat(
-                                e.span,
-                                "perbandingan `==`/`!=` untuk tipe yang mengandung enumerasi bermuatan belum didukung; gunakan `cocok` atau bandingkan medannya".into(),
-                                "E0389",
                             );
                         }
                         Ty::Log
@@ -719,73 +778,7 @@ impl Pemeriksa<'_> {
                 enumerasi,
                 varian,
                 muatan,
-            } => match self.s.enumerasi.get(enumerasi).cloned() {
-                Some(info) => {
-                    if !info.varian.contains(varian) {
-                        self.galat(
-                            e.span,
-                            format!(
-                                "enumerasi `{}` tidak punya varian `{}` (varian: {})",
-                                enumerasi,
-                                varian,
-                                info.varian.join(", ")
-                            ),
-                            "E0347",
-                        );
-                        if let Some(m) = muatan {
-                            self.eks(m, None);
-                        }
-                    } else {
-                        match (info.muatan.get(varian), muatan) {
-                            (Some(pt), Some(m)) => {
-                                let t = self.eks(m, Some(pt));
-                                if t != *pt {
-                                    self.galat(
-                                        m.span,
-                                        format!(
-                                            "muatan varian `{}` harus `{}`, bukan `{}`",
-                                            varian,
-                                            pt.sebutan(),
-                                            t.sebutan()
-                                        ),
-                                        "E0303",
-                                    );
-                                }
-                            }
-                            (Some(pt), None) => self.galat(
-                                e.span,
-                                format!(
-                                    "varian `{}` memerlukan muatan bertipe `{}`",
-                                    varian,
-                                    pt.sebutan()
-                                ),
-                                "E0387",
-                            ),
-                            (None, Some(m)) => {
-                                self.eks(m, None);
-                                self.galat(
-                                    m.span,
-                                    format!("varian `{}` tidak punya muatan", varian),
-                                    "E0388",
-                                );
-                            }
-                            (None, None) => {}
-                        }
-                    }
-                    Ty::Nama(enumerasi.clone())
-                }
-                None => {
-                    if let Some(m) = muatan {
-                        self.eks(m, None);
-                    }
-                    self.galat(
-                        e.span,
-                        format!("enumerasi `{}` belum dideklarasikan", enumerasi),
-                        "E0348",
-                    );
-                    Ty::Kosong
-                }
-            },
+            } => self.varian(e.span, enumerasi, varian, muatan),
             ExprKind::ArrayLit(isi) => {
                 let harap_elemen = match harap {
                     Some(Ty::Array(t, _)) => Some((**t).clone()),
@@ -896,5 +889,15 @@ pub(super) fn nilai_muat(t: &Ty, v: i64) -> bool {
         Ty::Nat8 => v >= 0 && v <= u8::MAX as i64,
         Ty::Huruf => v >= 0 && v <= u8::MAX as i64,
         _ => false,
+    }
+}
+
+/// "muatan `bil`" atau "2 muatan (`bil`, `teks`)" untuk pesan galat.
+pub(super) fn sebutan_muatan(t: &[Ty]) -> String {
+    let nama: Vec<String> = t.iter().map(|t| format!("`{}`", t.sebutan())).collect();
+    let daftar = daftar_ringkas(nama.iter().map(String::as_str));
+    match t.len() {
+        1 => format!("muatan {}", daftar),
+        n => format!("{} muatan ({})", n, daftar),
     }
 }

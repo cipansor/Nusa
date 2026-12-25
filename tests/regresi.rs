@@ -406,23 +406,6 @@ fungsi utama() -> bil { ubah e: E = E::B(1); kembali 0 }
         "E0388",
     );
     periksa(
-        "muatan-sama",
-        r#"
-enumerasi E { A(bil), B }
-fungsi utama() -> bil { cetak(E::A(1) == E::A(1)); kembali 0 }
-"#,
-        "E0389",
-    );
-    periksa(
-        "muatan-takdidukung",
-        r#"
-struk S { x: bil }
-enumerasi E { A(S), B }
-fungsi utama() -> bil { kembali 0 }
-"#,
-        "E0386",
-    );
-    periksa(
         "muatan-ikat-salah",
         r#"
 enumerasi E { A(bil), B }
@@ -433,14 +416,6 @@ fungsi utama() -> bil {
 }
 "#,
         "E0390",
-    );
-    periksa(
-        "muatan-ganda",
-        r#"
-enumerasi E { A(bil, bil), B }
-fungsi utama() -> bil { kembali 0 }
-"#,
-        "E0391",
     );
     periksa(
         "muatan-pinjaman",
@@ -462,34 +437,20 @@ fungsi utama() -> bil { kembali 0 }
 }
 
 #[test]
-fn enum_bermuatan_tidak_menyalin_dan_kesetaraan_bersarang_ditolak() {
+fn enum_pemilik_heap_tidak_menyalin() {
     periksa(
         "muatan-tidak-salin",
         r#"
-enumerasi E { A(bil), B }
+enumerasi E { A(Daftar<bil>), B }
 fungsi pakai(e: E) -> bil { kembali 1 }
 fungsi utama() -> bil {
-    ubah e: E = E::A(1);
+    ubah e: E = E::A(daftar());
     cetak(pakai(e));
     cetak(pakai(e));
     kembali 0
 }
 "#,
         "E0320",
-    );
-    periksa(
-        "kesetaraan-struk-muatan",
-        r#"
-struk S { p: P }
-enumerasi P { Nilai(pecah), Kosong }
-fungsi utama() -> bil {
-    ubah a: S = S { p: P::Nilai(0.0) };
-    ubah b: S = S { p: P::Nilai(0.0) };
-    cetak(a == b)
-    kembali 0
-}
-"#,
-        "E0389",
     );
 }
 
@@ -540,10 +501,10 @@ fn cabang_cocok_eksklusif_boleh_memindahkan_nilai_yang_sama() {
         "cocok-eksklusif",
         r#"
 enumerasi Rute { Kiri, Kanan }
-enumerasi Pesan { A(bil), B }
+enumerasi Pesan { A(Daftar<bil>), B }
 fungsi pakai(p: Pesan) -> bil { kembali 1 }
 fungsi utama() -> bil {
-    ub pesan: Pesan = Pesan::A(1);
+    ub pesan: Pesan = Pesan::A(daftar());
     ub r: Rute = Rute::Kiri;
     cocok r {
         kasus Kiri { cetak(pakai(pesan)) }
@@ -558,10 +519,10 @@ fungsi utama() -> bil {
         "cocok-eksklusif-pakai-lagi",
         r#"
 enumerasi Rute { Kiri, Kanan }
-enumerasi Pesan { A(bil), B }
+enumerasi Pesan { A(Daftar<bil>), B }
 fungsi pakai(p: Pesan) -> bil { kembali 1 }
 fungsi utama() -> bil {
-    ub pesan: Pesan = Pesan::A(1);
+    ub pesan: Pesan = Pesan::A(daftar());
     ub r: Rute = Rute::Kiri;
     cocok r {
         kasus Kiri { cetak(pakai(pesan)) }
@@ -580,13 +541,13 @@ fn cocok_di_loop_tidak_boleh_memindahkan_nilai_luar() {
     periksa(
         "cocok-loop-pindah",
         r#"
-enumerasi E { A(bil), B }
+enumerasi E { A(Daftar<bil>), B }
 struk S { p: E }
 fungsi utama() -> bil {
-    ubah s: S = S { p: E::A(7) };
+    ubah s: S = S { p: E::A(daftar()) };
     untuk i dalam 0..2 {
         cocok s.p {
-            kasus A(n) { cetak(n) }
+            kasus A(d) { cetak(panjang(d)) }
             kasus B { cetak(0) }
         }
     }
@@ -2432,17 +2393,17 @@ fn pindah_di_cabang_henti_terbawa_keluar_loop() {
     periksa(
         "pindah-cabang-henti",
         r#"
-enumerasi E { A(bil), B }
+enumerasi E { A(Daftar<bil>), B }
 enumerasi Rute { Kiri, Kanan }
 struk S { p: E }
 fungsi utama() -> bil {
-    ubah s: S = S { p: E::A(7) };
+    ubah s: S = S { p: E::A(daftar()) };
     ub r: Rute = Rute::Kiri;
     untuk i dalam 0..2 {
         cocok r {
             kasus Kiri {
                 cocok s.p {
-                    kasus A(n) { cetak(n) }
+                    kasus A(d) { cetak(panjang(d)) }
                     kasus B { cetak(0) }
                 }
                 jika i == 0 { henti }
@@ -2452,7 +2413,7 @@ fungsi utama() -> bil {
         }
     }
     cocok s.p {
-        kasus A(n) { cetak(n) }
+        kasus A(d) { cetak(panjang(d)) }
         kasus B { cetak(0) }
     }
     kembali 0

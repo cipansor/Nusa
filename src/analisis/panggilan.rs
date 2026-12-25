@@ -70,7 +70,7 @@ impl Pemeriksa<'_> {
         }
         let elemen = match &tempat.ty {
             Ty::Daftar(t) => (**t).clone(),
-            Ty::Ref { ubah: true, dalam } => match &**dalam {
+            Ty::Ref { dalam, .. } => match &**dalam {
                 Ty::Daftar(t) => (**t).clone(),
                 _ => {
                     self.galat(

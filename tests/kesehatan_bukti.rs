@@ -72,6 +72,8 @@ struk Sx { a: [bil; 3], d: Daftar<bil> }
 fungsi bs() -> Sx { kembali Sx { a: [1,2,3], d: daftar() } }
 fungsi satu1(x: &ubah bil) { }
 enumerasi W { A, B, C }
+enumerasi V { V0, V1(bil, [bil; 3]), V2(Daftar<bil>) }
+fungsi naik(v: &ubah V) -> bil { cocok v { kasus V1(_, a) { a[0] = 100 } kasus V2(d) { d.tambah(1) } lainnya { } } kembali 0 }
 fungsi lima(x: bil) -> log jamin x == 5 { jika x != 5 { gagal("bukan lima"); } kembali benar }
 fungsi buatd() -> Daftar<bil> { ubah d: Daftar<bil> = daftar(); d.tambah(4); kembali d }
 fungsi potong(x: [bil]) -> [bil] { kembali x }
@@ -94,6 +96,10 @@ fungsi panjangi(x: &ubah N) -> bil { x.t += "abc"; kembali 0 }
 /// dievaluasi, `henti`, badan loop yang diabaikan, atau bayangan nama.
 const PELANGGAR: &[&str] = &[
     r#"cetak("x" sebagai bil)"#,
+    r#"tetap v = V::V1(1, [2; 3]); tegas v != V::V1(1, [2; 3])"#,
+    r#"tetap v = V::V1(b[2], [2; 3]); cetak(v)"#,
+    r#"ubah v = V::V1(1, [0; 3]); tetap n = naik(&ubah v); cocok v { kasus V1(_, a) -> cetak(b[a[0] + n]), lainnya -> { } }"#,
+    r#"ubah v = V::V2(daftar()); tetap n = naik(&ubah v); cocok &v { kasus V2(d) -> cetak(b[panjang(d) + 1 + n]), lainnya -> { } }"#,
     r#"tetap s = baca_berkas("Cargo.toml"); cetak(b[panjang(s)])"#,
     r#"tetap s = baca_berkas("Cargo.toml"); tetap t = baca_berkas("LICENSE"); tegas panjang(s) == panjang(t)"#,
     r#"tetap s = baca_berkas("/dev/null"); cetak(s[0])"#,

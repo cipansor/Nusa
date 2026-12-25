@@ -206,14 +206,19 @@ impl<'a> Mesin<'a> {
 
     /// Isi kasus yang cocok dengan `nilai`, sesudah muatannya diikat.
     pub(super) fn pilih_kasus<'k, B>(&mut self, nilai: &E, k: &'k Kasus<B>) -> Hasil<&'k B> {
-        let Nilai::Varian { indeks, muatan, .. } = self.eks(nilai)? else {
+        let asal = self.eks(nilai)?;
+        let rujukan = match &asal {
+            Nilai::Ref(_) | Nilai::RefTempat(_) => Some(asal.clone()),
+            _ => None,
+        };
+        let Nilai::Varian { indeks, muatan, .. } = self.ikut_ref(asal)? else {
             return Err(self.mati("`cocok` memerlukan nilai enumerasi"));
         };
         let kasus = k.tabel.get(indeks).and_then(|i| *i);
         match kasus.and_then(|i| k.isi.get(i as usize)) {
             Some((ikat, isi)) => {
-                if let (Some(slot), Some(m)) = (ikat, &muatan) {
-                    self.ikat(*slot, salin(m));
+                if let (false, Some(m)) = (ikat.is_empty(), muatan) {
+                    self.ikat_muatan(ikat, m, rujukan, k.akar)?;
                 }
                 Ok(isi)
             }
@@ -222,6 +227,48 @@ impl<'a> Mesin<'a> {
                 None => Err(self.mati("tidak ada `kasus` yang cocok")),
             },
         }
+    }
+
+    #[inline(never)]
+    fn ikat_muatan(
+        &mut self,
+        ikat: &[IkatMuatan],
+        mut muatan: Rc<Vec<Nilai>>,
+        rujukan: Option<Nilai>,
+        akar: Option<u32>,
+    ) -> Hasil<()> {
+        if let (Some(s), true) = (akar, ikat.iter().any(|i| i.cara == Ikatan::Pindah)) {
+            // Variabelnya tidak dapat dipakai lagi sebelum diisi ulang.
+            self.tulis_var(s, Nilai::Kosong)?;
+        }
+        for i in ikat {
+            let v = match (i.cara, &rujukan) {
+                (Ikatan::Rujuk { ubah: true }, Some(r)) => {
+                    let mut t = match r {
+                        Nilai::Ref(s) => TempatRef {
+                            akar: s.clone(),
+                            proyeksi: Vec::new(),
+                        },
+                        Nilai::RefTempat(t) => t.clone(),
+                        _ => return Err(self.mati("`cocok` memerlukan rujukan")),
+                    };
+                    t.proyeksi.push(Proyeksi::Muatan(i.indeks));
+                    Nilai::RefTempat(t)
+                }
+                (cara, _) => match muatan.get(i.indeks) {
+                    Some(m) if cara == Ikatan::Salin => salin(m),
+                    Some(m) if cara != Ikatan::Pindah => m.clone(),
+                    // Diambil bila tidak ada pemegang lain.
+                    Some(_) => match Rc::get_mut(&mut muatan) {
+                        Some(isi) => std::mem::replace(&mut isi[i.indeks], Nilai::Kosong),
+                        None => muatan[i.indeks].clone(),
+                    },
+                    None => Nilai::Kosong,
+                },
+            };
+            self.ikat(i.slot, v);
+        }
+        Ok(())
     }
 
     // ---- penyajian REPL --------------------------------------------------

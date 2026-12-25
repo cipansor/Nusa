@@ -8,6 +8,7 @@
 //! hash per ekspresi.
 
 use super::nilai::{Proyeksi, Teks};
+use crate::analisis::Ikatan;
 use crate::pustaka::Pustaka;
 use crate::sintaks::ast::Ty;
 use crate::sistem::Sistem;
@@ -255,7 +256,7 @@ pub(crate) enum E {
     Varian {
         nama: Rc<str>,
         indeks: usize,
-        muatan: Option<Box<E>>,
+        muatan: Box<[E]>,
     },
     Larik(Box<[E]>),
     /// `[nilai; n]`.
@@ -459,9 +460,19 @@ pub(crate) enum S {
 pub(crate) struct Kasus<B> {
     /// Indeks varian → indeks `isi`.
     pub tabel: Box<[Option<u32>]>,
-    /// Slot ikatan muatan dan isi tiap kasus.
-    pub isi: Box<[(Option<u32>, B)]>,
+    /// Ikatan muatan dan isi tiap kasus.
+    pub isi: Box<[(Box<[IkatMuatan]>, B)]>,
     pub lainnya: Option<B>,
+    /// Variabel yang dicocokkan. Dikosongkan bila muatannya berpindah,
+    /// supaya penerimanya menjadi pemegang tunggal.
+    pub akar: Option<u32>,
+}
+
+/// `kasus A(x)`: muatan ke-`indeks` diikat ke `slot`.
+pub(crate) struct IkatMuatan {
+    pub slot: u32,
+    pub indeks: usize,
+    pub cara: Ikatan,
 }
 
 pub(crate) type Blok = Box<[S]>;

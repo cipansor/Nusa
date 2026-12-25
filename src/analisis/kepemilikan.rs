@@ -10,17 +10,69 @@ impl Pemeriksa<'_> {
     pub(super) fn cabang(
         &mut self,
         dasar: &Tanda,
-        b: &Block,
-        ikat: Option<(&str, Ty)>,
+        c: &Cabang,
         gabungan: &mut Option<Delta>,
         nilai: Option<&mut NilaiCabang>,
     ) {
-        self.blok_ikat(b, ikat, nilai);
-        let akhir = alur_blok(b).jatuh.then(|| self.ctx.kd.rekam(dasar));
+        if let Some(e) = c.pindah {
+            self.pindahkan_muatan(e);
+        }
+        self.masuk();
+        if let Some((t, ubah, span)) = &c.pinjam {
+            let pinjaman = Pinjaman {
+                ubah: *ubah,
+                oleh: Some("`cocok`".into()),
+                jalur: t.jalur.clone(),
+                kedalaman: self.kedalaman(),
+            };
+            self.dorong_pinjaman(t.id, &t.akar, pinjaman, *span);
+        }
+        for (nama, ty) in &c.ikat {
+            if self.ctx.kd.ada_di_lingkup_ini(nama) {
+                self.galat(
+                    c.span,
+                    format!("`{}` mengikat dua muatan pada pola yang sama", nama),
+                    "E0305",
+                );
+            }
+            self.deklarasi_var(nama, ty.clone(), false);
+        }
+        self.badan(c.blok, nilai);
+        self.keluar();
+        let akhir = alur_blok(c.blok).jatuh.then(|| self.ctx.kd.rekam(dasar));
         self.ctx.kd.kembali(dasar);
         if let Some(d) = akhir {
             self.gabung_hasil(gabungan, d);
         }
+    }
+
+    /// Muatan di tempat `e` berpindah ke ikatan `kasus`, jadi `e` tidak dapat
+    /// dipakai lagi. Nilai sementara tidak perlu ditandai.
+    fn pindahkan_muatan(&mut self, e: &Expr) {
+        let Some(t) = self.tempat(e) else {
+            return;
+        };
+        let sebutan = sebutan_tempat(&t.akar, &t.jalur);
+        if t.lewat_ref {
+            self.galat_saran(
+                e.span,
+                format!(
+                    "muatan `{}` tidak dapat dipindahkan keluar dari pinjaman",
+                    sebutan
+                ),
+                "E0377",
+                format!("cocokkan rujukannya: `cocok &{} {{ … }}`", sebutan),
+            );
+            return;
+        }
+        if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
+            self.galat(
+                e.span,
+                format!("tidak dapat memindahkan `{}` selama ada {}", sebutan, p),
+                "E0331",
+            );
+        }
+        self.tandai_pindah(&t.akar, &t.jalur, e.span);
     }
 
     /// Gabungkan keadaan akhir satu jalan alur. Keadaan sekarang harus

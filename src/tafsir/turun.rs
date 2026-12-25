@@ -349,10 +349,19 @@ impl<'a> Penurun<'a> {
                 lainnya,
                 ..
             } => {
-                let e = self.eks(nilai);
+                let e = self.nilai_cocok(nilai);
                 let kasus = self.kasus(nilai, kasus, lainnya.as_ref(), |t, b| t.stmts(&b.stmts));
                 S::Cocok { nilai: e, kasus }
             }
+        }
+    }
+
+    /// Nilai yang dicocokkan. Rujukan `&ubah` dibiarkan sebagai rujukan,
+    /// karena ikatan muatannya merujuk tempat yang sama.
+    fn nilai_cocok(&mut self, nilai: &'a Expr) -> E {
+        match self.tipe(nilai) {
+            Ty::Ref { ubah: true, .. } => self.simpan(nilai),
+            _ => self.eks(nilai),
         }
     }
 
@@ -379,9 +388,27 @@ impl<'a> Penurun<'a> {
                 t.get_or_insert(i as u32);
             }
         }
-        let mut turun = |t: &mut Self, ikat: Option<&'a str>, b: &'a ast::Block| {
+        let akar = match &nilai.kind {
+            ExprKind::Var(n) if !matches!(ty, Ty::Ref { .. }) => self.cari(n),
+            _ => None,
+        };
+        let mut turun = |t: &mut Self, k: Option<&'a ast::Kasus>, b: &'a ast::Block| {
             t.masuk();
-            let ikat = ikat.map(|n| t.slot_baru(n));
+            let muatan = match (k, varian) {
+                (Some(k), Some(e)) => e.muatan_varian(&k.varian),
+                _ => &[],
+            };
+            let nama = k.iter().flat_map(|k| &k.ikat).enumerate();
+            let ikat: Box<[IkatMuatan]> = nama
+                .zip(muatan)
+                .filter_map(|((indeks, n), m)| {
+                    Some(IkatMuatan {
+                        slot: t.slot_baru(n.as_deref()?),
+                        indeks,
+                        cara: t.sema.ikatan(&ty, k?.id, m),
+                    })
+                })
+                .collect();
             let isi = isi(t, b);
             t.keluar();
             (ikat, isi)
@@ -390,9 +417,10 @@ impl<'a> Penurun<'a> {
             tabel: tabel.into(),
             isi: kasus
                 .iter()
-                .map(|k| turun(self, k.ikat.as_deref(), &k.badan))
+                .map(|k| turun(self, Some(k), &k.badan))
                 .collect(),
             lainnya: lainnya.map(|b| turun(self, None, b).1),
+            akar,
         }
     }
 
@@ -427,7 +455,7 @@ impl<'a> Penurun<'a> {
                 }
             }
             ExprKind::Cocok(p) => {
-                let nilai = self.eks(&p.nilai);
+                let nilai = self.nilai_cocok(&p.nilai);
                 let kasus = self.kasus(&p.nilai, &p.kasus, p.lainnya.as_ref(), cabang);
                 S::Cocok { nilai, kasus }
             }
@@ -666,7 +694,7 @@ impl<'a> Penurun<'a> {
                 E::Varian {
                     nama: self.rc(enumerasi),
                     indeks,
-                    muatan: muatan.as_ref().map(|m| Box::new(self.eks(m))),
+                    muatan: muatan.iter().map(|m| self.simpan(m)).collect(),
                 }
             }
             ExprKind::Ulang { nilai, n } => E::Ulang(Box::new(self.simpan(nilai)), *n),
@@ -687,7 +715,7 @@ impl<'a> Penurun<'a> {
                 }))
             }
             ExprKind::Cocok(p) => {
-                let nilai = self.eks(&p.nilai);
+                let nilai = self.nilai_cocok(&p.nilai);
                 let kasus = self.kasus(&p.nilai, &p.kasus, p.lainnya.as_ref(), Self::cabang);
                 E::Cocok(Box::new(PilihCocok { nilai, kasus }))
             }

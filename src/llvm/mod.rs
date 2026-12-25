@@ -287,12 +287,7 @@ impl<'a> Codegen<'a> {
                     return b;
                 }
                 // Sema menolak siklus tipe, jadi rekursi ini berhenti.
-                let b = self
-                    .sema
-                    .struk
-                    .get(n)
-                    .map(|s| s.medan.iter().any(|(_, t)| self.perlu_bebas(t)))
-                    .unwrap_or(false);
+                let b = self.sema.isi_tipe(n).iter().any(|t| self.perlu_bebas(t));
                 self.perlu_bebas_memo.borrow_mut().insert(n.clone(), b);
                 b
             }
@@ -642,10 +637,10 @@ impl<'a> Codegen<'a> {
             }
             Ty::Nama(n) => {
                 if let Some(e) = self.sema.enumerasi.get(n) {
-                    if e.muatan.is_empty() {
-                        "i32".into()
-                    } else {
+                    if e.bermuatan {
                         format!("%enum.{}", n)
+                    } else {
+                        "i32".into()
                     }
                 } else {
                     format!("%struk.{}", n)
@@ -814,26 +809,8 @@ impl<'a> Codegen<'a> {
         // macOS, x86-64, maupun AArch64.
         m.push('\n');
         m.push_str("%teks = type { i8*, i64, i8* }\n");
-        let mut enum_muatan: Vec<String> = self
-            .sema
-            .enumerasi
-            .iter()
-            .filter(|(_, e)| !e.muatan.is_empty())
-            .map(|(n, _)| n.clone())
-            .collect();
-        enum_muatan.sort();
-        for n in enum_muatan {
-            // Kata terakhir: pemilik muatan `teks`, null untuk varian lain.
-            let pemilik = if self.berteks(&Ty::Nama(n.clone())) {
-                ", i8*"
-            } else {
-                ""
-            };
-            m.push_str(&format!(
-                "%enum.{} = type {{ i32, i64, i64{} }}\n",
-                n, pemilik
-            ));
-        }
+        let tipe_enum = self.tipe_enumerasi();
+        m.push_str(&tipe_enum);
         let mut struk_urut: Vec<(String, Arc<StrukInfo>)> = self
             .sema
             .struk
@@ -870,7 +847,7 @@ impl<'a> Codegen<'a> {
             let e = self.llty(&t);
             m.push_str(&format!("%irisan.{} = type {{ {}*, i64 }}\n", k, e));
         }
-        let enum_urut: Vec<(String, String, Vec<String>)> = self
+        let mut enum_urut: Vec<(String, String, Vec<String>)> = self
             .sema
             .enumerasi
             .iter()
@@ -882,6 +859,7 @@ impl<'a> Codegen<'a> {
                 )
             })
             .collect();
+        enum_urut.sort();
         for (_nama_enum, label, varian) in enum_urut {
             let mut isi = Vec::new();
             for v in &varian {

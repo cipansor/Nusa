@@ -29,13 +29,13 @@ pub(super) struct Sisa {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Rawat {
+pub(super) enum Rawat {
     Tahan,
     Lepas,
 }
 
 impl Rawat {
-    fn nama(self) -> &'static str {
+    pub(super) fn nama(self) -> &'static str {
         match self {
             Rawat::Tahan => "tahan",
             Rawat::Lepas => "lepas",
@@ -88,17 +88,10 @@ impl<'a> Codegen<'a> {
             Ty::Teks => true,
             Ty::Array(d, _) => self.berteks(d),
             Ty::Nama(n) => {
-                if let Some(e) = self.sema.enumerasi.get(n) {
-                    return e.muatan.values().any(|t| *t == Ty::Teks);
-                }
                 if let Some(&b) = self.berteks_memo.borrow().get(n) {
                     return b;
                 }
-                let b = self
-                    .sema
-                    .struk
-                    .get(n)
-                    .is_some_and(|s| s.medan.iter().any(|(_, t)| self.berteks(t)));
+                let b = self.sema.isi_tipe(n).iter().any(|t| self.berteks(t));
                 self.berteks_memo.borrow_mut().insert(n.clone(), b);
                 b
             }
@@ -126,7 +119,7 @@ impl<'a> Codegen<'a> {
         self.rawat(Rawat::Tahan, reg, ty);
     }
 
-    fn rawat(&mut self, op: Rawat, reg: &str, ty: &Ty) {
+    pub(super) fn rawat(&mut self, op: Rawat, reg: &str, ty: &Ty) {
         let perlu = match op {
             Rawat::Tahan => self.berteks(ty),
             Rawat::Lepas => self.perlu_rawat(ty),
@@ -167,14 +160,13 @@ impl<'a> Codegen<'a> {
                     }
                 }
             }
-            Ty::Nama(n) if self.sema.enumerasi.contains_key(n) => {
-                let p = self.tmp();
-                self.emit(&format!("{} = extractvalue %enum.{} {}, 3", p, n, reg));
-                self.emit(&format!("call void @nusa.teks.{}(i8* {})", op.nama(), p));
-            }
             Ty::Nama(n) => {
                 let t = self.llty_nilai(ty);
-                let f = self.fungsi_rawat_struk(op, n);
+                let f = if self.enum_bermuatan(n) {
+                    self.fungsi_rawat_enum(op, n)
+                } else {
+                    self.fungsi_rawat_struk(op, n)
+                };
                 self.emit(&format!("call void {}({} {})", f, t, reg));
             }
             _ => {}

@@ -8,8 +8,23 @@ use super::*;
 const UKURAN_MAKS: u64 = 8 << 20;
 
 impl Sema {
+    /// Banyak kata 64-bit yang menampung muatan varian terbesar `nama`.
+    pub fn kata_muatan(&self, nama: &str) -> u64 {
+        (self.ukuran(&Ty::Nama(nama.to_string())).0 / 8).saturating_sub(1)
+    }
+
+    /// (ukuran, perataan) nilai-nilai yang disusun berurutan, sebelum
+    /// dibulatkan ke perataannya.
+    fn susun<'t>(&self, isi: impl Iterator<Item = &'t Ty>) -> (u64, u64) {
+        isi.fold((0, 1), |(u, r), t| {
+            let (mu, mr) = self.ukuran(t);
+            let awal = u.div_ceil(mr).saturating_mul(mr);
+            (awal.saturating_add(mu), r.max(mr))
+        })
+    }
+
     /// (ukuran, perataan) `t` dalam byte pada biner 64-bit, jenuh.
-    fn ukuran(&self, t: &Ty) -> (u64, u64) {
+    pub fn ukuran(&self, t: &Ty) -> (u64, u64) {
         match t {
             Ty::Bil8 | Ty::Nat8 | Ty::Huruf | Ty::Log => (1, 1),
             Ty::Bil32 => (4, 4),
@@ -24,32 +39,28 @@ impl Sema {
                 (u.max(1).saturating_mul(*n as u64), r)
             }
             Ty::Nama(n) => {
-                if let Some(e) = self.enumerasi.get(n) {
-                    return if e.muatan.is_empty() {
-                        (4, 4)
-                    } else if e.muatan.values().any(|t| *t == Ty::Teks) {
-                        (32, 8)
-                    } else {
-                        (24, 8)
-                    };
+                if self.enumerasi.get(n).is_some_and(|e| !e.bermuatan) {
+                    return (4, 4);
                 }
                 let mut memo = self.memo_ukuran.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(&u) = memo.get(n) {
                     return u;
                 }
-                // Struk yang memuat dirinya sendiri ditolak terpisah (E0204);
+                // Tipe yang memuat dirinya sendiri ditolak terpisah (E0204);
                 // di sini cukup dipastikan penelusurannya berhenti.
                 memo.insert(n.clone(), (0, 1));
                 drop(memo);
-                let (mut u, mut r) = (0u64, 1u64);
-                if let Some(st) = self.struk.get(n) {
-                    for (_, m) in &st.medan {
-                        let (mu, mr) = self.ukuran(m);
-                        u = u.div_ceil(mr).saturating_mul(mr).saturating_add(mu);
-                        r = r.max(mr);
-                    }
-                }
-                let hasil = (u.div_ceil(r).saturating_mul(r), r);
+                let hasil = if let Some(e) = self.enumerasi.get(n) {
+                    // Nomor varian, lalu ruang untuk varian terbesar.
+                    let muatan = e.muatan.iter().map(|m| self.susun(m.iter()).0);
+                    let kata = muatan.max().unwrap_or(0).div_ceil(8);
+                    (kata.saturating_add(1).saturating_mul(8), 8)
+                } else {
+                    let medan = self.struk.get(n).map(|s| s.medan.as_slice());
+                    let isi = medan.unwrap_or_default().iter().map(|(_, t)| t);
+                    let (u, r) = self.susun(isi);
+                    (u.div_ceil(r).saturating_mul(r), r)
+                };
                 self.memo_ukuran
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -141,35 +152,15 @@ impl Sema {
             }
             let mut indeks: HashMap<String, usize> = HashMap::new();
             for (i, v) in e.varian.iter().enumerate() {
-                if indeks.contains_key(v) {
+                if indeks.contains_key(&v.nama) {
                     self.galat(
                         berkas,
-                        e.span,
-                        format!("varian `{}` ganda pada enumerasi `{}`", v, e.nama),
+                        v.span,
+                        format!("varian `{}` ganda pada enumerasi `{}`", v.nama, e.nama),
                         "E0206",
                     );
                 } else {
-                    indeks.insert(v.clone(), i);
-                }
-            }
-            // Menurut urutan varian, supaya urutan galatnya tetap.
-            for (i, v) in e.varian.iter().enumerate() {
-                let Some(t) = e.muatan.get(v).filter(|_| indeks.get(v) == Some(&i)) else {
-                    continue;
-                };
-                if !self.tipe_sah(t) {
-                    self.galat(berkas, e.span, self.pesan_tipe("muatan varian", t), "E0203");
-                } else if !Self::muatan_sah(t) {
-                    self.galat(
-                        berkas,
-                        e.span,
-                        format!(
-                            "muatan varian `{}` bertipe `{}` belum didukung; gunakan bilangan, `pecah`, `log`, `huruf`, atau `teks`",
-                            v,
-                            t.sebutan()
-                        ),
-                        "E0386",
-                    );
+                    indeks.insert(v.nama.clone(), i);
                 }
             }
             self.memo().clear();
@@ -180,9 +171,10 @@ impl Sema {
             self.enumerasi.insert(
                 e.nama.clone(),
                 Arc::new(EnumInfo {
-                    varian: e.varian.clone(),
+                    varian: e.varian.iter().map(|v| v.nama.clone()).collect(),
                     indeks,
-                    muatan: e.muatan.clone(),
+                    muatan: e.varian.iter().map(|v| v.muatan.clone()).collect(),
+                    bermuatan: e.varian.iter().any(|v| !v.muatan.is_empty()),
                 }),
             );
         }
@@ -222,25 +214,20 @@ impl Sema {
                 }
             }
         }
-        let mut dilapor: HashSet<String> = HashSet::new();
-        let mut pertama: HashMap<&str, &Struk> = HashMap::new();
-        for st in &prog.struk {
-            pertama.entry(st.nama.as_str()).or_insert(st);
+        for e in &prog.enumerasi {
+            self.periksa_muatan(e, asal(&e.berkas, berkas));
         }
-        for nama in siklus_struk(prog) {
-            if !dilapor.insert(nama.clone()) {
+        let mut dilapor: HashSet<&str> = HashSet::new();
+        for t in siklus_tipe(prog) {
+            if !dilapor.insert(t.nama) {
                 continue;
             }
-            let (span, berkas) = pertama
-                .get(nama.as_str())
-                .map(|s| (s.span, asal(&s.berkas, berkas)))
-                .unwrap_or((Span::default(), berkas));
             self.galat(
-                berkas,
-                span,
+                asal(t.berkas, berkas),
+                t.span,
                 format!(
-                    "struk `{}` ikut dalam siklus tipe (rekursi tak berujung)",
-                    nama
+                    "{} `{}` ikut dalam siklus tipe (rekursi tak berujung)",
+                    t.jenis, t.nama
                 ),
                 "E0204",
             );
@@ -346,6 +333,52 @@ impl Sema {
         }
     }
 
+    /// Muatan boleh bertipe apa saja yang memiliki isinya sendiri.
+    fn periksa_muatan(&mut self, e: &Enumerasi, berkas: &str) {
+        let mut sah = true;
+        for (v, t) in e
+            .varian
+            .iter()
+            .flat_map(|v| v.muatan.iter().map(move |t| (v, t)))
+        {
+            if !self.tipe_sah(t) {
+                let untuk = format!("muatan varian `{}`", v.nama);
+                self.galat(berkas, v.span, self.pesan_tipe(&untuk, t), "E0203");
+            } else if mengandung_pinjaman(t) || *t == Ty::Kosong {
+                let alasan = if *t == Ty::Kosong {
+                    "tidak punya nilai"
+                } else {
+                    "hanya meminjam; simpan nilainya sendiri, mis. `Daftar<T>`"
+                };
+                self.galat(
+                    berkas,
+                    v.span,
+                    format!(
+                        "muatan varian `{}` tidak boleh bertipe `{}`: tipe itu {}",
+                        v.nama,
+                        t.sebutan(),
+                        alasan
+                    ),
+                    "E0386",
+                );
+            } else {
+                continue;
+            }
+            sah = false;
+        }
+        if !sah {
+            return;
+        }
+        if let Some(a) = self.alasan_ukuran(&Ty::Nama(e.nama.clone())) {
+            self.galat(
+                berkas,
+                e.span,
+                format!("enumerasi `{}` tidak dapat dipakai: {}", e.nama, a),
+                "E0203",
+            );
+        }
+    }
+
     pub(super) fn tipe_sah(&self, t: &Ty) -> bool {
         self.alasan_tipe(t).is_none()
     }
@@ -416,23 +449,6 @@ impl Sema {
         }
     }
 
-    /// Muatan enumerasi disimpan di dalam nilai enumerasi; hanya tipe salin
-    /// berukuran tetap yang aman tanpa manajemen kepemilikan tambahan.
-    pub(super) fn muatan_sah(t: &Ty) -> bool {
-        matches!(
-            t,
-            Ty::Bil
-                | Ty::Bil32
-                | Ty::Bil8
-                | Ty::Nat
-                | Ty::Nat8
-                | Ty::Pecah
-                | Ty::Log
-                | Ty::Huruf
-                | Ty::Teks
-        )
-    }
-
     /// Tipe yang memiliki memori heap di dalamnya (butuh pembebasan).
     pub(super) fn memuat_heap(&self, t: &Ty) -> bool {
         self.memuat_heap_dalam(t, &mut HashSet::new())
@@ -448,15 +464,8 @@ impl Sema {
                 if !dilihat.insert(n.clone()) {
                     return false;
                 }
-                let hasil = self
-                    .struk
-                    .get(n)
-                    .map(|s| {
-                        s.medan
-                            .iter()
-                            .any(|(_, m)| self.memuat_heap_dalam(m, dilihat))
-                    })
-                    .unwrap_or(false);
+                let isi = self.isi_tipe(n);
+                let hasil = isi.iter().any(|t| self.memuat_heap_dalam(t, dilihat));
                 dilihat.remove(n);
                 self.catat_sifat(Sifat::Heap, n, hasil);
                 hasil
@@ -472,68 +481,20 @@ impl Sema {
     pub(super) fn boleh_salin_dalam(&self, t: &Ty, dilihat: &mut HashSet<String>) -> bool {
         match t {
             Ty::Nama(n) => {
-                if let Some(e) = self.enumerasi.get(n) {
-                    return e.muatan.is_empty();
-                }
                 if let Some(h) = self.sifat_tercatat(Sifat::Salin, n) {
                     return h;
                 }
                 if !dilihat.insert(n.clone()) {
                     return true;
                 }
-                let hasil = match self.struk.get(n) {
-                    Some(st) => st
-                        .medan
-                        .iter()
-                        .all(|(_, m)| self.boleh_salin_dalam(m, dilihat)),
-                    None => true,
-                };
+                let isi = self.isi_tipe(n);
+                let hasil = isi.iter().all(|t| self.boleh_salin_dalam(t, dilihat));
                 dilihat.remove(n);
                 self.catat_sifat(Sifat::Salin, n, hasil);
                 hasil
             }
             Ty::Array(d, _) => self.boleh_salin_dalam(d, dilihat),
             _ => t.boleh_salin(),
-        }
-    }
-
-    pub(super) fn mengandung_enum_bermuatan(&self, t: &Ty) -> bool {
-        self.mengandung_enum_bermuatan_dalam(t, &mut HashSet::new())
-    }
-
-    pub(super) fn mengandung_enum_bermuatan_dalam(
-        &self,
-        t: &Ty,
-        dilihat: &mut HashSet<String>,
-    ) -> bool {
-        match t {
-            Ty::Nama(n) => {
-                if let Some(h) = self.sifat_tercatat(Sifat::EnumBermuatan, n) {
-                    return h;
-                }
-                if !dilihat.insert(n.clone()) {
-                    return false;
-                }
-                let hasil = if let Some(e) = self.enumerasi.get(n) {
-                    !e.muatan.is_empty()
-                } else {
-                    match self.struk.get(n) {
-                        Some(st) => st
-                            .medan
-                            .iter()
-                            .any(|(_, m)| self.mengandung_enum_bermuatan_dalam(m, dilihat)),
-                        None => false,
-                    }
-                };
-                dilihat.remove(n);
-                self.catat_sifat(Sifat::EnumBermuatan, n, hasil);
-                hasil
-            }
-            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => {
-                self.mengandung_enum_bermuatan_dalam(d, dilihat)
-            }
-            Ty::Ref { dalam, .. } => self.mengandung_enum_bermuatan_dalam(dalam, dilihat),
-            _ => false,
         }
     }
 
@@ -632,7 +593,7 @@ pub(super) fn nama_tipe(t: &Ty) -> Option<&str> {
     }
 }
 
-/// Nama struk yang tersusun langsung (bukan lewat `Daftar`, `Irisan`, atau
+/// Nama tipe yang tersusun langsung (bukan lewat `Daftar`, `Irisan`, atau
 /// referensi) di dalam sebuah tipe. Hanya tipe langsung yang membuat siklus
 /// tata letak tak berujung.
 pub(super) fn kumpul_nama_langsung<'a>(t: &'a Ty, keluar: &mut Vec<&'a str>) {
@@ -643,35 +604,57 @@ pub(super) fn kumpul_nama_langsung<'a>(t: &'a Ty, keluar: &mut Vec<&'a str>) {
     }
 }
 
-/// Nama struk yang ikut dalam siklus tipe (berurutan sesuai deklarasi).
-pub(super) fn siklus_struk(prog: &Prog) -> Vec<String> {
-    let n = prog.struk.len();
-    let idx: HashMap<&str, usize> = prog
-        .struk
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.nama.as_str(), i))
-        .collect();
-    let mut graf: Vec<Vec<usize>> = Vec::with_capacity(n);
-    for st in &prog.struk {
+/// Struk atau enumerasi, untuk mencari siklus tipe.
+#[derive(Clone, Copy)]
+pub(super) struct TipeBernama<'a> {
+    jenis: &'static str,
+    nama: &'a str,
+    berkas: &'a str,
+    span: Span,
+}
+
+/// Struk dan enumerasi yang ikut dalam siklus tipe, sesuai urutan deklarasi.
+pub(super) fn siklus_tipe(prog: &Prog) -> Vec<TipeBernama<'_>> {
+    let mut tipe: Vec<TipeBernama> = Vec::with_capacity(prog.struk.len() + prog.enumerasi.len());
+    let mut isi: Vec<Vec<&str>> = Vec::with_capacity(tipe.capacity());
+    for s in &prog.struk {
+        tipe.push(TipeBernama {
+            jenis: "struk",
+            nama: &s.nama,
+            berkas: &s.berkas,
+            span: s.span,
+        });
         let mut keluar = Vec::new();
-        for m in &st.medan {
+        for m in &s.medan {
             kumpul_nama_langsung(&m.ty, &mut keluar);
         }
-        graf.push(
-            keluar
-                .into_iter()
-                .filter_map(|k| idx.get(k).copied())
-                .collect(),
-        );
+        isi.push(keluar);
     }
-    let dalam_siklus = crate::graf::dalam_siklus(&graf);
-    prog.struk
+    for e in &prog.enumerasi {
+        tipe.push(TipeBernama {
+            jenis: "enumerasi",
+            nama: &e.nama,
+            berkas: &e.berkas,
+            span: e.span,
+        });
+        let mut keluar = Vec::new();
+        for t in e.varian.iter().flat_map(|v| &v.muatan) {
+            kumpul_nama_langsung(t, &mut keluar);
+        }
+        isi.push(keluar);
+    }
+    let mut idx: HashMap<&str, usize> = HashMap::new();
+    for (i, t) in tipe.iter().enumerate() {
+        idx.insert(t.nama, i);
+    }
+    let graf: Vec<Vec<usize>> = isi
         .iter()
-        .enumerate()
-        .filter(|(i, _)| dalam_siklus[*i])
-        .map(|(_, s)| s.nama.clone())
-        .collect()
+        .map(|k| k.iter().filter_map(|n| idx.get(n).copied()).collect())
+        .collect();
+    let dalam_siklus = crate::graf::dalam_siklus(&graf);
+    let mut ikut = dalam_siklus.into_iter();
+    tipe.retain(|_| ikut.next().unwrap_or(false));
+    tipe
 }
 
 pub(super) fn mengandung_ref_ubah(t: &Ty) -> bool {

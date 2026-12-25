@@ -1,0 +1,7 @@
+benar
+benar
+keranjang berisi 2 macam (Rp105000)
+dibayar lewat transfer, diantar ke Jl. Merdeka 17, Bandung (Rp117000)
+salah
+batal: keranjang kosong (Rp0)
+benar salah

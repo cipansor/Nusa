@@ -1,0 +1,87 @@
+// Varian yang membawa beberapa nilai: struk, `Daftar`, dan enumerasi lain.
+// Setiap keadaan pesanan hanya menyimpan data yang masuk akal untuknya.
+//
+//   nusa contoh/pesanan.ns
+
+struk Barang { nama: teks, harga: bil, jumlah: bil }
+struk Alamat { jalan: teks, kota: teks }
+
+enumerasi Kirim { Ambil, Antar(Alamat, bil) }
+
+enumerasi Pesanan {
+    Keranjang(Daftar<Barang>),
+    Dibayar(Daftar<Barang>, Kirim, teks),
+    Batal(teks),
+}
+
+fungsi total(isi: [Barang]) -> bil {
+    ubah t = 0;
+    untuk b dalam isi { t += b.harga * b.jumlah }
+    kembali t
+}
+
+// Hanya melihat: muatannya dirujuk, tidak ada yang disalin atau berpindah.
+fungsi tagihan(p: &Pesanan) -> bil {
+    cocok p {
+        kasus Keranjang(isi) { kembali total(isi) }
+        kasus Dibayar(isi, kirim, _) {
+            tetap ongkos = cocok kirim { kasus Antar(_, n) -> n, kasus Ambil -> 0 };
+            kembali total(isi) + ongkos
+        }
+        kasus Batal { kembali 0 }
+    }
+}
+
+// Mengubah muatan di tempatnya.
+fungsi masukkan(p: &ubah Pesanan, b: Barang) -> log {
+    cocok p {
+        kasus Keranjang(isi) { isi.tambah(b); kembali benar }
+        lainnya { kembali salah }
+    }
+}
+
+// Memindahkan muatan ke varian lain; `Daftar`-nya berpindah tanpa disalin.
+fungsi bayar(p: Pesanan, kirim: Kirim, lewat: teks) -> Pesanan {
+    kembali cocok p {
+        kasus Keranjang(isi) -> jika panjang(isi) == 0 {
+            Pesanan::Batal("keranjang kosong")
+        } lain {
+            Pesanan::Dibayar(isi, kirim, lewat)
+        },
+        lainnya -> p,
+    }
+}
+
+fungsi ringkasan(p: &Pesanan) -> teks {
+    cocok p {
+        kasus Keranjang(isi) { kembali "keranjang berisi {panjang(isi)} macam" }
+        kasus Batal(alasan) { kembali "batal: {alasan}" }
+        kasus Dibayar(_, kirim, lewat) {
+            kembali "dibayar lewat {lewat}, " + cocok kirim {
+                kasus Ambil -> "diambil sendiri",
+                kasus Antar(a, _) -> "diantar ke {a.jalan}, {a.kota}",
+            }
+        }
+    }
+}
+
+fungsi laporkan(p: &Pesanan) {
+    cetak("{ringkasan(p)} (Rp{tagihan(p)})")
+}
+
+fungsi utama() {
+    ubah p = Pesanan::Keranjang(daftar());
+    cetak(masukkan(&ubah p, Barang { nama: "beras", harga: 14000, jumlah: 5 }));
+    cetak(masukkan(&ubah p, Barang { nama: "gula", harga: 17500, jumlah: 2 }));
+    laporkan(&p);
+
+    tetap rumah = Kirim::Antar(Alamat { jalan: "Jl. Merdeka 17", kota: "Bandung" }, 12000);
+    p = bayar(p, rumah, "transfer");
+    laporkan(&p);
+    cetak(masukkan(&ubah p, Barang { nama: "garam", harga: 3000, jumlah: 1 }));
+
+    // `rumah` hanya berisi nilai yang dapat disalin, jadi masih dapat dipakai.
+    tetap q = bayar(Pesanan::Keranjang(daftar()), rumah, "tunai");
+    laporkan(&q);
+    cetak(q == Pesanan::Batal("keranjang kosong"), " ", rumah == Kirim::Ambil)
+}

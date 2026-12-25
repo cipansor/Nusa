@@ -145,7 +145,9 @@ impl Pengurai<'_> {
             | ExprKind::Alamat { dasar: a, .. }
             | ExprKind::Sebagai { nilai: a, .. }
             | ExprKind::Ulang { nilai: a, .. } => self.tinggi_eks(a),
-            ExprKind::Panggil { args, .. } | ExprKind::ArrayLit(args) => {
+            ExprKind::Panggil { args, .. }
+            | ExprKind::ArrayLit(args)
+            | ExprKind::Varian { muatan: args, .. } => {
                 let mut t = 0;
                 for a in args {
                     t = t.max(self.tinggi_eks(a));
@@ -159,10 +161,6 @@ impl Pengurai<'_> {
                 }
                 t
             }
-            ExprKind::Varian { muatan, .. } => match muatan {
-                Some(m) => self.tinggi_eks(m),
-                None => 0,
-            },
             ExprKind::Jika(p) => {
                 let t = self.tinggi_eks(&p.kond);
                 t.max(self.tinggi_blok(&p.maka))
@@ -627,14 +625,12 @@ impl Pengurai<'_> {
         args
     }
 
-    pub(super) fn muatan_varian(&mut self) -> Option<Box<Expr>> {
-        if self.intip() != &Tok::LPar {
-            return None;
+    pub(super) fn muatan_varian(&mut self) -> Vec<Expr> {
+        if self.makan(&Tok::LPar) {
+            self.argumen(false)
+        } else {
+            Vec::new()
         }
-        self.maju();
-        let e = self.ekspresi_terkurung();
-        self.harap(Tok::RPar, "akhir muatan varian");
-        Some(Box::new(e))
     }
 
     pub(super) fn teks_expr(&mut self, s: String, span: Span) -> Expr {

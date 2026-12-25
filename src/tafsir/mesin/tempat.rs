@@ -270,6 +270,12 @@ impl<'a> Mesin<'a> {
                     _ => return Err(self.mati("nilai bukan struk saat membaca tempat")),
                 },
                 Proyeksi::Indeks(i) => self.unsur(&v, *i, baris)?,
+                Proyeksi::Muatan(i) => match self.ikut_ref(v)? {
+                    Nilai::Varian {
+                        muatan: Some(m), ..
+                    } => m.get(*i).cloned().unwrap_or(Nilai::Kosong),
+                    _ => return Err(self.mati("varian ini tidak punya muatan")),
+                },
             };
         }
         Ok(v)
@@ -365,8 +371,14 @@ impl<'a> Mesin<'a> {
                 r.proyeksi.extend_from_slice(proyeksi);
                 return self.tulis_ref(&r, v, baris);
             }
-            (Nilai::Struk { medan, .. }, Proyeksi::Medan(i)) => {
-                return match Rc::make_mut(medan).get_mut(*i) {
+            (Nilai::Struk { medan: isi, .. }, Proyeksi::Medan(i))
+            | (
+                Nilai::Varian {
+                    muatan: Some(isi), ..
+                },
+                Proyeksi::Muatan(i),
+            ) => {
+                return match Rc::make_mut(isi).get_mut(*i) {
                     Some(anak) => self.tulis_di(anak, sisa, v, baris),
                     None => Ok(()),
                 };

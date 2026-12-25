@@ -685,3 +685,107 @@ fungsi utama() {
         assert!(mulai.elapsed() < BATAS);
     }
 }
+
+/// Program dengan `n` satuan dari satu pola enumerasi bermuatan.
+fn program_muatan(pola: &str, n: usize) -> String {
+    let semua = |f: &dyn Fn(usize) -> String, s: &str| (0..n).map(f).collect::<Vec<_>>().join(s);
+    match pola {
+        // Banyak varian, masing-masing beberapa muatan.
+        "varian" => format!(
+            "enumerasi E {{ {} }}\nfungsi f(e: E) -> bil {{ cocok e {{ {} }} }}\nfungsi utama() {{ ubah t = 0;\n{}\ncetak(t > 0); }}",
+            semua(&|i| format!("V{i}(bil, teks, bil8)"), ", "),
+            semua(&|i| format!("kasus V{i}(a, s, _) {{ kembali a + panjang(s) }}"), "\n"),
+            semua(&|i| format!("t += f(E::V{i}({i}, \"s\", 1));"), "\n"),
+        ),
+        // Satu varian dengan sangat banyak muatan.
+        "lebar" => format!(
+            "enumerasi E {{ N, A({}) }}\nfungsi f(e: &E) -> bil {{ cocok e {{ kasus A({}) {{ kembali p1 }} lainnya {{ kembali 0 }} }} }}\nfungsi utama() {{ ubah e = E::A({}); cetak(e == e dan f(&e) == 1); }}",
+            semua(&|_| "bil".into(), ", "),
+            semua(&|i| format!("p{i}"), ", "),
+            semua(&|i| i.to_string(), ", "),
+        ),
+        // Enumerasi di dalam enumerasi di dalam enumerasi.
+        "rantai" => format!(
+            "enumerasi E0 {{ N, A(bil) }}\n{}\nfungsi utama() {{ ubah e = E{n}::N; cetak(e == E{n}::N); }}",
+            semua(&|i| format!("enumerasi E{} {{ N, A(E{i}) }}", i + 1), "\n"),
+        ),
+        // Berulang kali dibangun, dicocokkan, dan ditimpa di satu fungsi.
+        _ => format!(
+            "enumerasi E {{ N, A(teks, [bil; 12]), D(Daftar<bil>, teks) }}\nfungsi utama() {{ ubah e = E::N;\n{}\ncetak(benar); }}",
+            semua(
+                &|i| format!("cocok &ubah e {{ kasus A(s, a) {{ a[1] += panjang(s) }} kasus D(d, _) {{ d.tambah({i}) }} lainnya {{ e = E::A(\"{i}\", [{i}; 12]) }} }}"),
+                "\n",
+            ),
+        ),
+    }
+}
+
+#[test]
+fn enumerasi_bermuatan_besar_linear() {
+    for (pola, n) in [
+        ("varian", 2000),
+        ("lebar", 2000),
+        ("rantai", 5000),
+        ("deret", 1500),
+    ] {
+        let isi = program_muatan(pola, n);
+        let f = tulis(&format!("muatan_{pola}.ns"), &isi);
+        let j = f.to_str().unwrap();
+        let (o, lama) = jalankan_terukur(&["jalan", j]);
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "benar\n",
+            "{pola}: {}",
+            galat(&o)
+        );
+        assert!(lama < BATAS, "{pola}: {lama:?}");
+        let (o, lama) = jalankan_terukur(&["ir", j]);
+        assert!(o.status.success(), "{pola}: {}", galat(&o));
+        assert!(lama < BATAS, "{pola}: {lama:?}");
+        // Sebanding dengan programnya, bukan varian × varian.
+        assert!(
+            o.stdout.len() < 200 * isi.len(),
+            "{pola}: {} byte",
+            o.stdout.len()
+        );
+    }
+}
+
+#[test]
+fn mencocokkan_muatan_besar_tidak_menyalinnya() {
+    // Bila tiap `cocok` menyalin muatannya: 60 miliar elemen.
+    let isi = "struk K { a: [bil; 100000], d: Daftar<bil> }
+enumerasi E { N, P([bil; 100000], teks), K(K, bil) }
+struk S { e: E, n: bil }
+fungsi baca(e: &E) -> bil {
+    cocok e { kasus P(a, t) { kembali a[3] + panjang(t) } kasus K(k, n) { kembali k.a[2] + n } lainnya { kembali 0 } }
+}
+fungsi tulisi(e: &ubah E, i: bil) {
+    cocok e { kasus P(a, _) { a[i % 7] = i } kasus K(k, _) { k.a[i % 7] = i; k.d.tambah(i) } lainnya { } }
+}
+fungsi utama() {
+    ubah e = E::P([1; 100000], \"ab\");
+    ubah s = S { e: E::K(K { a: [1; 100000], d: daftar() }, 4), n: 0 };
+    ubah t = 0;
+    untuk i dalam 0..100000 {
+        cocok e { kasus P(a, _) { t += a[i % 5] } lainnya { } }
+        cocok s.e { kasus K(_, n) { t += n } lainnya { } }
+        tulisi(&ubah e, i);
+        tulisi(&ubah s.e, i);
+        t += baca(&e) + baca(&s.e);
+        t %= 1000003;
+    }
+    cetak(t);
+}
+";
+    let f = tulis("muatan_disalin.ns", isi);
+    let (o, lama) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
+    assert!(lama < BATAS, "{lama:?}");
+    if let Some((biner, _)) = bangun_terukur("muatan_disalin.ns", isi) {
+        let mulai = std::time::Instant::now();
+        let b = Command::new(&biner).output().unwrap();
+        assert_eq!(b.stdout, o.stdout);
+        assert!(mulai.elapsed() < BATAS);
+    }
+}

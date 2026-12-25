@@ -31,29 +31,18 @@ impl<'a> Codegen<'a> {
                 let py = self.lihat(y, dalam);
                 self.sama_nilai(&px, &py, dalam)
             }
-            Ty::Nama(n) if self.sema.enumerasi.contains_key(n) => {
-                let (tx, ty_) = if self.enum_bermuatan(n) {
-                    // Sema menolak `==` untuk enumerasi bermuatan; ini jaring
-                    // pengaman agar IR tetap sah.
-                    let vx = Val {
-                        reg: x.into(),
-                        ty: ty.clone(),
-                    };
-                    let vy = Val {
-                        reg: y.into(),
-                        ty: ty.clone(),
-                    };
-                    (self.tag_varian(&vx, n), self.tag_varian(&vy, n))
-                } else {
-                    (x.to_string(), y.to_string())
-                };
+            Ty::Nama(n) if self.sema.enumerasi.get(n).is_some_and(|e| !e.bermuatan) => {
                 let r = self.tmp();
-                self.emit(&format!("{} = icmp eq i32 {}, {}", r, tx, ty_));
+                self.emit(&format!("{} = icmp eq i32 {}, {}", r, x, y));
                 r
             }
             Ty::Nama(n) => {
                 let st = self.llty_nilai(ty);
-                let f = self.fungsi_sama_struk(n);
+                let f = if self.enum_bermuatan(n) {
+                    self.fungsi_sama_enum(n)
+                } else {
+                    self.fungsi_sama_struk(n)
+                };
                 let r = self.tmp();
                 self.emit(&format!(
                     "{} = call i1 {}({} {}, {} {})",
@@ -200,7 +189,7 @@ impl<'a> Codegen<'a> {
         let struktural = matches!(
             ty,
             Ty::Ref { .. } | Ty::Array(..) | Ty::Irisan(_) | Ty::Daftar(_)
-        ) || matches!(&ty, Ty::Nama(n) if !self.sema.enumerasi.contains_key(n));
+        ) || matches!(&ty, Ty::Nama(n) if self.sema.enumerasi.get(n).is_none_or(|e| e.bermuatan));
         if struktural && matches!(op, BinOp::Sama | BinOp::TidakSama) {
             let mut r = self.sama_nilai(&x.reg, &y.reg, &ty);
             if op == BinOp::TidakSama {
@@ -232,21 +221,6 @@ impl<'a> Codegen<'a> {
                 reg: r,
                 ty: Ty::Log,
             };
-        }
-        if let Ty::Nama(n) = &ty {
-            if self.enum_bermuatan(n) {
-                // Sema menolak `==`/`!=` untuk enumerasi bermuatan; ini hanya
-                // jaring pengaman agar IR tetap sah bila jalur itu terlewat.
-                let tx = self.tag_varian(&x, n);
-                let tyy = self.tag_varian(&y, n);
-                let r = self.tmp();
-                let ins = if op == BinOp::Sama { "eq" } else { "ne" };
-                self.emit(&format!("{} = icmp {} i32 {}, {}", r, ins, tx, tyy));
-                return Val {
-                    reg: r,
-                    ty: Ty::Log,
-                };
-            }
         }
         let tanda = if self.bertanda(&ty) || matches!(ty, Ty::Nama(_)) {
             "s"

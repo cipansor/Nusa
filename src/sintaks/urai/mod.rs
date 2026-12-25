@@ -326,9 +326,11 @@ fn substitusi_alias(prog: &mut Prog) {
                     eks(v, map);
                 }
             }
-            ExprKind::Varian {
-                muatan: Some(m), ..
-            } => eks(m, map),
+            ExprKind::Varian { muatan, .. } => {
+                for m in muatan {
+                    eks(m, map);
+                }
+            }
             ExprKind::Jika(p) => {
                 eks(&mut p.kond, map);
                 blok(&mut p.maka, map);
@@ -343,8 +345,7 @@ fn substitusi_alias(prog: &mut Prog) {
                     blok(b, map);
                 }
             }
-            ExprKind::Varian { muatan: None, .. }
-            | ExprKind::Var(_)
+            ExprKind::Var(_)
             | ExprKind::Bil(_)
             | ExprKind::Huruf(_)
             | ExprKind::Pecah(_)
@@ -450,7 +451,7 @@ fn substitusi_alias(prog: &mut Prog) {
         }
     }
     for e in &mut prog.enumerasi {
-        for t in e.muatan.values_mut() {
+        for t in e.varian.iter_mut().flat_map(|v| &mut v.muatan) {
             *t = res(t, &map, 0);
         }
     }

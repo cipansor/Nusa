@@ -262,10 +262,7 @@ impl<'a> Mesin<'a> {
             } => Nilai::Varian {
                 nama: nama.clone(),
                 indeks: *indeks,
-                muatan: match muatan {
-                    Some(m) => Some(Box::new(self.eks(m)?)),
-                    None => None,
-                },
+                muatan: self.muatan_baru(muatan)?,
             },
             E::Larik(isi) => self.larik_baru(isi)?,
             E::Ulang(nilai, n) => self.larik_ulang(nilai, *n)?,
@@ -347,7 +344,7 @@ impl<'a> Mesin<'a> {
                     && i1 == i2
                     && match (m1, m2) {
                         (None, None) => true,
-                        (Some(x), Some(y)) => self.sama(x, y)?,
+                        (Some(x), Some(y)) => self.sama_semua(x, y)?,
                         _ => false,
                     }
             }
@@ -360,17 +357,7 @@ impl<'a> Mesin<'a> {
                     nama: n2,
                     medan: m2,
                 },
-            ) => {
-                if n1 != n2 || m1.len() != m2.len() {
-                    return Ok(false);
-                }
-                for (x, y) in m1.iter().zip(m2.iter()) {
-                    if !self.sama(x, y)? {
-                        return Ok(false);
-                    }
-                }
-                true
-            }
+            ) => n1 == n2 && self.sama_semua(m1, m2)?,
             (Nilai::Larik(x), Nilai::Larik(y)) | (Nilai::Daftar(x), Nilai::Daftar(y)) => {
                 let (x, y) = (self.isi(x)?.clone(), self.isi(y)?.clone());
                 self.sama_urutan(x.iter(), y.iter(), x.len(), y.len())?
@@ -395,6 +382,10 @@ impl<'a> Mesin<'a> {
             (Nilai::Kosong, Nilai::Kosong) => true,
             _ => false,
         })
+    }
+
+    fn sama_semua(&self, x: &[Nilai], y: &[Nilai]) -> Hasil<bool> {
+        self.sama_urutan(x.iter(), y.iter(), x.len(), y.len())
     }
 
     pub(super) fn sama_urutan<'x>(
@@ -448,6 +439,18 @@ impl<'a> Mesin<'a> {
             Some(n) => self.eks_milik(n),
             None => Err(self.mati("cabang ini tidak menghasilkan nilai")),
         }
+    }
+
+    #[inline(never)]
+    fn muatan_baru(&mut self, muatan: &[E]) -> Hasil<Option<Rc<Vec<Nilai>>>> {
+        if muatan.is_empty() {
+            return Ok(None);
+        }
+        let mut isi = Vec::with_capacity(muatan.len());
+        for m in muatan {
+            isi.push(self.eks_milik(m)?);
+        }
+        Ok(Some(Rc::new(isi)))
     }
 
     #[inline(never)]

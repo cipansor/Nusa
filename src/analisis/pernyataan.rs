@@ -4,7 +4,9 @@ use super::*;
 
 impl Pemeriksa<'_> {
     pub(super) fn blok(&mut self, b: &Block) {
-        self.blok_ikat(b, None, None);
+        self.masuk();
+        self.badan(b, None);
+        self.keluar();
     }
 
     pub(super) fn badan_loop(&mut self, b: &Block) {
@@ -13,7 +15,7 @@ impl Pemeriksa<'_> {
 
     /// Pernyataan-pernyataan `b`, lalu nilainya bila `b` cabang `jika`/`cocok`
     /// yang dipakai sebagai nilai.
-    fn badan(&mut self, b: &Block, nilai: Option<&mut NilaiCabang>) {
+    pub(super) fn badan(&mut self, b: &Block, nilai: Option<&mut NilaiCabang>) {
         let mut jatuh = self.terjangkau;
         // Efek pernyataan yang tidak terjangkau dibuang di akhir blok.
         let mut mati: Option<Tanda> = None;
@@ -37,20 +39,6 @@ impl Pemeriksa<'_> {
         if let Some(t) = mati {
             self.ctx.kd.kembali(&t);
         }
-    }
-
-    pub(super) fn blok_ikat(
-        &mut self,
-        b: &Block,
-        ikat: Option<(&str, Ty)>,
-        nilai: Option<&mut NilaiCabang>,
-    ) {
-        self.masuk();
-        if let Some((nama, ty)) = ikat {
-            self.deklarasi_var(nama, ty, false);
-        }
-        self.badan(b, nilai);
-        self.keluar();
     }
 
     pub(super) fn stmt(&mut self, st: &Stmt) {

@@ -7,6 +7,7 @@
 //! langsung ke slot yang sama, jadi rantai panjang tidak menyalin berulang.
 //! Pada `x = jika …` setiap cabang langsung menulis `x`.
 
+use super::enumerasi::Dicocokkan;
 use super::*;
 
 /// Tempat cabang menulis nilainya.
@@ -100,15 +101,14 @@ impl<'a> Codegen<'a> {
     fn cabang(
         &mut self,
         b: &Block,
-        ikat: Option<(&str, Val)>,
+        dicocokkan: Option<Dicocokkan>,
         tujuan: Option<&Tujuan>,
         tamat: &str,
     ) {
         let mulai = self.ctx.slot_pakai.len();
         self.masuk();
-        if let Some((nama, v)) = ikat {
-            let l = self.slot_lokal(&v);
-            self.ikat(nama, l);
+        if let Some(c) = dicocokkan {
+            self.ikat_muatan(&c);
         }
         for s in &b.stmts {
             self.stmt(s);
@@ -158,19 +158,31 @@ impl<'a> Codegen<'a> {
         lainnya: Option<&Block>,
         tujuan: Option<&Tujuan>,
     ) {
-        // Nilai sementara (`cocok f()`) hidup sampai semua kasus selesai.
+        // Lingkup ini memegang nilai sementara (`cocok f()`) sampai semua
+        // kasus selesai.
         self.masuk();
         let sisa = self.ctx.sisa.len();
         self.hitung_bahaya(nilai, tujuan);
-        let v = self.ekspresi(nilai);
-        self.simpan_titipan(sisa);
-        let enum_nama = match self.sema.tipe.get(&nilai.id).cloned() {
-            Some(Ty::Nama(n)) => n,
+        let ty = self.sema.tipe.get(&nilai.id).cloned().unwrap_or(Ty::Bil);
+        let enum_nama = match &ty {
+            Ty::Nama(n) => n.clone(),
+            Ty::Ref { dalam, .. } => match &**dalam {
+                Ty::Nama(n) => n.clone(),
+                _ => String::new(),
+            },
             _ => String::new(),
         };
         let info = self.sema.enumerasi.get(&enum_nama).cloned();
-        let tag = self.tag_varian(&v, &enum_nama);
-        let enum_ty = format!("%enum.{}", enum_nama);
+        let bermuatan = info.as_ref().is_some_and(|e| e.bermuatan);
+        let (ptr, tag) = if bermuatan {
+            let p = self.alamat_cocok(nilai, &ty);
+            let tag = self.muat_tag(&p, &enum_nama);
+            (p, tag)
+        } else {
+            let v = self.ekspresi(nilai);
+            (String::new(), self.nilai_ref(v).reg)
+        };
+        self.kuras(sisa);
         let tamat = self.lbl("cocok.tamat");
         let bawaan = self.lbl("cocok.lain");
         let label_kasus: Vec<String> = kasus.iter().map(|_| self.lbl("cocok.kasus")).collect();
@@ -191,15 +203,13 @@ impl<'a> Codegen<'a> {
         ));
         for (k, l) in kasus.iter().zip(&label_kasus) {
             self.label_mulai(l);
-            let muatan = info.as_ref().and_then(|e| e.muatan.get(&k.varian)).cloned();
-            let ikat = match (&k.ikat, muatan) {
-                (Some(nama), Some(ty)) => {
-                    let reg = self.bongkar_muatan(&v.reg, &enum_ty, &ty);
-                    Some((nama.as_str(), Val { reg, ty }))
-                }
-                _ => None,
-            };
-            self.cabang(&k.badan, ikat, tujuan, &tamat);
+            let dicocokkan = bermuatan.then_some(Dicocokkan {
+                kasus: k,
+                ptr: &ptr,
+                enumerasi: &enum_nama,
+                ty: &ty,
+            });
+            self.cabang(&k.badan, dicocokkan, tujuan, &tamat);
         }
         if let Some(b) = lainnya {
             self.label_mulai(&bawaan);

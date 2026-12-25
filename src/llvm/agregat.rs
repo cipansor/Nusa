@@ -23,7 +23,7 @@ impl<'a> Codegen<'a> {
             Ty::Array(d, n) => self.bobot(d).saturating_mul(*n as u64).max(1),
             Ty::Nama(n) => {
                 if self.enum_bermuatan(n) {
-                    return if self.berteks(ty) { 4 } else { 3 };
+                    return self.sema.kata_muatan(n).saturating_add(1);
                 }
                 let Some(s) = self.sema.struk.get(n) else {
                     return 1;
@@ -73,6 +73,14 @@ impl<'a> Codegen<'a> {
 
     pub(super) fn lepas_sementara(&mut self, mulai: usize) {
         for (t, a) in self.ctx.slot_pakai.split_off(mulai) {
+            self.ctx.slot_bebas.entry(t).or_default().push(a);
+        }
+    }
+
+    /// Kembalikan satu slot sementara yang isinya sudah dibaca.
+    pub(super) fn kembalikan_sementara(&mut self, a: &str) {
+        if let Some(i) = self.ctx.slot_pakai.iter().rposition(|(_, x)| x == a) {
+            let (t, a) = self.ctx.slot_pakai.remove(i);
             self.ctx.slot_bebas.entry(t).or_default().push(a);
         }
     }

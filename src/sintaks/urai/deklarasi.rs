@@ -141,7 +141,6 @@ impl Pengurai<'_> {
         let (nama, _) = self.harap_ident("`enumerasi`")?;
         self.harap(Tok::LBrace, "badan enumerasi")?;
         let mut varian = Vec::new();
-        let mut muatan = HashMap::new();
         loop {
             if self.makan(&Tok::RBrace) {
                 break;
@@ -160,25 +159,21 @@ impl Pengurai<'_> {
                 self.makan(&Tok::RBrace);
                 break;
             };
+            let mut muatan = Vec::new();
             if self.makan(&Tok::LPar) {
-                let t = self.tipe();
-                if self.makan(&Tok::Koma) {
-                    self.diag.push(Diagnostik::galat(
-                        self.berkas,
-                        vsp,
-                        "varian hanya boleh punya satu muatan; bungkus beberapa nilai dalam `struk`"
-                            .into(),
-                        "E0391",
-                    ));
-                    while !self.makan(&Tok::RPar) && self.intip() != &Tok::Selesai {
-                        self.maju();
+                while !self.makan(&Tok::RPar) {
+                    muatan.push(self.tipe());
+                    if !self.makan(&Tok::Koma) {
+                        self.harap(Tok::RPar, "akhir muatan varian")?;
+                        break;
                     }
-                } else if self.harap(Tok::RPar, "akhir muatan varian").is_none() {
-                    return None;
                 }
-                muatan.insert(v.clone(), t);
             }
-            varian.push(v);
+            varian.push(Varian {
+                nama: v,
+                muatan,
+                span: vsp,
+            });
             if !self.makan(&Tok::Koma) {
                 self.harap(Tok::RBrace, "akhir daftar varian")?;
                 break;
@@ -189,7 +184,6 @@ impl Pengurai<'_> {
             berkas: self.berkas.to_string(),
             nama,
             varian,
-            muatan,
             span: mulai,
         })
     }

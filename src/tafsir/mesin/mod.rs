@@ -16,7 +16,7 @@ use super::kode::*;
 use super::nilai::*;
 use super::sajian::{self, Keluaran};
 use super::sistem::Luar;
-use crate::analisis::Sema;
+use crate::analisis::{Ikatan, Sema};
 use crate::sintaks::ast::Ty;
 use crate::sistem::Sistem;
 use std::borrow::Cow;
@@ -551,13 +551,17 @@ impl<'a> Mesin<'a> {
                 let vn = self.nama_varian(nama, *indeks);
                 match muatan {
                     Some(m) => {
-                        let pt = self
-                            .sema
-                            .enumerasi
-                            .get(&**nama)
-                            .and_then(|e| e.muatan.get(&*vn).cloned())
-                            .unwrap_or(Ty::Bil);
-                        format!("{}({})", vn, self.sajian_repl(m, &pt)?)
+                        let sema = self.sema;
+                        let tipe = match sema.enumerasi.get(&**nama) {
+                            Some(e) => e.muatan_varian(&vn),
+                            None => &[],
+                        };
+                        let bagian: Hasil<Vec<String>> = m
+                            .iter()
+                            .zip(tipe)
+                            .map(|(x, t)| self.sajian_repl(x, t))
+                            .collect();
+                        format!("{}({})", vn, bagian?.join(", "))
                     }
                     None => vn.into_owned(),
                 }

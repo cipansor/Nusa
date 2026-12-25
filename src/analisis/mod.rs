@@ -21,7 +21,7 @@ mod pernyataan;
 use alur::{alur_blok, alur_stmt, selalu_kembali};
 use deklarasi::{mengandung_pinjaman, mengandung_ref_ubah, nama_tipe};
 use keadaan::{Delta, Gabungan, Keadaan, Tanda};
-use percabangan::NilaiCabang;
+use percabangan::{Cabang, NilaiCabang};
 
 #[derive(Clone, Debug)]
 pub struct Sig {
@@ -39,16 +39,64 @@ pub struct StrukInfo {
 pub struct EnumInfo {
     pub varian: Vec<String>,
     pub indeks: HashMap<String, usize>,
-    pub muatan: HashMap<String, Ty>,
+    /// Tipe muatan tiap varian, menurut posisinya.
+    pub muatan: Vec<Vec<Ty>>,
+    /// Ada varian yang membawa muatan.
+    pub bermuatan: bool,
+}
+
+/// Cara `kasus A(x)` mengikat satu muatan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ikatan {
+    /// `x` mendapat salinannya sendiri.
+    Salin,
+    /// `x` dibaca langsung dari muatannya, tanpa menyalin: tidak ada yang
+    /// dapat mengubahnya selama cabang itu.
+    Pandang,
+    /// Muatannya berpindah ke `x`.
+    Pindah,
+    /// `x` rujukan ke muatannya.
+    Rujuk { ubah: bool },
 }
 
 impl Sema {
-    fn memo(&self) -> std::sync::MutexGuard<'_, HashMap<String, [Option<bool>; 3]>> {
+    fn memo(&self) -> std::sync::MutexGuard<'_, HashMap<String, [Option<bool>; 2]>> {
         self.memo_sifat.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn sifat_tercatat(&self, sifat: Sifat, nama: &str) -> Option<bool> {
         self.memo().get(nama).and_then(|m| m[sifat as usize])
+    }
+
+    /// Tipe medan struk atau semua muatan enumerasi `nama`.
+    pub fn isi_tipe(&self, nama: &str) -> Vec<&Ty> {
+        if let Some(s) = self.struk.get(nama) {
+            return s.medan.iter().map(|(_, t)| t).collect();
+        }
+        let e = self.enumerasi.get(nama);
+        e.iter().flat_map(|e| e.muatan.iter().flatten()).collect()
+    }
+
+    /// Cara cabang `kasus` mengikat muatan bertipe `muatan` bila nilai yang
+    /// dicocokkan bertipe `nilai`. Satu sumber kebenaran untuk pemeriksa,
+    /// penafsir, dan pembangkit kode.
+    pub fn ikatan(&self, nilai: &Ty, kasus: u32, muatan: &Ty) -> Ikatan {
+        let agregat = match muatan {
+            Ty::Array(..) | Ty::Daftar(_) => true,
+            Ty::Nama(n) => self.enumerasi.get(n).is_none_or(|e| e.bermuatan),
+            _ => false,
+        };
+        let salin = self.boleh_salin(muatan);
+        match nilai {
+            Ty::Ref { ubah: true, .. } if agregat => Ikatan::Rujuk { ubah: true },
+            Ty::Ref { ubah: true, .. } => Ikatan::Salin,
+            _ if !agregat && *muatan != Ty::Teks => Ikatan::Salin,
+            Ty::Ref { .. } if !salin => Ikatan::Rujuk { ubah: false },
+            Ty::Ref { .. } => Ikatan::Pandang,
+            _ if !salin => Ikatan::Pindah,
+            _ if self.kasus_pandang.contains(&kasus) => Ikatan::Pandang,
+            _ => Ikatan::Salin,
+        }
     }
 
     fn catat_sifat(&self, sifat: Sifat, nama: &str, nilai: bool) {
@@ -60,6 +108,13 @@ impl EnumInfo {
     /// Posisi varian (nilai tag-nya).
     pub fn posisi(&self, varian: &str) -> Option<usize> {
         self.indeks.get(varian).copied()
+    }
+
+    /// Tipe muatan `varian`; kosong bila tidak membawa apa pun.
+    pub fn muatan_varian(&self, varian: &str) -> &[Ty] {
+        self.posisi(varian)
+            .and_then(|i| self.muatan.get(i))
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -106,12 +161,14 @@ pub struct Sema {
     pub pindah: HashSet<u32>,
     /// Panggilan berbentuk metode (`d.tambah(x)`), bukan fungsi bawaan biasa.
     pub metode: HashSet<u32>,
-    /// Memo sifat tipe bernama (dapat disalin, memuat heap, memuat enumerasi
-    /// bermuatan). Tanpa memo, setiap pemakaian variabel struk menelusuri
+    /// `Kasus::id` yang nilainya tidak tersentuh selama cabangnya berjalan:
+    /// muatannya dibaca di tempat, lihat [`Ikatan::Pandang`].
+    pub kasus_pandang: HashSet<u32>,
+    /// Memo sifat tipe bernama (dapat disalin, memuat heap). Tanpa memo, setiap pemakaian variabel struk menelusuri
     /// semua medannya, dan struk bersarang berbentuk DAG eksponensial.
     /// Dikosongkan setiap kali deklarasi tipe bertambah.
-    memo_sifat: std::sync::Mutex<HashMap<String, [Option<bool>; 3]>>,
-    /// Memo (ukuran, perataan) struk dalam byte.
+    memo_sifat: std::sync::Mutex<HashMap<String, [Option<bool>; 2]>>,
+    /// Memo (ukuran, perataan) struk dan enumerasi dalam byte.
     memo_ukuran: std::sync::Mutex<HashMap<String, (u64, u64)>>,
 }
 
@@ -120,7 +177,6 @@ pub struct Sema {
 enum Sifat {
     Salin,
     Heap,
-    EnumBermuatan,
 }
 
 #[derive(Clone, Debug)]
@@ -151,7 +207,7 @@ impl Pinjaman {
         let tempat = sebutan_tempat(akar, &self.jalur);
         match &self.oleh {
             None => format!("`{}{}` sementara", tanda, tempat),
-            Some(v) if v.starts_with("iterasi ") || v == "perbandingan" => {
+            Some(v) if v.starts_with("iterasi ") || v == "perbandingan" || v == "`cocok`" => {
                 format!("`{}{}` yang dipakai {}", tanda, tempat, v)
             }
             Some(v) => format!("`{}{}` yang disimpan di `{}`", tanda, tempat, v),
@@ -340,6 +396,7 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
         baatan: BAWAAN.iter().map(|x| x.to_string()).collect(),
         pindah: HashSet::new(),
         metode: HashSet::new(),
+        kasus_pandang: HashSet::new(),
         memo_sifat: Default::default(),
         memo_ukuran: Default::default(),
     };
