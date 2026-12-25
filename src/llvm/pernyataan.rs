@@ -23,12 +23,13 @@ impl<'a> Codegen<'a> {
         self.lepas_sementara(mulai);
     }
 
-    /// `x = nilai`, dengan `x` di `p`.
-    pub(super) fn tugas_variabel(&mut self, p: &str, ty: &Ty, nilai: &Expr) {
+    /// `x = nilai`: isinya di `p`, dan `slot` slot variabel `x` sendiri
+    /// (berbeda bila `x` pinjaman).
+    pub(super) fn tugas_variabel(&mut self, slot: &str, p: &str, ty: &Ty, nilai: &Expr) {
         // `x = x` tidak menyalin apa pun: bentuk itu muncul dari
         // `x = jika a { x[i] = v; x } lain { x }`.
         if let ExprKind::Var(n) = &nilai.kind {
-            if self.cari(n).is_some_and(|l| l.ptr == p) {
+            if self.cari(n).is_some_and(|l| l.ptr == slot) {
                 return;
             }
         }
@@ -68,15 +69,16 @@ impl<'a> Codegen<'a> {
             }
             Stmt::Tugas { target, nilai, .. } => {
                 let t_target = self.sema.tipe.get(&target.id).cloned().unwrap_or(Ty::Bil);
-                if matches!(target.kind, ExprKind::Var(_)) {
+                if let ExprKind::Var(n) = &target.kind {
+                    let slot = self.cari(n).map(|l| l.ptr).unwrap_or_default();
                     let p = self.tempat_ptr(target);
                     return match nilai.kind {
                         ExprKind::Jika(_) | ExprKind::Cocok(_) => {
-                            self.percabangan_tugas(nilai, p, t_target)
+                            self.percabangan_tugas(nilai, slot, p, t_target)
                         }
                         _ => {
                             self.ctx.lingkup_irisan = self.lingkup_akar(target);
-                            self.tugas_variabel(&p, &t_target, nilai);
+                            self.tugas_variabel(&slot, &p, &t_target, nilai);
                             self.ctx.lingkup_irisan = None;
                         }
                     };

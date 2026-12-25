@@ -28,6 +28,12 @@ impl<'a> Codegen<'a> {
                 reg: b.to_string(),
                 ty: Ty::Log,
             },
+            // Isi pinjaman. Bila berpindah, tempatnya dikosongkan dan diisi
+            // lagi sebelum pinjamannya berakhir (dijamin analisis).
+            ExprKind::Var(_) if self.sema.baca_lewat.contains(&e.id) => {
+                let p = self.tempat_ptr(e);
+                self.ambil_dari(e, &p, t)
+            }
             ExprKind::Var(n) => match self.cari(n) {
                 Some(l) => {
                     let reg = self.muat(&l.ptr, &l.ty);
@@ -96,8 +102,12 @@ impl<'a> Codegen<'a> {
                 Val { reg: p, ty: t }
             }
             ExprKind::Indeks { dasar, indeks } => {
-                let (p, elemen) = self.elemen_ptr(dasar, indeks, e.span.baris);
-                let reg = self.muat(&p, &elemen);
+                let (p, mut elemen) = self.elemen_ptr(dasar, indeks, e.span.baris);
+                let mut reg = self.muat(&p, &elemen);
+                if self.sema.baca_lewat.contains(&e.id) {
+                    reg = self.muat(&reg, &t);
+                    elemen = t;
+                }
                 let v = Val { reg, ty: elemen };
                 self.lindungi(&v);
                 v
@@ -114,47 +124,16 @@ impl<'a> Codegen<'a> {
                 *inklusif,
                 e.span.baris,
             ),
-            ExprKind::Medan { dasar, nama } => {
+            ExprKind::Medan { dasar, .. } => {
                 let dt = self.sema.tipe.get(&dasar.id).cloned().unwrap_or(Ty::Bil);
-                match dt {
-                    Ty::Ref { dalam, .. } => {
-                        let (nama_struk, ty_medan) = match &*dalam {
-                            Ty::Nama(n) => {
-                                let tm = self
-                                    .sema
-                                    .struk
-                                    .get(n)
-                                    .and_then(|s| s.indeks.get(nama).map(|&i| s.medan[i].1.clone()))
-                                    .unwrap_or(Ty::Bil);
-                                (n.clone(), tm)
-                            }
-                            _ => (String::new(), Ty::Bil),
-                        };
-                        let _ = nama_struk;
-                        let p = self.tempat_ptr(e);
-                        let reg = self.muat(&p, &ty_medan);
-                        let v = Val { reg, ty: ty_medan };
-                        self.lindungi(&v);
-                        v
-                    }
-                    Ty::Nama(_) => {
-                        let p = self.tempat_ptr(e);
-                        let reg = self.muat(&p, &t);
-                        if self.ctx.jangan_pindah == 0
-                            && self.sema.pindah.contains(&e.id)
-                            && self.perlu_bebas(&t)
-                        {
-                            self.simpan(&p, &t, "zeroinitializer");
-                        }
-                        let v = Val { reg, ty: t };
-                        self.lindungi(&v);
-                        v
-                    }
-                    _ => Val {
+                if !matches!(dt, Ty::Ref { .. } | Ty::Nama(_)) {
+                    return Val {
                         reg: "0".into(),
                         ty: t,
-                    },
+                    };
                 }
+                let p = self.tempat_ptr(e);
+                self.ambil_dari(e, &p, t)
             }
             ExprKind::Sebagai { nilai, ty } => {
                 let v = self.ekspresi(nilai);
@@ -239,6 +218,19 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::Panggil { nama, args } => self.panggilan(e, nama, args),
         }
+    }
+
+    /// Nilai tempat `e` yang isinya di `p`. Tempat asal nilai yang berpindah
+    /// dikosongkan, supaya hanya pemilik barunya yang melepas isinya.
+    fn ambil_dari(&mut self, e: &Expr, p: &str, ty: Ty) -> Val {
+        let reg = self.muat(p, &ty);
+        if self.ctx.jangan_pindah == 0 && self.sema.pindah.contains(&e.id) && self.perlu_bebas(&ty)
+        {
+            self.simpan(p, &ty, "zeroinitializer");
+        }
+        let v = Val { reg, ty };
+        self.lindungi(&v);
+        v
     }
 
     /// Literal struk berukuran besar: medan ditulis langsung ke slotnya.

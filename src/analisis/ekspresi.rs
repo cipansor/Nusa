@@ -15,11 +15,11 @@ impl Pemeriksa<'_> {
             && !b.literal_bulat()
             && (a.tanpa_panggilan() || b.tanpa_panggilan())
         {
-            let tb = self.eks(b, None);
+            let tb = self.eks_nilai(b, None);
             let ta = self.eks(a, Some(&tb));
             (ta, tb)
         } else {
-            let ta = self.eks(a, harap);
+            let ta = self.eks_nilai(a, harap);
             let tb = self.eks(b, Some(&ta));
             (ta, tb)
         }
@@ -30,10 +30,18 @@ impl Pemeriksa<'_> {
     /// `d == f(&ubah d)` ditolak, bukan membaca memori yang sudah berpindah.
     fn dua_dibandingkan(&mut self, a: &Expr, b: &Expr) -> (Ty, Ty) {
         self.ctx.jangan_pindah += 1;
-        let hasil = if b.tanpa_panggilan() || a.literal_bulat() {
+        // `r == &x`: pinjaman yang ditulis terang-terangan dibandingkan
+        // dengan pinjaman, lewat isinya.
+        let pinjaman = [a, b]
+            .iter()
+            .any(|x| matches!(x.kind, ExprKind::Alamat { .. }));
+        let hasil = if !pinjaman && (b.tanpa_panggilan() || a.literal_bulat()) {
             self.dua_operan(a, b, None)
         } else {
-            let ta = self.eks(a, None);
+            let ta = match pinjaman {
+                true => self.eks(a, None),
+                false => self.eks_nilai(a, None),
+            };
             let tempat = if self.s.boleh_salin(&ta) {
                 None
             } else {
@@ -71,7 +79,52 @@ impl Pemeriksa<'_> {
         let t = self.eks_dalam(e, harap);
         self.ctx.sebagai_dasar = simpan;
         self.catat_tipe(e.id, t.clone());
-        t
+        match harap {
+            Some(h) if !matches!(h, Ty::Ref { .. } | Ty::Irisan(_)) => self.sebagai_nilai(e, t),
+            _ => t,
+        }
+    }
+
+    /// `e` di tempat yang memerlukan nilai, bukan pinjaman.
+    pub(super) fn eks_nilai(&mut self, e: &Expr, harap: Option<&Ty>) -> Ty {
+        let t = self.eks(e, harap);
+        self.sebagai_nilai(e, t)
+    }
+
+    /// Wadah yang dibaca elemen atau panjangnya. `teks` lewat pinjaman dibaca
+    /// nilainya; wadah lain dibaca di tempatnya.
+    pub(super) fn eks_wadah(&mut self, e: &Expr) -> Ty {
+        let t = self.eks(e, None);
+        match &t {
+            Ty::Ref { dalam, .. } if **dalam == Ty::Teks => self.sebagai_nilai(e, t),
+            _ => t,
+        }
+    }
+
+    /// Nama (atau elemen) bertipe pinjaman yang dipakai sebagai nilai berarti
+    /// isinya: `x + 1` dengan `x: &bil`. Isi yang tidak dapat disalin
+    /// berpindah keluar, lihat [`Self::pindahkan_isi`]. Pinjaman yang ditulis
+    /// terang-terangan (`&x`) tetap pinjaman.
+    pub(super) fn sebagai_nilai(&mut self, e: &Expr, t: Ty) -> Ty {
+        if !matches!(e.kind, ExprKind::Var(_) | ExprKind::Indeks { .. }) {
+            return t;
+        }
+        let Ty::Ref { dalam, ubah } = t else {
+            return t;
+        };
+        self.pakai_isi(e, &dalam);
+        if self.ctx.jangan_pindah == 0 && !self.s.boleh_salin(&dalam) {
+            self.pindahkan_isi(e, &dalam, ubah);
+        }
+        *dalam
+    }
+
+    /// Catat bahwa pinjaman `e` dipakai isinya, yang bertipe `isi`.
+    pub(super) fn pakai_isi(&mut self, e: &Expr, isi: &Ty) {
+        if !self.probe_pindah {
+            self.s.baca_lewat.insert(e.id);
+        }
+        self.catat_tipe(e.id, isi.clone());
     }
 
     /// `Enumerasi::Varian(muatan, …)`.
@@ -303,7 +356,7 @@ impl Pemeriksa<'_> {
                         // Seperti `+`: operan kiri literal mengikuti tipe
                         // yang diharapkan konteks (`ubah a: nat8 = 1 << 3`).
                         let h = harap.filter(|t| self.bulat(t)).cloned();
-                        let ta = self.eks(a, h.as_ref());
+                        let ta = self.eks_nilai(a, h.as_ref());
                         let tb = self.eks(b, Some(&ta));
                         if !self.bulat(&ta) || !self.bulat(&tb) {
                             self.galat(
@@ -341,7 +394,18 @@ impl Pemeriksa<'_> {
                             }
                             return Ty::Teks;
                         }
-                        if ta != tb {
+                        let bukan = [&ta, &tb].into_iter().find(|t| !self.angka(t)).cloned();
+                        if let Some(t) = bukan {
+                            self.galat(
+                                e.span,
+                                format!(
+                                    "operator `{}` hanya untuk angka, bukan `{}`",
+                                    op.simbol(),
+                                    t.sebutan()
+                                ),
+                                "E0328",
+                            );
+                        } else if ta != tb {
                             self.galat(
                                 b.span,
                                 format!(
@@ -353,24 +417,13 @@ impl Pemeriksa<'_> {
                                 "E0327",
                             );
                         }
-                        if !self.angka(&ta) {
-                            self.galat(
-                                e.span,
-                                format!(
-                                    "operator `{}` hanya untuk angka, bukan `{}`",
-                                    op.simbol(),
-                                    ta.sebutan()
-                                ),
-                                "E0328",
-                            );
-                        }
                         ta
                     }
                 }
             }
             ExprKind::Uner(op, a) => match op {
                 UnOp::Neg => {
-                    let t = self.eks(a, harap);
+                    let t = self.eks_nilai(a, harap);
                     if !matches!(t, Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Pecah) {
                         self.galat(
                             a.span,
@@ -393,8 +446,9 @@ impl Pemeriksa<'_> {
                 }
             },
             ExprKind::Alamat { ubah, dasar } => {
+                // `&x` dengan `x` sebuah pinjaman meminjam ulang isinya.
                 let t = match self.perlu_tempat(dasar, "peminjaman") {
-                    Some(t) => t,
+                    Some(t) => self.tembus(dasar, t),
                     None => return Ty::Kosong,
                 };
                 if let Some(p) = self.cek_terpindah(&t.akar, &t.jalur) {
@@ -455,7 +509,7 @@ impl Pemeriksa<'_> {
             ExprKind::Indeks { dasar, indeks } => {
                 self.ctx.jangan_pindah += 1;
                 self.ctx.sebagai_dasar += 1;
-                let td = self.eks(dasar, None);
+                let td = self.eks_wadah(dasar);
                 self.ctx.sebagai_dasar -= 1;
                 self.ctx.jangan_pindah -= 1;
                 let t_dalam = match &td {
@@ -516,7 +570,7 @@ impl Pemeriksa<'_> {
                 ..
             } => {
                 self.ctx.jangan_pindah += 1;
-                let td = self.eks(dasar, None);
+                let td = self.eks_wadah(dasar);
                 self.ctx.jangan_pindah -= 1;
                 if td != Ty::Teks {
                     self.galat(
@@ -574,7 +628,7 @@ impl Pemeriksa<'_> {
                                 "E0336",
                             );
                         }
-                        if let Some(p) = self.cek_terpindah(&t.akar, jalur) {
+                        if let Some(p) = self.medan_terpindah(&t.akar, jalur) {
                             let nama_penuh = format!("{}.{}", t.akar, jalur);
                             self.galat(
                                 e.span,
@@ -624,8 +678,15 @@ impl Pemeriksa<'_> {
                     }
                 };
                 if !self.s.boleh_salin(&ty_medan) && self.ctx.jangan_pindah == 0 {
-                    if matches!(td, Ty::Ref { .. }) {
-                        self.galat(e.span, "tidak dapat memindahkan medan keluar dari pinjaman; salin dulu ke variabel lokal".into(), "E0377");
+                    // Jenis pinjaman yang dilewati, bila ada.
+                    let lewat = match (&td, &tempat_dasar) {
+                        (Ty::Ref { ubah, .. }, _) => Some(*ubah),
+                        (_, Some(t)) if t.lewat_ref => Some(t.ubah),
+                        _ => None,
+                    };
+                    let lacak = jalur_medan.as_ref().is_some_and(|j| !j.contains('['));
+                    if lewat.is_some() && (lewat == Some(false) || !lacak) {
+                        self.tolak_pindah_isi(e, &ty_medan, lewat == Some(true));
                     } else if let (Some(t), Some(jalur)) = (&tempat_dasar, &jalur_medan) {
                         if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, jalur, false) {
                             self.galat(
@@ -638,6 +699,9 @@ impl Pemeriksa<'_> {
                             );
                         }
                         self.tandai_pindah(&t.akar, jalur, e.span);
+                        if lewat.is_some() {
+                            self.catat_kosong(&t.akar, e.span);
+                        }
                     }
                     if !self.probe_pindah {
                         self.s.pindah.insert(e.id);
@@ -649,7 +713,7 @@ impl Pemeriksa<'_> {
                 // Bentuk teksnya hanya membaca nilainya, seperti `cetak`.
                 let lihat = u32::from(*ty == Ty::Teks);
                 self.ctx.jangan_pindah += lihat;
-                let asal = self.eks(nilai, None);
+                let asal = self.eks_nilai(nilai, None);
                 self.ctx.jangan_pindah -= lihat;
                 if !self.s.tipe_sah(ty) {
                     self.galat(e.span, self.s.pesan_tipe("", ty), "E0203");
@@ -793,7 +857,21 @@ impl Pemeriksa<'_> {
                     );
                     return Ty::Array(Box::new(Ty::Bil), 0);
                 }
+                // `[r, &x]` larik pinjaman; bila ada elemen yang jelas nilai
+                // (`[r, 1]`), `r` ikut dibaca isinya.
+                let pinjaman = isi.iter().all(|x| {
+                    matches!(
+                        x.kind,
+                        ExprKind::Alamat { .. } | ExprKind::Var(_) | ExprKind::Indeks { .. }
+                    )
+                });
                 let t0 = self.eks(&isi[0], harap_elemen.as_ref());
+                let t0 = match &t0 {
+                    Ty::Ref { ubah, .. } if harap_elemen.is_none() && (*ubah || !pinjaman) => {
+                        self.sebagai_nilai(&isi[0], t0)
+                    }
+                    _ => t0,
+                };
                 self.larang_salin_ubah(&isi[0], &t0);
                 for x in &isi[1..] {
                     let tx = self.eks(x, Some(&t0));
@@ -818,6 +896,12 @@ impl Pemeriksa<'_> {
                     _ => None,
                 };
                 let t0 = self.eks(nilai, harap_elemen.as_ref());
+                let t0 = match &t0 {
+                    Ty::Ref { ubah: true, .. } if harap_elemen.is_none() => {
+                        self.sebagai_nilai(nilai, t0)
+                    }
+                    _ => t0,
+                };
                 self.larang_salin_ubah(nilai, &t0);
                 if *n > 1 && mengandung_ref_ubah(&t0) {
                     self.galat(

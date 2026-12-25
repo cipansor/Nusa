@@ -357,8 +357,19 @@ impl<'a> Mesin<'a> {
     /// biayanya sebanding panjang jalur, bukan ukuran struk yang dilewati.
     fn tulis_di(&self, t: &mut Nilai, proyeksi: &[Proyeksi], v: Nilai, baris: u32) -> Hasil<()> {
         let Some((p, sisa)) = proyeksi.split_first() else {
-            *t = v;
-            return Ok(());
+            return match t {
+                // Rujukan tidak pernah diganti: yang ditulis isinya.
+                Nilai::Ref(s) => {
+                    let s = s.clone();
+                    let mut dalam = self.pinjam_ubah(&s)?;
+                    self.tulis_di(&mut dalam, proyeksi, v, baris)
+                }
+                Nilai::RefTempat(r) => self.tulis_ref(r, v, baris),
+                _ => {
+                    *t = v;
+                    Ok(())
+                }
+            };
         };
         let (data, mulai, i, panjang) = match (&mut *t, p) {
             (Nilai::Ref(s), _) => {
@@ -419,6 +430,27 @@ impl<'a> Mesin<'a> {
         }
         let mut isi = self.pinjam_ubah(&akar)?;
         self.tulis_di(&mut isi, &proyeksi, v, baris)
+    }
+
+    /// `x = v` dengan `x` rujukan: isinya diganti di tempatnya.
+    pub(super) fn tulis_isi(&mut self, slot: u32, v: Nilai) -> Hasil<()> {
+        let c = match self.slot(slot)? {
+            Nilai::Kotak(c) | Nilai::Ref(c) => {
+                let mut isi = pinjam_ubah(c)?;
+                if !matches!(*isi, Nilai::Ref(_) | Nilai::RefTempat(_)) {
+                    *isi = v;
+                    return Ok(());
+                }
+                c.clone()
+            }
+            Nilai::RefTempat(r) => return self.tulis_ref(r, v, 0),
+            _ => return Err(self.mati("penugasan lewat rujukan memerlukan rujukan")),
+        };
+        let t = TempatRef {
+            akar: c,
+            proyeksi: Vec::new(),
+        };
+        self.tulis_ref(&t, v, 0)
     }
 
     /// `x.a.b = v` dengan akar variabel: ditulis langsung di slotnya, atau di

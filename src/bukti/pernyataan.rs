@@ -121,6 +121,12 @@ impl Vc<'_> {
                 let n = self.simpan_atomik(nama, n);
                 j.env.insert(nama.clone(), n);
             }
+            // `r = v` lewat pinjaman: isi pemiliknya sudah dilupakan saat
+            // dipinjam, dan `r` sendiri tetap pinjaman yang sama.
+            Stmt::Tugas { target, nilai, .. } if self.sema.baca_lewat.contains(&target.id) => {
+                self.eks(nilai, j);
+                self.eks(target, j);
+            }
             Stmt::Tugas { target, nilai, .. } => match &target.kind {
                 ExprKind::Var(nama) => {
                     let mut n = self.eks(nilai, j);

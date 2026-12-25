@@ -7,6 +7,7 @@ use crate::sintaks::ast::*;
 use crate::sintaks::lex::KATA_KUNCI;
 use crate::sistem::Sistem;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 mod alur;
@@ -27,6 +28,8 @@ use percabangan::{Cabang, NilaiCabang};
 pub struct Sig {
     pub params: Vec<Ty>,
     pub hasil: Ty,
+    /// Dideklarasikan `luar fungsi`: tidak punya badan.
+    pub luar: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -88,7 +91,9 @@ impl Sema {
         };
         let salin = self.boleh_salin(muatan);
         match nilai {
-            Ty::Ref { ubah: true, .. } if agregat => Ikatan::Rujuk { ubah: true },
+            Ty::Ref { ubah: true, .. } if agregat || self.kasus_tulis.contains(&kasus) => {
+                Ikatan::Rujuk { ubah: true }
+            }
             Ty::Ref { ubah: true, .. } => Ikatan::Salin,
             _ if !agregat && *muatan != Ty::Teks => Ikatan::Salin,
             Ty::Ref { .. } if !salin => Ikatan::Rujuk { ubah: false },
@@ -164,6 +169,14 @@ pub struct Sema {
     /// `Kasus::id` yang nilainya tidak tersentuh selama cabangnya berjalan:
     /// muatannya dibaca di tempat, lihat [`Ikatan::Pandang`].
     pub kasus_pandang: HashSet<u32>,
+    /// `kasus` atas `&ubah` yang menulis salah satu namanya, jadi semua
+    /// namanya merujuk muatannya. Tanpa itu angka dan teks disalin, supaya
+    /// cabangnya boleh menulis ulang enumerasinya sendiri.
+    pub kasus_tulis: HashSet<u32>,
+    /// Ekspresi (nama atau elemen) bertipe pinjaman yang dipakai isinya:
+    /// `x + 1`, `x = v`, atau `&x` dengan `x: &ubah bil`. [`Sema::tipe`]
+    /// mencatat tipe isinya, bukan tipe pinjamannya.
+    pub baca_lewat: HashSet<u32>,
     /// Memo sifat tipe bernama (dapat disalin, memuat heap). Tanpa memo, setiap pemakaian variabel struk menelusuri
     /// semua medannya, dan struk bersarang berbentuk DAG eksponensial.
     /// Dikosongkan setiap kali deklarasi tipe bertambah.
@@ -254,12 +267,27 @@ struct FungsiCtx {
     keluar_loop: Vec<KeluarLoop>,
     /// Ekspresi yang hasilnya langsung disimpan atau dikembalikan.
     disimpan: Option<u32>,
+    /// Pinjaman `&ubah` di lingkup yang masih terbuka yang isinya pernah
+    /// dipindahkan keluar, lihat [`Pemeriksa::catat_kosong`].
+    kosong: Vec<Kosong>,
+    /// Pemakaian nilai yang sudah dipindahkan pernah dilaporkan di fungsi ini.
+    ada_terpindah: bool,
+    /// Variabel ikatan `kasus`, dan tempat enumerasi yang dicocokkannya.
+    ikatan_kasus: HashMap<u64, Option<Rc<str>>>,
     /// Pinjaman `&ubah` argumen yang masih "dipesan" (dua fase): bertindak
     /// sebagai pinjaman baca sampai semua argumen panggilan dievaluasi.
     dua_fase: Vec<(u64, usize, Span, String)>,
     /// Parameter mendapat id `1..=jumlah_param`; dipakai untuk memastikan
     /// irisan yang dikembalikan memang parameter, bukan memori lokal.
     jumlah_param: u64,
+}
+
+/// Pinjaman `&ubah` yang isinya dipindahkan keluar di `span`.
+struct Kosong {
+    id: u64,
+    nama: String,
+    kedalaman: usize,
+    span: Span,
 }
 
 /// Titik keluar sebuah loop: tanda keadaan saat masuk loop, serta gabungan
@@ -397,6 +425,8 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
         pindah: HashSet::new(),
         metode: HashSet::new(),
         kasus_pandang: HashSet::new(),
+        kasus_tulis: HashSet::new(),
+        baca_lewat: HashSet::new(),
         memo_sifat: Default::default(),
         memo_ukuran: Default::default(),
     };
@@ -481,6 +511,7 @@ impl Pemeriksa<'_> {
         if !self.terjangkau && matches!(kode, "E0320" | "E0321" | "E0331") {
             return;
         }
+        self.ctx.ada_terpindah |= kode == "E0320";
         self.s.galat(self.berkas, span, pesan, kode);
     }
 
@@ -584,7 +615,10 @@ impl Pemeriksa<'_> {
     }
 
     fn catat_tipe(&mut self, id: u32, ty: Ty) {
-        if !self.probe_pindah {
+        // Tempat yang dipakai isinya tetap tercatat sebagai isinya, walau
+        // ditelusuri lagi sebagai tempat.
+        let mentah = matches!(ty, Ty::Ref { .. }) && self.s.baca_lewat.contains(&id);
+        if !self.probe_pindah && !mentah {
             self.s.tipe.insert(id, ty);
         }
     }

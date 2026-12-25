@@ -202,6 +202,8 @@ pub(crate) enum E {
     /// Nilai untuk disimpan dari tempat bertipe rujukan: rujukan tetap
     /// rujukan, sehingga salinan nama lain menunjuk target yang sama.
     Simpan(Box<P>),
+    /// Isi yang dirujuk elemen bertipe rujukan.
+    Isi(Box<P>),
     Arit {
         op: OpArit,
         num: Num,
@@ -393,6 +395,11 @@ pub(crate) enum S {
     },
     /// Penugasan bilangan bulat ke variabel: jalur cepat tanpa `Nilai` antara.
     TugasVarBulat {
+        slot: u32,
+        nilai: E,
+    },
+    /// `x = v` dengan `x` rujukan: isinya yang diganti.
+    TugasIsi {
         slot: u32,
         nilai: E,
     },

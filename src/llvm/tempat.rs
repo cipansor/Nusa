@@ -126,7 +126,29 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// `p` alamat tempat `e`. Bila `e` pinjaman yang dipakai isinya, hasilnya
+    /// alamat isi itu.
+    fn tembus(&mut self, e: &Expr, p: String) -> String {
+        if !self.sema.baca_lewat.contains(&e.id) {
+            return p;
+        }
+        let dalam = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
+        self.muat(
+            &p,
+            &Ty::Ref {
+                ubah: false,
+                dalam: Box::new(dalam),
+            },
+        )
+    }
+
     pub(super) fn tempat_ptr(&mut self, e: &Expr) -> String {
+        let p = self.tempat_mentah(e);
+        self.tembus(e, p)
+    }
+
+    /// Alamat tempat `e` sendiri, walau isinya sebuah pinjaman.
+    fn tempat_mentah(&mut self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Var(n) => match self.cari(n) {
                 Some(l) => l.ptr,
@@ -318,7 +340,7 @@ impl<'a> Codegen<'a> {
                     "{} = getelementptr inbounds {}, {}* {}, i64 {}",
                     p, et, et, bp, idx
                 ));
-                p
+                self.tembus(e, p)
             }
             _ => self.tempat_ptr(e),
         }

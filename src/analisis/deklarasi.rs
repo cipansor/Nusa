@@ -303,6 +303,7 @@ impl Sema {
                 Sig {
                     params: f.params.iter().map(|p| p.ty.clone()).collect(),
                     hasil: f.hasil.clone(),
+                    luar: f.luar,
                 },
             );
         }
@@ -403,6 +404,10 @@ impl Sema {
                     )
                 })
             }),
+            Ty::Ref { dalam, .. } if matches!(**dalam, Ty::Ref { .. }) => Some(
+                "pinjaman atas pinjaman tidak diperlukan: `&` pada sebuah pinjaman meminjam isinya"
+                    .into(),
+            ),
             Ty::Ref { dalam, .. } => self.alasan_tipe(dalam),
             Ty::Daftar(d) => self.alasan_tipe(d).or_else(|| {
                 if self.memuat_heap(d) {
@@ -516,6 +521,9 @@ impl Sema {
             dalam_kontrak: false,
             keluar_loop: Vec::new(),
             disimpan: None,
+            kosong: Vec::new(),
+            ada_terpindah: false,
+            ikatan_kasus: HashMap::new(),
             dua_fase: Vec::new(),
             jumlah_param: f.params.len() as u64,
         };
@@ -547,7 +555,7 @@ impl Sema {
         };
         cek.ctx.dalam_kontrak = true;
         for e in f.perlu.iter() {
-            let t = cek.eks(e, None);
+            let t = cek.eks(e, Some(&Ty::Log));
             if t != Ty::Log {
                 cek.s.galat(
                     berkas,
@@ -573,6 +581,7 @@ impl Sema {
         cek.ctx.dalam_kontrak = false;
         cek.blok(&f.badan);
         cek.akhir_pernyataan();
+        cek.periksa_terisi(0, &f.badan);
     }
 }
 

@@ -210,13 +210,11 @@ impl Pengurai<'_> {
             }
             lain => {
                 let sp = self.intip_span();
-                let pesan = if crate::sintaks::lex::KATA_KUNCI
-                    .iter()
-                    .any(|(_, t)| *t == lain)
-                {
+                let kata_kunci = crate::sintaks::lex::dari_kata_kunci(&lain);
+                let pesan = if kata_kunci {
                     format!(
                         "{} adalah kata kunci, jadi tidak boleh dipakai sebagai {}; pilih nama lain",
-                        lain.sebutan(),
+                        crate::sintaks::lex::ejaan(&lain, sp.panjang),
                         konteks
                     )
                 } else {
@@ -228,7 +226,15 @@ impl Pengurai<'_> {
                 };
                 self.diag
                     .push(Diagnostik::galat(self.berkas, sp, pesan, "E0102"));
-                None
+                // Kata kunci yang ditulis sebagai nama tetap dianggap namanya,
+                // supaya sisa deklarasinya tidak menjadi galat ikutan.
+                let sebaris = self.pos > 0 && self.tok[self.pos - 1].1.baris == sp.baris;
+                let pembuka = matches!(lain, Tok::Fungsi | Tok::Struk | Tok::Enumerasi);
+                if !kata_kunci || !sebaris || pembuka {
+                    return None;
+                }
+                self.maju();
+                Some((lain.sebutan().trim_matches('`').to_string(), sp))
             }
         }
     }

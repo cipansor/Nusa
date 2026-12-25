@@ -78,6 +78,9 @@ const POTONGAN: &[&str] = &[
     "(jika benar { ",
     "= cocok ",
     "cocok &ubah ",
+    "= &ubah ",
+    ": &ubah bil",
+    "x = x + 1; ",
     "kasus A(x, _) ",
     "(bil, Daftar<bil>)",
     "lainnya ",
@@ -176,6 +179,7 @@ const BENIH_PROGRAM: &[&str] = &[
     "fungsi utama() -> bil {\n    ub d: Daftar<bil> = daftar();\n    untuk i dalam 0..10 { d.tambah(i * i); }\n    hapus(&ubah d, 0);\n    sisip(&ubah d, 2, 7);\n    cetak(panjang(d), ambil(d, 3), d[1])\n    kembali 0\n}\n",
     "struk R { nama: teks, isi: Daftar<bil> }\nenumerasi K { P(bil8, log), Q }\nenumerasi E { N, A(bil, Daftar<bil>), R(R, teks), L([bil; 3], K) }\nfungsi tulisi(e: &ubah E) {\n    cocok e {\n        kasus A(n, d) { d.tambah(n) }\n        kasus R(r, _) { r.isi.tambah(1); r.nama += \"x\" }\n        kasus L(a, k) { a[1] = 5; cocok k { kasus P(n, b) -> cetak(n, b), lainnya { } } }\n        lainnya { }\n    }\n}\nfungsi utama() -> bil {\n    ubah d: Daftar<bil> = daftar();\n    d.tambah(3);\n    ubah e = E::A(1, d);\n    untuk i dalam 0..3 {\n        e = cocok e { kasus A(n, x) -> E::A(n + i, x), lainnya -> e };\n        tulisi(&ubah e);\n    }\n    cocok &e { kasus A(_, x) -> cetak(panjang(x)), lainnya -> { e = E::N } }\n    tetap l = E::L([1, 2, 3], K::P(4, benar));\n    cetak(l == E::L([1; 3], K::Q), e);\n    cocok E::R(R { nama: \"a\", isi: daftar() }, \"b\") { kasus R(r, t) -> cetak(r.nama + t), lainnya { } }\n    kembali 0\n}\n",
     "enumerasi Pesan { Angka(bil), Kata(teks), Kosong }\nfungsi baca(p: Pesan) -> teks {\n    kembali cocok p {\n        kasus Angka(n) -> jika n > 3 { \"besar\" } selain jika n < 0 { gagal(\"minus\") } lain { \"{n}\" },\n        kasus Kata(t) -> { tetap u = t + \"!\"; u }\n        lainnya -> \"-\",\n    }\n}\nfungsi utama() -> bil {\n    ubah x = 1;\n    ubah d: Daftar<teks> = daftar();\n    untuk i dalam 0..5 {\n        tetap t = jika i == 3 { lanjut } lain { x += i; baca(Pesan::Angka(x)) };\n        d = jika x > 4 { d.tambah(t); d } lain { daftar() };\n        cetak(x + (jika x == 2 { x = 9; x } lain { 1 }) * 2, \"{jika x > 1 { t } lain { \"b\" }}\");\n    }\n    kembali jika d.panjang() > 9 { 1 } lain { 0 }\n}\n",
+    "enumerasi E { N, A(bil, teks), D(Daftar<bil>) }\nstruk S { e: E, n: bil }\nfungsi naik(x: &ubah bil) { x = x + 1; x += 2 }\nfungsi tukar(a: &ubah E, b: &ubah E) { tetap c = a; a = b; b = c }\nfungsi maju(e: &ubah E, n: &bil) -> bil {\n    tetap lama = e;\n    e = cocok lama { kasus A(k, _) -> E::A(k + n, \"c\"), kasus D(d) -> { ubah b = d; b.tambah(n); E::D(b) } lainnya -> E::A(n, \"a\") };\n    kembali n + 1\n}\nfungsi utama() -> bil {\n    ubah s = S { e: E::N, n: 1 };\n    naik(&ubah s.n);\n    ubah lain_ = E::A(4, \"b\");\n    tukar(&ubah s.e, &ubah lain_);\n    cocok &ubah s.e { kasus A(k, t) { k += 1; t = t + \"!\"; naik(k) } lainnya { } }\n    jika benar { tetap p = &ubah lain_; tetap y = p; p = y; tetap m = 3; cetak(maju(p, &m)); }\n    untuk i dalam 0..3 { tetap q = [&ubah s.n]; q[0] = q[0] * 2 + i }\n    cetak(s.n, lain_, s.e == E::N);\n    kembali 0\n}\n",
     "fungsi g(n: bil) -> bil\n    perlu n >= 0\n    jamin hasil >= 0\n{\n    ubah i: bil = 0;\n    selama i < n invarian i <= n { i = i + 1 }\n    kembali i\n}\nfungsi utama() -> bil { cetak(g(5)) kembali 0 }\n",
 ];
 
@@ -196,7 +200,12 @@ fn korpus() -> Vec<String> {
         }
     }
     // Program yang tertanam di uji regresi: sumber variasi yang paling kaya.
-    for uji in ["tests/regresi.rs", "tests/percabangan.rs"] {
+    for uji in [
+        "tests/regresi.rs",
+        "tests/percabangan.rs",
+        "tests/pinjaman.rs",
+        "tests/nilai_utuh.rs",
+    ] {
         let t = std::fs::read_to_string(akar.join(uji)).unwrap_or_default();
         for bagian in t.split("r#\"").skip(1) {
             if let Some((isi, _)) = bagian.split_once("\"#") {

@@ -106,6 +106,13 @@ pub(super) struct Tanda {
     lingkup: usize,
 }
 
+impl Tanda {
+    /// Banyaknya lingkup saat dipotret.
+    pub(super) fn lingkup(&self) -> usize {
+        self.lingkup
+    }
+}
+
 /// Keadaan relatif terhadap sebuah [`Tanda`]: hanya variabel (dari lingkup
 /// yang sudah ada saat dipotret) dan pinjaman yang berubah sejak itu.
 #[derive(Clone, Default, Debug)]
@@ -254,6 +261,11 @@ impl Keadaan {
 
     pub(super) fn cari(&self, nama: &str) -> Option<&Var> {
         self.lingkup.iter().rev().find_map(|l| l.get(nama))
+    }
+
+    /// Variabel `nama` di lingkup berkedalaman `k`.
+    pub(super) fn cari_di(&self, k: usize, nama: &str) -> Option<&Var> {
+        self.lingkup.get(k)?.get(nama)
     }
 
     fn cari_mut(&mut self, nama: &str) -> Option<(usize, &mut Var)> {

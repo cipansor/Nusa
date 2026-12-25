@@ -209,6 +209,12 @@ impl FnCtx {
     }
 }
 
+/// Simbol fungsi pengguna. Titiknya memisahkan nama itu dari semua fungsi
+/// runtime (`nusa_baris`, `nusa_rekursi`, …) dan fungsi bantu di IR.
+fn simbol_fungsi(nama: &str) -> String {
+    format!("@nusa.fungsi.{}", nama)
+}
+
 impl<'a> Codegen<'a> {
     fn emit(&mut self, s: &str) {
         if s.starts_with("br ") || s.starts_with("ret ") {
@@ -762,9 +768,9 @@ impl<'a> Codegen<'a> {
         self.fns.push(FungsiIr {
             nama: f.nama.clone(),
             tanda: format!(
-                "define {} @nusa_{}({}) {}",
+                "define {} {}({}) {}",
                 ret,
-                f.nama,
+                simbol_fungsi(&f.nama),
                 sig.join(", "),
                 ATRIBUT
             ),
@@ -781,16 +787,17 @@ impl<'a> Codegen<'a> {
             .get("utama")
             .map(|s| s.hasil.clone())
             .unwrap_or(Ty::Kosong);
+        let masuk = simbol_fungsi("utama");
         if hasil == Ty::Kosong {
             format!(
-                "define internal i32 @nusa.masuk() {} {{\n  call void @nusa_utama()\n  ret i32 0\n}}\n{}",
-                ATRIBUT, MAIN
+                "define internal i32 @nusa.masuk() {} {{\n  call void {}()\n  ret i32 0\n}}\n{}",
+                ATRIBUT, masuk, MAIN
             )
         } else {
             let r = self.tmp();
             format!(
-                "define internal i32 @nusa.masuk() {} {{\n  {} = call i64 @nusa_utama()\n  %kode = trunc i64 {} to i32\n  ret i32 %kode\n}}\n{}",
-                ATRIBUT, r, r, MAIN
+                "define internal i32 @nusa.masuk() {} {{\n  {} = call i64 {}()\n  %kode = trunc i64 {} to i32\n  ret i32 %kode\n}}\n{}",
+                ATRIBUT, r, masuk, r, MAIN
             )
         }
     }

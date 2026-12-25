@@ -84,11 +84,13 @@ fn bulat(t: &Ty) -> bool {
     )
 }
 
-/// `x = nilai`. `x = x` tidak menyalin apa pun: bentuk itu muncul dari
+/// `x = nilai`; `rujukan` bila `x` rujukan yang isinya diganti. `x = x`
+/// tidak menyalin apa pun: bentuk itu muncul dari
 /// `x = jika a { x[i] = v; x } lain { x }`.
-fn tugas_var(slot: u32, nilai: E, ty: &Ty) -> S {
+fn tugas_var(slot: u32, nilai: E, ty: &Ty, rujukan: bool) -> S {
     match nilai {
         E::Var(asal) if asal == slot => S::Blok(Box::new([])),
+        nilai if rujukan => S::TugasIsi { slot, nilai },
         nilai if bulat(ty) => S::TugasVarBulat { slot, nilai },
         nilai => S::TugasVar { slot, nilai },
     }
@@ -128,6 +130,11 @@ impl<'a> Penurun<'a> {
 
     fn tipe(&self, e: &Expr) -> Ty {
         self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil)
+    }
+
+    /// `e` bertipe rujukan, tetapi yang dipakai isinya.
+    fn isinya(&self, e: &Expr) -> bool {
+        self.sema.baca_lewat.contains(&e.id)
     }
 
     fn slot_baru(&mut self, nama: &'a str) -> u32 {
@@ -195,12 +202,13 @@ impl<'a> Penurun<'a> {
                 span,
             } => {
                 let ty_nilai = self.tipe(nilai);
+                let rujukan = self.isinya(target);
                 let mut dahulu = None;
                 let nilai = match (&target.kind, &nilai.kind) {
                     (ExprKind::Var(n), ExprKind::Jika(_) | ExprKind::Cocok(_)) => {
                         let slot = self.cari(n);
                         let tugas = |nilai| match slot {
-                            Some(slot) => tugas_var(slot, nilai, &ty_nilai),
+                            Some(slot) => tugas_var(slot, nilai, &ty_nilai, rujukan),
                             None => S::Ekspresi {
                                 e: galat(format!("variabel `{}` tidak ada", n)),
                                 ty: Ty::Kosong,
@@ -222,7 +230,7 @@ impl<'a> Penurun<'a> {
                 };
                 let tugas = match &target.kind {
                     ExprKind::Var(n) => match self.cari(n) {
-                        Some(slot) => tugas_var(slot, nilai, &ty_nilai),
+                        Some(slot) => tugas_var(slot, nilai, &ty_nilai, rujukan),
                         None => S::Blok(Box::new([
                             S::Ekspresi {
                                 e: nilai,
@@ -236,9 +244,10 @@ impl<'a> Penurun<'a> {
                     },
                     // `d[0].a[f(&ubah d)] = v`: indeks dapat memindahkan atau
                     // menghapus elemen yang memuat lariknya, jadi tempatnya
-                    // diurai ulang setelah indeks dievaluasi.
+                    // diurai ulang setelah indeks dievaluasi. Elemen berupa
+                    // rujukan ditembus, bukan diganti.
                     ExprKind::Indeks { dasar, indeks }
-                        if lewat_indeks(dasar) && !indeks.tanpa_panggilan() =>
+                        if rujukan || lewat_indeks(dasar) && !indeks.tanpa_panggilan() =>
                     {
                         S::TugasTempat {
                             tempat: self.tempat(target),
@@ -534,6 +543,8 @@ impl<'a> Penurun<'a> {
                     stabil,
                 }
             }
+            // `&x` atas rujukan meminjam ulang isinya: rujukan yang sama.
+            ExprKind::Alamat { dasar, .. } if self.isinya(dasar) => self.tempat(dasar),
             ExprKind::Alamat { dasar, .. } => {
                 let d = self.tempat(dasar);
                 let stabil = d.stabil;
@@ -614,6 +625,10 @@ impl<'a> Penurun<'a> {
                 Some(s) => E::Var(s),
                 None => galat(format!("variabel `{}` tidak ada", n)),
             },
+            ExprKind::Alamat { dasar, .. } if self.isinya(dasar) => {
+                E::Simpan(Box::new(self.tempat(dasar)))
+            }
+            ExprKind::Indeks { .. } if self.isinya(e) => E::Isi(Box::new(self.tempat(e))),
             ExprKind::Medan { .. } | ExprKind::Indeks { .. } | ExprKind::Alamat { .. } => {
                 E::Tempat(Box::new(self.tempat(e)))
             }

@@ -227,6 +227,10 @@ impl<'a> Mesin<'a> {
             E::Var(s) => return self.baca_var(*s),
             E::Tempat(p) => return self.nilai_p(p),
             E::Simpan(p) => return self.simpan(p),
+            E::Isi(p) => {
+                let v = self.nilai_p(p)?;
+                return self.ikut_ref(v);
+            }
             E::Arit { .. } | E::Bagi { .. } | E::Geser { .. } | E::NegBulat { .. } => {
                 Nilai::Bulat(self.eks_i(e)?)
             }

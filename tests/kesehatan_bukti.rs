@@ -88,6 +88,12 @@ fungsi awal(t: teks, n: bil) -> teks perlu n >= 0 dan n <= panjang(t) jamin panj
 struk N { t: teks, n: bil }
 fungsi bacalah(t: teks) -> bil perlu t.bisa_bil() jamin hasil == t sebagai bil { kembali t sebagai bil }
 fungsi panjangi(x: &ubah N) -> bil { x.t += "abc"; kembali 0 }
+fungsi setel(x: &ubah bil) -> bil { x = 100; kembali 0 }
+fungsi ganti3(a: &ubah [bil; 3]) { a = [100, 100, 100] }
+fungsi balik(x: &ubah log) { x = bukan x }
+fungsi sambung(t: &ubah teks) { t += "xxxxx" }
+fungsi ganti_s(s: &ubah Sx) { s = Sx { a: [100, 2, 3], d: daftar() } }
+fungsi intip(x: &bil) -> bil { kembali x }
 "#;
 
 /// Badan `utama()` yang melanggar penjaga saat dijalankan (`b` hanya dua
@@ -95,6 +101,69 @@ fungsi panjangi(x: &ubah N) -> bil { x.t += "abc"; kembali 0 }
 /// melupakan satu efek: `&ubah`, sisi kanan `dan`/`atau` yang tidak
 /// dievaluasi, `henti`, badan loop yang diabaikan, atau bayangan nama.
 const PELANGGAR: &[&str] = &[
+    // Nilai utuh diganti lewat pinjaman.
+    "ubah x = 1; tetap k = setel(&ubah x); cetak(b[x])",
+    "ubah x = 1; tetap k = setel(&ubah x); cetak(b[x + k])",
+    "ubah x = 1; tetap r = &ubah x; r = 100; cetak(b[r])",
+    "ubah x = 1; { tetap r = &ubah x; r = 100; } cetak(b[x])",
+    "ubah x = 1; { tetap r = &ubah x; r += 5; } cetak(b[x])",
+    "ubah x = 1; tetap r = &x; cetak(b[r + 1])",
+    "ubah x = 1; tetap r = &ubah x; tetap y = r; r = 7; cetak(b[r - y - 1])",
+    "ubah x = 1; { tetap r = &ubah x; tetap k = setel(r); } cetak(b[x])",
+    "ubah x = 1; { tetap r = &ubah x; tetap k = setel(&ubah r); } cetak(b[x])",
+    "ubah x = 1; { tetap rs = [&ubah x]; rs[0] = 100; } cetak(b[x])",
+    "ubah x = 1; { tetap rs = [&ubah x]; cetak(rs[1]) }",
+    "ubah x = 1; { tetap rs = [&ubah x]; rs[1] = 5 }",
+    "ubah x = 1; ubah y = 2; { tetap rs = [&ubah x, &ubah y]; rs[0] = 100; cetak(b[rs[1] - 1]); } cetak(b[x])",
+    "ubah x = 1; tetap rs = [&ubah x]; rs[0] = 100; cetak(b[rs[0]])",
+    "ubah x = 1; ubah i = 0; { tetap r = &ubah x; selama i < 400 { r += 1; i += 1 } } cetak(b[x])",
+    "ubah x = 1; untuk i dalam 0..400 { tetap r = &ubah x; r = i } cetak(b[x])",
+    "ubah x = 1; untuk i dalam 0..3 { tetap r = &ubah x; r = i } cetak(b[x])",
+    "ubah x = 1; untuk i dalam 0..3 { tetap k = setel(&ubah x); } cetak(b[x])",
+    "ubah x = 1; jika benar { tetap r = &ubah x; r = 100 } cetak(b[x])",
+    "ubah x = 1; tetap y = jika benar { tetap r = &ubah x; r = 100; 0 } lain { 1 }; cetak(b[x + y])",
+    "ubah x = 1; { tetap r = &ubah x; r = 0; } cetak(10 / x)",
+    "ubah x = 1; { tetap r = &ubah x; jika r == 1 { r = 5 } } jika x == 1 { cetak(1) } lain { cetak(b[2]) }",
+    "ubah x = 1; tetap r = &ubah x; jika r == 1 { r = 5; cetak(b[r]) }",
+    "ubah x = 1; tetap r = &ubah x; jika r < 2 dan r >= 0 { r = 5; cetak(b[r]) }",
+    "ubah x = 1; tetap r = &ubah x; untuk i dalam 0..r { cetak(b[i + 2]) }",
+    "ubah x = 1; tetap r = &x; untuk i dalam 0..=r { cetak(b[i + 1]) }",
+    "ubah x = 1; tetap r = &ubah x; tegas r == 0",
+    "ubah x = 1; tetap r = &ubah x; r = 3; tegas r == 1",
+    "ubah x = benar; tetap r = &ubah x; r = salah; tegas r",
+    "ubah x = benar; { tetap r = &ubah x; r = salah; } tegas x",
+    "ubah x = benar; balik(&ubah x); tegas x",
+    "ubah a = [1,2,3]; ganti3(&ubah a); cetak(b[a[0]])",
+    "ubah a = [1,2,3]; tetap r = &ubah a; r = [9,9,9]; cetak(b[r[0]])",
+    "ubah a = [1,2,3]; tetap r = &ubah a; r = [9,9,9]; cetak(r[3])",
+    "ubah a = [1,2,3]; { tetap r = &ubah a; r = [9,9,9]; } cetak(b[a[0]])",
+    "ubah a = [1,2,3]; tetap r = &ubah a; tetap c = r; cetak(b[c[1]])",
+    "ubah a = [1,2,3]; tetap r = &ubah a; ubah c = r; c[0] = 9; cetak(b[c[0]])",
+    r#"ubah t = "ab"; tetap r = &ubah t; r = "abc"; cetak(b[panjang(r)])"#,
+    r#"ubah t = "ab"; tetap r = &ubah t; r += "abc"; cetak(r[5])"#,
+    r#"ubah t = "ab"; { tetap r = &ubah t; r = "abc"; } cetak(b[panjang(t)])"#,
+    r#"ubah t = "ab"; sambung(&ubah t); cetak(b[panjang(t)])"#,
+    r#"ubah t = "ab"; { tetap r = &ubah t; sambung(r); } cetak(b[panjang(t) - 5])"#,
+    r#"ubah t = "1"; { tetap r = &ubah t; r = "z"; } cetak(t sebagai bil)"#,
+    r#"ubah t = "1"; tetap r = &ubah t; jika r.bisa_bil() { r = "x"; cetak(r sebagai bil) }"#,
+    r#"ubah t = "abc"; tetap r = &ubah t; r = r[1..]; cetak(r[2])"#,
+    r#"ubah t = "abc"; tetap r = &ubah t; tetap u = r; r = "a"; cetak(r[panjang(u) - 1])"#,
+    "ubah s = bs(); { tetap r = &ubah s; r = Sx { a: [7,7,7], d: daftar() }; } cetak(b[s.a[0]])",
+    "ubah s = bs(); ganti_s(&ubah s); cetak(b[s.a[0]])",
+    "ubah w = W::A; { tetap r = &ubah w; r = W::B; } tegas w == W::A",
+    "ubah w = W::A; tetap r = &ubah w; r = W::B; tegas r == W::A",
+    "ubah w = W::A; tetap r = &ubah w; r = W::C; jika r == W::C { cetak(b[2]) }",
+    "ubah x = 1; tetap r = &ubah x; r = 0; cetak(10 / r)",
+    "ubah x = 1; tetap r = &ubah x; r = 9223372036854775807; r += 1",
+    "ubah x: nat8 = 1; tetap r = &ubah x; r = 255; r += 1",
+    "ubah x: nat8 = 200; tetap r = &x; cetak(r + r)",
+    "ubah x = 1; cetak(b[intip(&x) + 1])",
+    "ubah x = 1; tetap r = &x; tetap s = r; cetak(b[s + 1])",
+    "ubah x = 1; tetap r = &x; cetak(b[x + r])",
+    "ubah x = 1; ubah y = 0; { tetap r = &ubah x; y = r; r = 9; y += r } cetak(b[x], b[y])",
+    "ubah d: Daftar<bil> = daftar(); { tetap r = &ubah d; r = buatd(); } cetak(b[d[0]])",
+    "ubah d = buatd(); tetap r = &ubah d; tetap l = r; r = daftar(); cetak(l[0], r[0])",
+    "ubah d = buatd(); { tetap r = &ubah d; r = daftar(); } cetak(d[0])",
     r#"cetak("x" sebagai bil)"#,
     r#"tetap v = V::V1(1, [2; 3]); tegas v != V::V1(1, [2; 3])"#,
     r#"tetap v = V::V1(b[2], [2; 3]); cetak(v)"#,
@@ -323,6 +392,13 @@ fn pola_wajar_tetap_terbukti() {
         return;
     }
     const WAJAR: &[&str] = &[
+        "tetap r = &b; cetak(b[panjang(r) - 1])",
+        "ubah x = 0; tetap r = &ubah x; r = 1; tetap k = r; jika k >= 0 dan k < 2 { cetak(b[k]) }",
+        "ubah x = 0; { tetap r = &ubah x; r = 1; } jika x >= 0 dan x < 2 { cetak(b[x]) }",
+        "ubah x = 5; { tetap rs = [&ubah x]; rs[0] = 3; } x = 1; cetak(b[x])",
+        "ubah x = benar; { tetap rs = [&ubah x]; rs[0] = salah; } x = benar; tegas x",
+        r#"ubah t = "ab"; { tetap r = &ubah t; r += "c"; r = r + "d" } untuk i dalam 0..panjang(t) { cetak(t[i]) }"#,
+        "ubah w = W::A; { tetap r = &ubah w; r = W::B } jika w == W::A { cetak(b[0]) }",
         "ubah i = 0; selama i < panjang(b) dan b[i] != 2 invarian i >= 0 { i += 1; }",
         "tetap m = [[1, 1], [0, 1]]; tetap r = m[1]; cetak(b[r[0]])",
         "tetap y = jika b[0] > 1 { 1 } lain { 0 }; cetak(b[y])",
@@ -550,7 +626,45 @@ impl Gen {
             panjang,
             ubah,
         };
-        match self.r.bawah(120) {
+        match self.r.bawah(134) {
+            // Nilai utuh dibaca dan diganti lewat pinjamannya. Di dalam
+            // bloknya `r` variabel biasa, sedangkan pemiliknya terkunci.
+            120..=127 if self.dalam < 4 => {
+                let Some(a) = self.pilih(sc, false, true) else {
+                    return;
+                };
+                let n = self.baru("r");
+                let larik = self.r.peluang(20);
+                let (dipinjam, tempat) = match larik {
+                    true => (format!("[&ubah {}]", a.nama), format!("{n}[0]")),
+                    false => (format!("&ubah {}", a.nama), n.clone()),
+                };
+                self.k(format!("{{ tetap {n} = {dipinjam};"));
+                self.kunci.push(a.nama);
+                self.blok(sc, Some(var(&tempat, 0, true)), 3, loop_);
+                self.kunci.pop();
+                self.k("}");
+            }
+            128..=133 => {
+                let (Some(a), larik) = (self.pilih(sc, false, true), self.pilih(sc, true, true))
+                else {
+                    return;
+                };
+                let larik = larik.filter(|l| l.panjang == 3).map(|l| l.nama);
+                self.kunci.extend(larik.clone());
+                let (e, f) = (self.bil(sc, 1), self.bil(sc, 1));
+                if larik.is_some() {
+                    self.kunci.pop();
+                }
+                let baris = match (self.r.bawah(4), larik) {
+                    (0, Some(l)) => format!("ganti3(&ubah {l}, {e});"),
+                    (1, Some(l)) => format!(
+                        "{{ tetap r = &ubah {l}; tetap lama = r; r = [{e}, lama[0], {f}]; }}"
+                    ),
+                    _ => format!("setel(&ubah {}, {e});", a.nama),
+                };
+                self.k(baris);
+            }
             112..=119 if self.dalam < 4 => {
                 let lama = self.pilih(sc, false, true).filter(|_| self.r.peluang(50));
                 let n = lama
@@ -768,6 +882,8 @@ fn program(benih: u64) -> Gen {
     };
     g.k("fungsi rusak(a: &ubah [bil; 3], v: bil) -> bil { a[1] = v; a[0] = a[0] + 1; kembali a[2] }");
     g.k("fungsi isi(a: &ubah [bil; 3], v: bil) { a[2] = v; a[0] = 1 }");
+    g.k("fungsi setel(x: &ubah bil, v: bil) { x = jika v > 3 { v } lain { x - v } }");
+    g.k("fungsi ganti3(a: &ubah [bil; 3], v: bil) { a = [a[1], v, a[0]] }");
     g.k("fungsi tambah1(x: bil) -> bil perlu x < 1000 jamin hasil == x + 1 { kembali x + 1 }");
     g.k("fungsi kecil(x: bil) -> log perlu x > -50 jamin hasil == (x < 3) { kembali x < 3 }");
     g.k("fungsi awal(t: teks, n: bil) -> teks perlu n >= 0 dan n <= panjang(t) jamin panjang(hasil) == n { kembali t[..n] }");

@@ -9,6 +9,7 @@ impl<'a> Codegen<'a> {
         match jenis {
             Some(Panggilan::Fungsi(n)) => {
                 let sig = self.sema.sig.get(&n).cloned();
+                let simbol = simbol_fungsi(&n);
                 self.dipanggil.insert(n.clone());
                 let (params, hasil) = match sig {
                     Some(s) => (s.params, s.hasil),
@@ -69,7 +70,7 @@ impl<'a> Codegen<'a> {
                     let r = self.sementara(&hasil);
                     let t = self.llty_nilai(&hasil);
                     argv.insert(0, format!("{} {}", t, r));
-                    self.emit(&format!("call void @nusa_{}({})", n, argv.join(", ")));
+                    self.emit(&format!("call void {}({})", simbol, argv.join(", ")));
                     let v = Val { reg: r, ty: hasil };
                     self.hasil_baru(&v);
                     return v;
@@ -77,7 +78,7 @@ impl<'a> Codegen<'a> {
                 let ret = self.llty(&hasil);
                 let r = self.tmp();
                 if hasil == Ty::Kosong {
-                    self.emit(&format!("call void @nusa_{}({})", n, argv.join(", ")));
+                    self.emit(&format!("call void {}({})", simbol, argv.join(", ")));
                     let _ = r;
                     Val {
                         reg: "0".into(),
@@ -85,10 +86,10 @@ impl<'a> Codegen<'a> {
                     }
                 } else {
                     self.emit(&format!(
-                        "{} = call {} @nusa_{}({})",
+                        "{} = call {} {}({})",
                         r,
                         ret,
-                        n,
+                        simbol,
                         argv.join(", ")
                     ));
                     let v = Val { reg: r, ty: hasil };

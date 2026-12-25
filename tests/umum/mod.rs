@@ -73,6 +73,16 @@ const BENTUK: [(&str, &[T]); 5] = [
     ("Dua", &[T::Teks, T::Bil8]),
 ];
 const SKALAR: [T; 7] = [T::Bil, T::Bil8, T::Bil32, T::Nat, T::Nat8, T::Log, T::Pecah];
+/// Tipe yang nilainya dibaca dan diganti utuh lewat pinjaman.
+const DIPINJAM: [T; 7] = [
+    T::Bil,
+    T::Bil8,
+    T::Log,
+    T::Teks,
+    T::Struk,
+    T::Larik,
+    T::Rupa,
+];
 
 impl T {
     fn nama(self) -> &'static str {
@@ -140,6 +150,8 @@ enum Param {
     Irisan,
     /// `&ubah Daftar<bil>`: ditulis lewat pinjaman (`d.tambah`, `d[i] = ..`).
     RujukDaftar,
+    /// `&T` atau `&ubah T` (`true`) yang dibaca dan diganti seperti nilai.
+    Pinjam(T, bool),
 }
 
 pub struct Generator<'a> {
@@ -243,6 +255,46 @@ fungsi isi_bentuk(b: Bentuk) -> teks {
 
 /// Enumerasi yang memiliki heap: muatannya dipindahkan, dirujuk, atau dibuang.
 const PEMBANTU_HARTA: &str = "\
+fungsi ganti(h: &ubah Harta, s: teks, n: bil) -> bil {
+    tetap lama = h;
+    jika n % 5 == 0 { h = Harta::Nihil; kembali 0 }
+    jika n % 5 == 1 { h = lama; kembali 1 }
+    h = cocok lama {
+        kasus Bil(a, d) -> { ubah e = d; e.tambah(n); jika n % 2 == 0 { Harta::Bil(a, e) } lain { Harta::Nihil } }
+        kasus Paket(p, t) -> Harta::Paket(rakit(p.nama, n), t + s)
+        kasus Kata(k, d) -> { ubah l = k; gilir(&ubah l, s); Harta::Kata(l, d) }
+        lainnya -> simpan_kata(s)
+    };
+    kembali n
+}
+
+fungsi gilir(d: &ubah Daftar<teks>, s: teks) {
+    ubah a = d;
+    a.tambah(s);
+    d = daftar();
+    untuk x dalam a { jika x == \"\" { lanjut } d.tambah(x) }
+    a = d;
+    d = a;
+}
+
+fungsi silang(a: &ubah Harta, b: &ubah Harta) {
+    tetap c = a;
+    a = b;
+    b = c;
+}
+
+fungsi ubah_paket(p: &ubah Paket, s: teks) -> bil {
+    ubah q = p;
+    q.nama += s;
+    gilir(&ubah q.isi, s);
+    p = q;
+    tetap isi = p.isi;
+    jika panjang(isi) > 6 { p.isi = daftar(); kembali 0 }
+    p.isi = isi;
+    { tetap r = &ubah p.nama; r = r[..0] + s; }
+    kembali panjang(p.isi)
+}
+
 fungsi tukar(h: Harta, n: bil) -> Harta {
     kembali cocok h {
         kasus Bil(_, d) -> { ubah e = d; e.tambah(n); Harta::Bil(n, e) }
@@ -1150,16 +1202,29 @@ impl Generator<'_> {
                     Some(format!("&{}", self.r.pilih(&v).nama))
                 }
                 Param::Irisan => Some(self.arg_irisan(d)),
-                Param::RujukStruk | Param::RujukDaftar => None,
+                Param::Pinjam(t, false) => {
+                    let v = self.nilai_utuh(*t);
+                    if v.is_empty() {
+                        self.dipinjam = dipinjam;
+                        return None;
+                    }
+                    Some(self.pinjam_atau_teruskan(&v, "&"))
+                }
+                Param::RujukStruk | Param::RujukDaftar | Param::Pinjam(..) => None,
             });
         }
         self.dipinjam = dipinjam;
         let mut terpakai: Vec<String> = Vec::new();
         for (k, p) in params.iter().enumerate() {
-            if let Param::RujukStruk = p {
+            let ty = match p {
+                Param::RujukStruk => Some(T::Struk),
+                Param::Pinjam(t, true) => Some(*t),
+                _ => None,
+            };
+            if let Some(ty) = ty {
                 let lain: Vec<&String> = args.iter().flatten().collect();
                 let v: Vec<Var> = self
-                    .var_tulis(T::Struk)
+                    .var_tulis(ty)
                     .into_iter()
                     .filter(|v| {
                         !terpakai.contains(&v.nama) && !lain.iter().any(|a| menyebut(a, &v.nama))
@@ -1168,9 +1233,9 @@ impl Generator<'_> {
                 if v.is_empty() {
                     return None;
                 }
-                let n = self.r.pilih(&v).nama.clone();
-                terpakai.push(n.clone());
-                args[k] = Some(format!("&ubah {}", n));
+                let v = [self.r.pilih(&v).clone()];
+                terpakai.push(v[0].nama.clone());
+                args[k] = Some(self.pinjam_atau_teruskan(&v, "&ubah "));
             }
             if let Param::RujukDaftar = p {
                 let lain: Vec<&String> = args.iter().flatten().collect();
@@ -1198,6 +1263,15 @@ impl Generator<'_> {
         }
         let args: Vec<String> = args.into_iter().flatten().collect();
         Some(format!("{}({})", nama, args.join(", ")))
+    }
+
+    /// `&x`, atau `x` saja bila `x` sendiri pinjaman `&ubah`.
+    fn pinjam_atau_teruskan(&mut self, v: &[Var], tanda: &str) -> String {
+        let v = self.r.pilih(v).clone();
+        match v.nama.starts_with("ru") && self.r.peluang(50) {
+            true => v.nama,
+            false => format!("{tanda}{}", v.nama),
+        }
     }
 
     /// Argumen untuk parameter `[bil]`.
@@ -1368,7 +1442,10 @@ impl Generator<'_> {
             };
             let terikat = self.lingkup.last().cloned().unwrap_or_default();
             let agregat = |v: &Var| matches!(v.ty, T::Struk | T::Larik);
+            // Cabang yang menulis salah satu namanya merujuk semuanya.
+            let ditulis = rujuk == "&ubah " && !terikat.is_empty() && self.r.peluang(50);
             let dirujuk = varian == "Dalam"
+                || ditulis
                 || terikat.iter().any(agregat)
                 || rujuk == "&" && terikat.iter().any(|v| v.ty == T::Teks);
             if rujuk == "&ubah " && dirujuk {
@@ -1377,8 +1454,9 @@ impl Generator<'_> {
                     l.retain(|v| v.nama != akar);
                 }
                 for v in self.lingkup.last_mut().into_iter().flatten() {
-                    v.rujuk = agregat(v);
+                    v.rujuk = agregat(v) && !ditulis;
                     v.medan = v.ty == T::Struk;
+                    v.tulis = ditulis;
                 }
             } else if rujuk == "&" && dirujuk {
                 self.kunci(&akar);
@@ -1388,6 +1466,11 @@ impl Generator<'_> {
                 self.baris(&format!(
                     "    cocok {bentuk} {{ kasus Dua(s, n) -> cetak(s, n, {l}), kasus Kata(s) -> tulis(s), lainnya {{ }} }}"
                 ));
+            }
+            if ditulis {
+                let v = self.r.pilih(&terikat).clone();
+                let e = self.eks(v.ty, 1);
+                self.baris(&format!("    {} = {e};", v.nama));
             }
             for v in terikat.iter().filter(|_| rujuk == "&ubah ") {
                 if v.ty == T::Larik {
@@ -1455,7 +1538,12 @@ impl Generator<'_> {
         self.baris(&format!("ubah {h}: Harta = {nilai};"));
         for _ in 0..1 + self.r.bawah(4) {
             let (e, n) = (self.eks(T::Teks, 1), self.r.bawah(9));
-            let baris = match self.r.bawah(9) {
+            let baris = match self.r.bawah(15) {
+                9 | 10 => format!("cetak(ganti(&ubah {h}, {e}, {n}));"),
+                11 => format!("jika benar {{ ubah lain_ = simpan_kata({e}); silang(&ubah {h}, &ubah lain_); cetak(tera(&lain_)); }}"),
+                12 => format!("jika benar {{ tetap r = &ubah {h}; tetap y = r; jika {n} % 2 == 0 {{ r = y }} lain {{ r = tukar(y, {n}) }} cetak(ganti(r, \"g\", {n})); }}"),
+                13 => format!("cocok &ubah {h} {{ kasus Bil(a, d) {{ a = a % 7 + {n}; tetap y = d; d = y; }} kasus Paket(p, s) {{ s += {e}; cetak(ubah_paket(p, s)); }} kasus Kata(k, _) {{ gilir(k, {e}); }} kasus Rupa(r, t) {{ r = Rupa::Titik(t, 3); t.x = {n}; }} lainnya {{ }} }}"),
+                14 => format!("cocok &ubah {h} {{ kasus Rupa(r, _) {{ r = Rupa::Hampa; }} kasus Paket(p, s) {{ p = rakit(s, {n}); s = p.nama; }} lainnya {{ }} }}"),
                 0 => format!("{h} = tukar({h}, {n});"),
                 1 => format!("cetak(rawat(&ubah {h}, {e}));"),
                 2 => format!("{h} = cocok {h} {{ kasus Bil(a, d) -> Harta::Bil(a % 9 + {n}, d), kasus Kata(k, _) -> Harta::Kata(k, daftar()), lainnya -> {h} }};"),
@@ -1554,6 +1642,48 @@ impl Generator<'_> {
         self.indent -= 1;
         self.baris("}");
         self.baris(&format!("cetak({}.x, \" \", {}.z[1])", nama, nama));
+    }
+
+    /// `{ tetap r = &ubah x; … }`: di dalamnya `r` dipakai seperti `x`, yang
+    /// sendirinya tidak boleh disebut. Kadang lewat larik pinjaman.
+    fn nilai_dipinjam(&mut self, d: usize) {
+        let ty = *self.r.pilih(&DIPINJAM);
+        let v: Vec<Var> = self.var_tulis(ty);
+        if v.is_empty() {
+            return self.deklarasi();
+        }
+        let x = self.r.pilih(&v).nama.clone();
+        let lama = self.lingkup.clone();
+        for l in &mut self.lingkup {
+            l.retain(|v| v.nama != x);
+        }
+        let r = self.baru("ru");
+        let (asal, nama) = match self.r.bawah(6) {
+            0 => (format!("[&ubah {x}]"), format!("{r}[0]")),
+            _ => (format!("&ubah {x}"), r.clone()),
+        };
+        self.baris(&format!("jika benar {{ tetap {r} = {asal};"));
+        self.lingkup.push(Vec::new());
+        self.ikat(nama.clone(), ty, true);
+        if self.r.peluang(40) {
+            let y = self.baru("v");
+            self.baris(&format!("    ubah {y} = {nama};"));
+            self.ikat(y, ty, true);
+        }
+        let n = 1 + self.r.bawah(3);
+        self.blok(n, d + 1);
+        if self.r.peluang(60) {
+            let e = self.eks(ty, 1);
+            self.baris(&format!("    {nama} = {e};"));
+        }
+        self.baris("}");
+        self.lingkup = lama;
+        match ty {
+            T::Struk => self.baris(&format!("cetak({x}.x, {x}.z[1]);")),
+            T::Larik => self.baris(&format!("cetak({x}[0], {x}[2]);")),
+            T::Rupa => self.baris(&format!("cetak(tera_rupa(&{x}));")),
+            _ => self.baris(&format!("cetak({x});")),
+        }
     }
 
     /// `Daftar<Titik>`: salin antar elemen, tulis menembus elemen (kadang
@@ -1695,7 +1825,9 @@ impl Generator<'_> {
         for _ in 0..1 + self.r.bawah(4) {
             let e = self.eks(T::Teks, 1);
             let i = self.r.bawah(2);
-            let baris = match self.r.bawah(12) {
+            let baris = match self.r.bawah(14) {
+                12 => format!("cetak(ubah_paket(&ubah {g}, {e}));"),
+                13 => format!("jika benar {{ tetap r = &ubah {g}; ubah y = r; y.isi.tambah({e}); r = y; gilir(&ubah r.isi, r.nama); }}"),
                 8 => format!("cetak({g}.nama + kosongkan(&ubah {g}, {e}) + {g}.dua[{i}]);"),
                 9 => format!(
                     "{g}.nama = satukan([{g}.nama, {g}.dua[{i}], kosongkan(&ubah {g}, {g}.nama + {e})]);"
@@ -1735,7 +1867,8 @@ impl Generator<'_> {
     }
 
     fn stmt(&mut self, d: usize) {
-        match self.r.bawah(41) {
+        match self.r.bawah(45) {
+            41..=43 if d < 3 => self.nilai_dipinjam(d),
             35 | 36 if d < 3 => self.cocok_rupa(d),
             37 => self.daftar_rupa(),
             38 | 39 if d < 3 => self.harta(d),
@@ -2117,7 +2250,9 @@ impl Generator<'_> {
         self.lingkup.push(Vec::new());
         for _ in 0..self.r.bawah(4) {
             let p = self.baru("p");
-            let jenis = match self.r.bawah(11) {
+            let jenis = match self.r.bawah(15) {
+                11 | 12 => Param::Pinjam(*self.r.pilih(&DIPINJAM), true),
+                13 | 14 => Param::Pinjam(*self.r.pilih(&DIPINJAM), false),
                 9 => Param::Nilai(T::Teks),
                 10 => Param::Nilai(*self.r.pilih(&[T::Struk, T::Larik, T::Rupa])),
                 0 => Param::RujukStruk,
@@ -2141,6 +2276,14 @@ impl Generator<'_> {
                     teks_param.push(format!("{}: &Deret", p));
                     self.ikat(p, T::Larik, false);
                     self.tandai_rujukan();
+                }
+                Param::Pinjam(t, ubah) => {
+                    let (tanda, p) = match ubah {
+                        true => ("&ubah ", p.replacen('p', "ru", 1)),
+                        false => ("&", p),
+                    };
+                    teks_param.push(format!("{p}: {tanda}{}", t.nama()));
+                    self.ikat(p, t, ubah);
                 }
                 Param::Irisan => {
                     teks_param.push(format!("{}: [bil]", p));

@@ -44,6 +44,10 @@ impl<'a> Mesin<'a> {
                 let v = self.eks_milik(nilai)?;
                 self.tulis_var(*slot, v)?;
             }
+            S::TugasIsi { slot, nilai } => {
+                let v = self.eks_milik(nilai)?;
+                self.tulis_isi(*slot, v)?;
+            }
             S::TugasIndeks {
                 dasar,
                 indeks,

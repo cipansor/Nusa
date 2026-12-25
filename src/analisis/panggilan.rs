@@ -453,7 +453,7 @@ impl Pemeriksa<'_> {
             None => return p.hasil(),
         };
         self.ctx.jangan_pindah += 1;
-        let t = self.eks(penerima, None);
+        let t = self.eks_wadah(penerima);
         self.ctx.jangan_pindah -= 1;
         let t = match t {
             Ty::Ref { dalam, .. } => *dalam,
@@ -593,6 +593,16 @@ impl Pemeriksa<'_> {
                     return Ty::Kosong;
                 }
             };
+            if sig.luar {
+                self.galat(
+                    e.span,
+                    format!(
+                        "`{}` dideklarasikan `luar fungsi`, dan memanggil fungsi dari luar Nusa belum didukung",
+                        nama
+                    ),
+                    "E0404",
+                );
+            }
             if args.len() != sig.params.len() {
                 self.galat(
                     e.span,
@@ -627,7 +637,10 @@ impl Pemeriksa<'_> {
                                 "E0355",
                             );
                         }
-                        if !self.cocok(p, &t) && !pinjaman_jadi_irisan(p, &t) {
+                        if !self.cocok(p, &t)
+                            && !pinjaman_jadi_irisan(p, &t)
+                            && !diteruskan_sebagai_baca(a, p, &t)
+                        {
                             let pesan = format!(
                                 "argumen ke-{} `{}` bertipe `{}`, diharapkan `{}`",
                                 i + 1,
@@ -670,7 +683,7 @@ impl Pemeriksa<'_> {
                 for a in args {
                     let simpan = self.ctx.jangan_pindah;
                     self.ctx.jangan_pindah += 1;
-                    let t = self.eks(a, None);
+                    let t = self.eks_nilai(a, None);
                     self.ctx.jangan_pindah = simpan;
                     let enum_sah = matches!(&t, Ty::Nama(n) if self.s.enumerasi.contains_key(n));
                     if !enum_sah
@@ -872,7 +885,7 @@ impl Pemeriksa<'_> {
                 let t = match args.first() {
                     Some(a) => {
                         self.ctx.jangan_pindah += 1;
-                        let t = self.eks(a, None);
+                        let t = self.eks_wadah(a);
                         self.ctx.jangan_pindah -= 1;
                         t
                     }
@@ -907,7 +920,7 @@ impl Pemeriksa<'_> {
                     return Ty::Kosong;
                 }
                 self.ctx.jangan_pindah += 1;
-                let t = self.eks(&args[0], None);
+                let t = self.eks_wadah(&args[0]);
                 self.ctx.jangan_pindah -= 1;
                 let t = match t {
                     Ty::Ref { dalam, .. } => *dalam,
@@ -979,4 +992,14 @@ fn literal_tetap(e: &Expr) -> bool {
         ExprKind::ArrayLit(isi) => isi.iter().all(literal_tetap),
         _ => false,
     }
+}
+
+/// `f(x)` dengan `x: &ubah T` untuk parameter `&T`: pinjamannya diteruskan
+/// hanya untuk dibaca.
+pub(super) fn diteruskan_sebagai_baca(a: &Expr, harap: &Ty, dapat: &Ty) -> bool {
+    let nama = matches!(a.kind, ExprKind::Var(_) | ExprKind::Indeks { .. });
+    nama && matches!(
+        (harap, dapat),
+        (Ty::Ref { ubah: false, dalam: x }, Ty::Ref { ubah: true, dalam: y }) if x == y
+    )
 }

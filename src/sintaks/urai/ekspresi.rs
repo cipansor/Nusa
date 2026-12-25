@@ -807,7 +807,19 @@ impl Pengurai<'_> {
                     format!("mengharapkan ekspresi, tetapi menemukan {}", lain.sebutan()),
                     "E0112",
                 ));
-                self.maju();
+                // Kurung kurawal tetap membuka dan menutup bloknya, supaya sisa
+                // berkas terurai benar.
+                if !matches!(lain, Tok::LBrace | Tok::RBrace) {
+                    self.maju();
+                }
+                // `lanjut(x)`: seluruh panggilannya sudah tercakup galat ini.
+                if self.intip() == &Tok::LPar && crate::sintaks::lex::dari_kata_kunci(&lain) {
+                    return Expr {
+                        id: self.id_baru(),
+                        span: sp,
+                        kind: ExprKind::Var(lain.sebutan().trim_matches('`').to_string()),
+                    };
+                }
                 self.eks_bil(0, sp)
             }
         }

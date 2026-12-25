@@ -1,12 +1,13 @@
 //! Pemeriksaan pernyataan: deklarasi, penugasan, kendali alur, dan loop.
 
+use super::panggilan::diteruskan_sebagai_baca;
 use super::*;
 
 impl Pemeriksa<'_> {
     pub(super) fn blok(&mut self, b: &Block) {
         self.masuk();
         self.badan(b, None);
-        self.keluar();
+        self.keluar_blok(b);
     }
 
     pub(super) fn badan_loop(&mut self, b: &Block) {
@@ -56,8 +57,31 @@ impl Pemeriksa<'_> {
                     }
                 }
                 let awal = self.ctx.kd.posisi_jurnal();
+                // `tetap y = x` dengan `x: &T` nama lain untuk pinjaman yang
+                // sama. `&ubah` tidak punya nama kedua dan variabel `ubah`
+                // memerlukan nilainya sendiri, jadi di sana isinya yang diambil.
                 let t_nilai = self.eks_simpan(nilai, ty.as_ref());
-                self.larang_salin_ubah(nilai, &t_nilai);
+                let t_nilai = match &t_nilai {
+                    Ty::Ref { ubah, .. } if ty.is_none() && (*ubah || !*tetap) => {
+                        self.sebagai_nilai(nilai, t_nilai)
+                    }
+                    _ => t_nilai,
+                };
+                let diteruskan = ty
+                    .as_ref()
+                    .is_some_and(|t| diteruskan_sebagai_baca(nilai, t, &t_nilai));
+                if diteruskan {
+                    let nama = self.tempat(nilai).map_or("…".into(), |t| t.akar);
+                    self.galat_saran(
+                        nilai.span,
+                        "pinjaman `&ubah` tidak dapat dipakai sebagai pinjaman baca begitu saja"
+                            .into(),
+                        "E0370",
+                        format!("pinjam ulang isinya: `&{}`", nama),
+                    );
+                } else {
+                    self.larang_salin_ubah(nilai, &t_nilai);
+                }
                 if matches!(t_nilai, Ty::Ref { .. }) && !*tetap {
                     self.galat(
                         *span,
@@ -73,7 +97,7 @@ impl Pemeriksa<'_> {
                 }
                 let t_final = match ty {
                     Some(t) => {
-                        if !self.cocok(t, &t_nilai) {
+                        if !diteruskan && !self.cocok(t, &t_nilai) {
                             self.galat(
                                 nilai.span,
                                 format!(
@@ -115,10 +139,17 @@ impl Pemeriksa<'_> {
                 // Nilai dievaluasi lebih dulu (sama seperti penafsir dan
                 // codegen). Indeks tujuan baru dievaluasi setelahnya, agar
                 // pembacaan nilai tidak salah dianggap terjadi setelah move.
-                let tempat = self.tempat_tugas(target, "penugasan");
+                // `x = v` dengan `x` sebuah pinjaman mengganti isinya.
+                let tempat = self
+                    .tempat_tugas(target, "penugasan")
+                    .map(|t| self.tembus(target, t));
                 if let Some(t) = &tempat {
                     if !t.ubah && self.takaman == 0 {
-                        let pesan = if t.lewat_ref {
+                        let kasus = self.ctx.ikatan_kasus.get(&t.id).cloned();
+                        let kasus = kasus.filter(|_| !t.lewat_ref);
+                        let pesan = if kasus.is_some() {
+                            format!("`{}` adalah ikatan `kasus`, jadi bersifat tetap", t.akar)
+                        } else if t.lewat_ref {
                             format!(
                                 "tidak dapat menulis lewat pinjaman baca `{}`; pinjam dengan `&ubah` bila perlu diubah",
                                 t.akar
@@ -129,7 +160,18 @@ impl Pemeriksa<'_> {
                                 t.akar
                             )
                         };
-                        self.galat(*span, pesan, "E0306");
+                        match kasus {
+                            Some(e) => {
+                                let mut saran = format!("salin dulu: `ubah baru = {}`", t.akar);
+                                if let Some(e) = e {
+                                    saran += &format!(
+                                        "; untuk mengubah muatannya di tempatnya, tulis `cocok &ubah {e} {{ … }}`"
+                                    );
+                                }
+                                self.galat_saran(*span, pesan, "E0306", saran);
+                            }
+                            None => self.galat(*span, pesan, "E0306"),
+                        }
                     }
                     if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
                         if self.pinjaman_dari_lain(t.id) {
@@ -151,12 +193,9 @@ impl Pemeriksa<'_> {
                     self.ctx.jangan_pindah -= 1;
                     t
                 });
-                if matches!(t_target, Ty::Ref { .. }) {
-                    self.galat(*span, "pinjaman tidak dapat dipindahkan ke variabel lain; buat pinjaman baru dengan `&`".into(), "E0370");
-                }
                 let awal = self.ctx.kd.posisi_jurnal();
                 let t_nilai = self.eks_simpan(nilai, Some(&t_target));
-                if mengandung_pinjaman(&t_target) && !matches!(t_target, Ty::Ref { .. }) {
+                if mengandung_pinjaman(&t_target) {
                     // Nilai barunya boleh menunjuk ke tempat lain; pemilik
                     // tempat itu harus hidup selama variabel tujuannya.
                     let pemegang = tempat
@@ -278,7 +317,7 @@ impl Pemeriksa<'_> {
                 self.deklarasi_var(nama, Ty::Bil, false);
                 self.badan_loop(badan);
                 self.ctx.dalam_selama -= 1;
-                self.keluar();
+                self.keluar_blok(badan);
                 let probe = ProbeLoop {
                     badan,
                     span: *span,
@@ -297,7 +336,7 @@ impl Pemeriksa<'_> {
             } => {
                 let awal = self.ctx.kd.posisi_jurnal();
                 self.ctx.jangan_pindah += 1;
-                let tw = self.eks(wadah, None);
+                let tw = self.eks_wadah(wadah);
                 self.ctx.jangan_pindah -= 1;
                 // Pinjam wadah selama badan loop. Tanpa ini, `tambah` di badan
                 // bisa merealokasi buffer sementara kode native masih memakai
@@ -358,7 +397,7 @@ impl Pemeriksa<'_> {
                 self.deklarasi_var(nama, elemen, false);
                 self.badan_loop(badan);
                 self.ctx.dalam_selama -= 1;
-                self.keluar();
+                self.keluar_blok(badan);
                 let probe = ProbeLoop {
                     badan,
                     span: *span,
@@ -369,50 +408,53 @@ impl Pemeriksa<'_> {
                 };
                 self.selesaikan_loop(&probe);
             }
-            Stmt::Kembali(nilai, span) => match nilai {
-                Some(e) => {
-                    if self.ctx.hasil == Ty::Kosong {
-                        self.galat(
-                            *span,
-                            format!("fungsi `{}` tidak mengembalikan nilai", self.fungsi),
-                            "E0314",
-                        );
-                    }
-                    let harap = self.ctx.hasil.clone();
-                    if matches!(harap, Ty::Irisan(_)) && !self.parameter_irisan(e) {
-                        self.galat(
+            Stmt::Kembali(nilai, span) => {
+                match nilai {
+                    Some(e) => {
+                        if self.ctx.hasil == Ty::Kosong {
+                            self.galat(
+                                *span,
+                                format!("fungsi `{}` tidak mengembalikan nilai", self.fungsi),
+                                "E0314",
+                            );
+                        }
+                        let harap = self.ctx.hasil.clone();
+                        if matches!(harap, Ty::Irisan(_)) && !self.parameter_irisan(e) {
+                            self.galat(
                             e.span,
                             "irisan yang dikembalikan harus salah satu parameter irisan fungsi ini; irisan lain dapat menunjuk ke memori lokal yang hilang saat fungsi selesai".into(),
                             "E0371",
                         );
+                        }
+                        let t = self.eks_simpan(e, Some(&harap));
+                        if !self.cocok(&self.ctx.hasil, &t) {
+                            self.galat(
+                                e.span,
+                                format!(
+                                    "`kembali` mengharapkan `{}`, tetapi nilainya `{}`",
+                                    self.ctx.hasil.sebutan(),
+                                    t.sebutan()
+                                ),
+                                "E0315",
+                            );
+                        }
                     }
-                    let t = self.eks_simpan(e, Some(&harap));
-                    if !self.cocok(&self.ctx.hasil, &t) {
-                        self.galat(
-                            e.span,
-                            format!(
-                                "`kembali` mengharapkan `{}`, tetapi nilainya `{}`",
-                                self.ctx.hasil.sebutan(),
-                                t.sebutan()
-                            ),
-                            "E0315",
-                        );
+                    None => {
+                        if self.ctx.hasil != Ty::Kosong {
+                            self.galat(
+                                *span,
+                                format!(
+                                    "fungsi `{}` harus mengembalikan `{}`",
+                                    self.fungsi,
+                                    self.ctx.hasil.sebutan()
+                                ),
+                                "E0316",
+                            );
+                        }
                     }
                 }
-                None => {
-                    if self.ctx.hasil != Ty::Kosong {
-                        self.galat(
-                            *span,
-                            format!(
-                                "fungsi `{}` harus mengembalikan `{}`",
-                                self.fungsi,
-                                self.ctx.hasil.sebutan()
-                            ),
-                            "E0316",
-                        );
-                    }
-                }
-            },
+                self.wajib_terisi(0, "fungsinya ditinggalkan `kembali`");
+            }
             Stmt::Tegas { kond, pesan, .. } => {
                 let t = self.eks(kond, Some(&Ty::Log));
                 if t != Ty::Log {
@@ -472,6 +514,10 @@ impl Pemeriksa<'_> {
                         "E0318",
                     );
                 } else if !self.probe_pindah && self.terjangkau {
+                    if let Some(k) = self.ctx.keluar_loop.last() {
+                        let luar = k.tanda.lingkup();
+                        self.wajib_terisi(luar, "bloknya ditinggalkan `henti`");
+                    }
                     if let Some(k) = self.ctx.keluar_loop.last_mut() {
                         self.ctx.kd.serap(&mut k.henti, &k.tanda);
                     }
@@ -485,6 +531,10 @@ impl Pemeriksa<'_> {
                         "E0318",
                     );
                 } else if !self.probe_pindah && self.terjangkau {
+                    if let Some(k) = self.ctx.keluar_loop.last() {
+                        let luar = k.tanda.lingkup();
+                        self.wajib_terisi(luar, "bloknya ditinggalkan `lanjut`");
+                    }
                     if let Some(k) = self.ctx.keluar_loop.last_mut() {
                         self.ctx.kd.serap(&mut k.lanjut, &k.tanda);
                     }

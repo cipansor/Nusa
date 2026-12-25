@@ -96,6 +96,12 @@ impl Vc<'_> {
     /// bukti di dalamnya memuat salinan suku yang terus membesar.
     pub(super) fn eks(&mut self, e: &Expr, j: &mut Jalur) -> Nl {
         let mut n = self.eks_dalam(e, j);
+        if self.sema.baca_lewat.contains(&e.id) {
+            // Isi yang dibaca lewat pinjaman tidak dilacak: peminjam lain dan
+            // penugasan lewat `&ubah` tidak pernah sampai ke sini.
+            let t = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil);
+            n = self.buram("isi", &t);
+        }
         if n.term.len() > BATAS_SUKU {
             n.term = self.definisi("e", &n.ty.clone(), std::mem::take(&mut n.term));
         }

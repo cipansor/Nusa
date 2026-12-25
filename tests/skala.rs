@@ -789,3 +789,169 @@ fungsi utama() {
         assert!(mulai.elapsed() < BATAS);
     }
 }
+
+#[test]
+fn mengganti_nilai_utuh_lewat_pinjaman_tidak_menyalinnya() {
+    // Tiap putaran memindahkan isi pinjamannya keluar dan kembali, atau
+    // menyambungnya. Bila disalin setiap kali: 400000² elemen.
+    const ALAT: &str = r#"struk K { d: Daftar<bil>, t: teks, a: [bil; 64] }
+struk L { k: K, n: bil }
+enumerasi E { N, A(bil, teks), D(Daftar<bil>) }
+fungsi t1(x: &ubah teks) { x += "ab" }
+fungsi t2(x: &ubah teks) { x = x + "ab" }
+fungsi t3(x: &ubah teks) { x = "{x}ab" }
+fungsi tt(x: teks) -> teks { ubah y = x; y += "ab"; kembali y }
+fungsi t4(x: &ubah teks) { x = tt(x) }
+fungsi d1(x: &ubah Daftar<bil>, i: bil) { ubah y = x; y.tambah(i); x = y }
+fungsi dd(x: Daftar<bil>, i: bil) -> Daftar<bil> { ubah y = x; y.tambah(i); kembali y }
+fungsi d2(x: &ubah Daftar<bil>, i: bil) { x = dd(x, i) }
+fungsi k1(k: &ubah K, i: bil) { ubah y = k; y.d.tambah(i); y.t += "ab"; k = y }
+fungsi k2(k: &ubah K, i: bil) { k.d = dd(k.d, i); k.t += "z" }
+fungsi l1(l: &ubah L, i: bil) { tetap r = &ubah l.k; k2(r, i); l.n = l.n + 1 }
+fungsi e1(e: &ubah E, i: bil) { tetap l = e; e = cocok l { kasus D(d) -> E::D(dd(d, i)), lainnya -> E::D(daftar()) } }
+fungsi e2(e: &ubah E) { cocok e { kasus A(n, s) { n += 1; s += "ab" } lainnya { e = E::A(0, "") } } }
+fungsi j1(x: &ubah Daftar<bil>, i: bil) { x = jika i % 2 == 0 { x.tambah(i); x } lain { x } }
+fungsi b1(a: &[bil; 100000], i: &bil) -> bil { kembali a[i] + a[0] }
+fungsi b2(a: &ubah [bil; 100000], i: &bil) { a[i] = a[i] + i; a[0] = i }"#;
+    const KASUS: &[(&str, &str)] = &[
+        (
+            r#"ubah x = ""; untuk i dalam 0..400000 { t1(&ubah x) } cetak(panjang(x))"#,
+            "800000",
+        ),
+        (
+            r#"ubah x = ""; untuk i dalam 0..400000 { t2(&ubah x) } cetak(panjang(x))"#,
+            "800000",
+        ),
+        (
+            r#"ubah x = ""; { tetap r = &ubah x; untuk i dalam 0..400000 { r = r + "ab" } } cetak(panjang(x))"#,
+            "800000",
+        ),
+        (
+            r#"ubah x = ""; untuk i dalam 0..400000 { t3(&ubah x) } cetak(panjang(x))"#,
+            "800000",
+        ),
+        (
+            r#"ubah x = ""; untuk i dalam 0..400000 { t4(&ubah x) } cetak(panjang(x))"#,
+            "800000",
+        ),
+        (
+            r#"ubah x: Daftar<bil> = daftar(); untuk i dalam 0..400000 { d1(&ubah x, i) } cetak(panjang(x))"#,
+            "400000",
+        ),
+        (
+            r#"ubah x: Daftar<bil> = daftar(); untuk i dalam 0..400000 { d2(&ubah x, i) } cetak(panjang(x))"#,
+            "400000",
+        ),
+        (
+            r#"ubah k = K { d: daftar(), t: "", a: [0; 64] }; untuk i dalam 0..400000 { k1(&ubah k, i) } cetak(panjang(k.d))"#,
+            "400000",
+        ),
+        (
+            r#"ubah k = K { d: daftar(), t: "", a: [0; 64] }; untuk i dalam 0..400000 { k2(&ubah k, i) } cetak(panjang(k.d))"#,
+            "400000",
+        ),
+        (
+            r#"ubah l = L { k: K { d: daftar(), t: "", a: [0; 64] }, n: 0 }; untuk i dalam 0..400000 { l1(&ubah l, i) } cetak(panjang(l.k.d))"#,
+            "400000",
+        ),
+        (
+            r#"ubah e = E::N; untuk i dalam 0..400000 { e1(&ubah e, i) } cocok e { kasus D(d) { cetak(panjang(d)) } lainnya { } }"#,
+            "399999",
+        ),
+        (
+            r#"ubah e = E::N; untuk i dalam 0..400000 { e2(&ubah e) } cocok e { kasus A(n, s) { cetak(n, panjang(s)) } lainnya { } }"#,
+            "399999799998",
+        ),
+        (
+            r#"ubah x: Daftar<bil> = daftar(); untuk i dalam 0..400000 { j1(&ubah x, i) } cetak(panjang(x))"#,
+            "200000",
+        ),
+        (
+            r#"ubah a = [1; 100000]; ubah s = 0; untuk i dalam 0..400000 { tetap k = i % 100000; b2(&ubah a, &k); s = (s + b1(&a, &k)) % 1000003 } cetak(s)"#,
+            "489999",
+        ),
+    ];
+    let (mut isi, mut utama, mut harap) = (ALAT.to_string(), String::new(), String::new());
+    for (i, (badan, keluar)) in KASUS.iter().enumerate() {
+        isi += &format!("\nfungsi kasus{i}() {{ {badan} }}");
+        utama += &format!(" kasus{i}();");
+        harap += &format!("{keluar}\n");
+    }
+    isi += &format!("\nfungsi utama() {{{utama} }}\n");
+    let f = tulis("pinjaman_utuh.ns", &isi);
+    let (o, lama) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), harap, "{}", galat(&o));
+    assert!(lama < BATAS, "{lama:?}");
+    if let Some((biner, _)) = bangun_terukur("pinjaman_utuh.ns", &isi) {
+        let mulai = std::time::Instant::now();
+        let b = Command::new(&biner).output().unwrap();
+        assert_eq!(b.stdout, o.stdout);
+        assert!(mulai.elapsed() < BATAS);
+    }
+}
+
+#[test]
+fn memeriksa_isi_pinjaman_yang_dipindahkan_tetap_linear() {
+    let n = 200;
+    let ulang = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    let medan = ulang(n, &|i| format!("m{i}: Daftar<bil>, "));
+    // Setiap jalan keluar memeriksa semua pinjaman yang pernah dikosongkan.
+    let keluar = format!(
+        "struk S {{ {medan} }}\nfungsi f(s: &ubah S, a: log) {{\n{}{}}}\nfungsi utama() {{ }}\n",
+        ulang(n, &|i| format!(
+            "tetap r{i} = &ubah s.m{i}; tetap y{i} = r{i}; r{i} = y{i};\n"
+        )),
+        ulang(20000, &|_| "jika a { kembali }\n".into())
+    );
+    let blok = format!(
+        "struk S {{ d: Daftar<bil> }}\nfungsi f(s: &ubah S, a: log) {{\n{}}}\nfungsi utama() {{ }}\n",
+        ulang(20000, &|_| {
+            "{ tetap y = s.d; jika a { s.d = y; kembali } s.d = y; }\n".into()
+        })
+    );
+    // Tiap `kasus` dipindai untuk mencari ikatan yang ditulisnya.
+    let kasus = format!(
+        "enumerasi E {{ N, A(bil, teks) }}\nfungsi f(e: &ubah E) {{\n{} ubah q = 0; {} {}}}\nfungsi utama() {{ }}\n",
+        "cocok e { kasus A(n, s) { ".repeat(60),
+        "q = q + 1;\n".repeat(20000),
+        "} lainnya { } }".repeat(60)
+    );
+    let ikatan = format!(
+        "enumerasi E {{ N, A({}) }}\nfungsi f(e: &ubah E) {{ cocok e {{ kasus A({}) {{ {} }} lainnya {{ }} }} }}\nfungsi utama() {{ }}\n",
+        "bil, ".repeat(2000),
+        ulang(2000, &|i| format!("n{i}, ")),
+        ulang(2000, &|i| format!("n{i} = n{i} + 1; {{ ubah n{i} = 2; n{i} = 3; }}\n"))
+    );
+    for (nama, isi) in [
+        ("keluar", keluar),
+        ("blok", blok),
+        ("kasus", kasus),
+        ("ikatan", ikatan),
+    ] {
+        let f = tulis(&format!("pinjaman_{nama}.ns"), &isi);
+        let (o, lama) = jalankan_terukur(&["ir", f.to_str().unwrap()]);
+        assert!(o.status.success(), "{nama}: {}", galat(&o));
+        assert!(lama < BATAS, "{nama}: {lama:?}");
+    }
+}
+
+#[test]
+fn isi_pinjaman_yang_dipindahkan_serentak_dibatasi() {
+    let n = 300;
+    let mut s = String::from("struk S { d: Daftar<bil> }\nfungsi f(");
+    for i in 0..n {
+        s += &format!("s{i}: &ubah S, ");
+    }
+    s += ") {\n";
+    for i in 0..n {
+        s += &format!("    tetap y{i} = s{i}.d;\n");
+    }
+    for i in 0..n {
+        s += &format!("    s{i}.d = y{i};\n");
+    }
+    s += "}\nfungsi utama() { }\n";
+    let f = tulis("pinjaman_kosong.ns", &s);
+    let o = jalankan(&["periksa", f.to_str().unwrap()]);
+    assert!(galat(&o).contains("E0393"), "{}", galat(&o));
+    assert!(galat(&o).contains("batas 256"), "{}", galat(&o));
+}

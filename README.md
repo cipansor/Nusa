@@ -360,6 +360,36 @@ fungsi cari(a: [bil], kunci: bil) -> bil
 `hasil` menamai nilai kembalian di dalam `jamin`. Parameter `&ubah` adalah
 pinjaman eksklusif, `&T` pinjaman bersama.
 
+**Nilai utuh lewat pinjaman.** Di dalam fungsi, `x: &ubah T` dibaca dan ditulis
+seperti variabel bertipe `T`; tidak ada operator khusus untuk membukanya, dan
+pemanggil melihat hasilnya:
+
+```
+fungsi naik(x: &ubah bil) { x = x + 1 }
+
+fungsi tukar(a: &ubah Lampu, b: &ubah Lampu) {
+    tetap lama = a;
+    a = b;
+    b = lama
+}
+
+ubah n = 1;
+naik(&ubah n);
+cetak(n)          // 2
+```
+
+- `ubah y = x` mengambil nilainya, begitu pula `tetap y = x` bila
+  `x: &ubah T`. Bila `x: &T`, `tetap y = x` tetap menunjuk tempat yang sama
+  sehingga tidak ada yang disalin.
+- Nilai yang memuat `Daftar` berpindah, tidak disalin. Tempat asalnya wajib
+  diisi lagi sebelum pinjamannya berakhir (`c = daftar();`), di setiap jalur
+  termasuk `kembali` dini. Kalau tidak, ditolak dengan `E0377`. Dari pinjaman
+  baca `&T`, atau dari elemen (`c[i]`), nilai seperti itu tidak dapat diambil.
+- `x: &ubah T` diterima untuk parameter `&T`. Pinjaman atas pinjaman (`&&T`)
+  tidak ada (`E0126`), karena satu `&` selalu cukup.
+
+Contoh lengkapnya ada di `contoh/lampu.ns`.
+
 ### 3.7 Struk dan enumerasi
 
 ```
@@ -415,8 +445,20 @@ Yang diterima nama itu bergantung pada nilai yang dicocokkan:
 |---|---|---|
 | `cocok p` | nilainya | berpindah ke nama itu |
 | `cocok &p`, atau `p: &E` | nilainya | `&T`: dilihat di tempatnya |
-| `cocok &ubah p`, atau `p: &ubah E` | struk, larik, dan enumerasi bermuatan menjadi `&ubah T`; sisanya nilainya | `&ubah T`: diubah di tempatnya |
+| `cocok &ubah p`, atau `p: &ubah E` | struk, larik, dan enumerasi bermuatan menjadi `&ubah T`; sisanya nilainya, kecuali di cabang yang menulisnya (lihat di bawah) | `&ubah T`: diubah di tempatnya |
 | `cocok f()` | nilainya | berpindah; sisanya dibuang sesudah `cocok` |
+
+Cabang `cocok &ubah` yang menulis salah satu namanya mengubah muatan itu di
+tempatnya, termasuk angka dan teks. Cabang yang tidak menulisnya boleh mengganti
+`p` seluruhnya:
+
+```
+cocok p {                              // p: &ubah Pesan
+    kasus Angka(n) { n += 1 }          // muatan di dalam `p` bertambah
+    kasus Kata(t)  { p = Pesan::Angka(panjang(t)) }
+    lainnya { }
+}
+```
 
 Membaca muatan besar tidak menyalinnya: selama cabangnya tidak menyebut `p`,
 nama itu langsung menunjuk isi `p`. Bila `p` ditulis ulang di dalam cabang, nama
@@ -515,9 +557,9 @@ Irisan `[T]` adalah pandangan hanya-baca ke elemen milik pihak lain:
   pemilik nilai barunya hidup setidaknya selama variabel itu. Kalau tidak
   terjamin (mis. `a = [i]` di dalam loop, dengan `a: [bil]` dari luar loop),
   ditolak dengan E0370.
-- Elemen dan medan dapat ditulis lewat pinjaman `&ubah`, misalnya
-  `d[0].x = 40` atau `l[i] += 1` dengan `d: &ubah Daftar<Titik>`; lewat
-  pinjaman baca `&` ditolak (E0306).
+- Elemen, medan, dan seluruh isinya dapat ditulis lewat pinjaman `&ubah`,
+  misalnya `d[0].x = 40`, `l[i] += 1`, atau `d = daftar()` dengan
+  `d: &ubah Daftar<Titik>`; lewat pinjaman baca `&` ditolak (E0306).
 
 ### 3.9 Teks
 
@@ -768,8 +810,10 @@ bahasa. Yang ada hanya nilai, pinjaman, dan aturan pemilikannya:
    `&ubah` yang disimpan (`tetap r = &ubah d`, atau parameter `&ubah`) boleh
    diteruskan langsung ke fungsi; itu dicatat sebagai *pinjaman ulang*, jadi
    aturan yang sama berlaku: `f(r, r)`, `h(&r, r)`, dan `r[g(r)]` ditolak
-   (E0333). Menyalinnya ke tempat lain (`tetap q = r`, `[r]`) ditolak (E0370),
-   dan `Daftar<&ubah T>` tidak diizinkan. Dengan begitu tidak pernah ada dua
+   (E0333). `tetap q = r` dan `[r]` mengambil *nilai* di tempat yang ditunjuk
+   `r` (§3.6), bukan pinjamannya; menyimpan pinjamannya sendiri di tempat kedua
+   (`tetap q: &ubah T = r`) ditolak (E0370), dan `Daftar<&ubah T>` tidak
+   diizinkan. Dengan begitu tidak pernah ada dua
    jalan tulis ke data yang sama, termasuk saat sebuah loop `untuk` sedang
    membaca penyangga daftar.
 
@@ -810,7 +854,8 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0123` | potongan `..=` tanpa batas akhir |
 | `E0124` | `jika` sebagai nilai tanpa `lain` |
 | `E0125` | tidak ada cabang `jika`/`cocok` yang menghasilkan nilai |
-| `E0306` | menulis ke variabel `tetap` |
+| `E0126` | pinjaman atas pinjaman (`&&T`) |
+| `E0306` | menulis ke variabel `tetap`, atau lewat pinjaman baca `&T` |
 | `E0320` | memakai nilai yang sudah dipindahkan |
 | `E0327` | operasi pada tipe yang tidak cocok |
 | `E0333` | peminjaman eksklusif ganda (termasuk pinjaman ulang `&ubah`) |
@@ -821,6 +866,7 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0370` | menyalin atau memindahkan pinjaman `&ubah` ke tempat lain, atau menyimpan pinjaman yang tidak terjamin hidup selama penyimpannya |
 | `E0371` | mengembalikan pinjaman atau irisan non-parameter (referensi menggantung) |
 | `E0372` | medan struk berisi pinjaman atau irisan |
+| `E0377` | memindahkan isi dari pinjaman baca atau dari elemen, atau tidak mengisi lagi tempat `&ubah` yang isinya sudah diambil |
 | `E0386` | muatan varian berupa pinjaman, irisan, atau `kosong` |
 | `E0387` | jumlah muatan tidak sesuai saat varian dibangun |
 | `E0388` | varian tanpa muatan diberi muatan |
@@ -835,6 +881,7 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0401` | cabang-cabang `jika`/`cocok` bertipe beda |
 | `E0402` | cabang `jika`/`cocok` menghasilkan pinjaman |
 | `E0403` | `kembali`/`henti`/`lanjut` dari tengah ekspresi yang belum selesai |
+| `E0404` | memanggil `luar fungsi`, yang belum didukung |
 | `E0211` | ada jalur yang tidak mengembalikan nilai |
 
 ### 4.1 Contoh: peminjaman eksklusif
@@ -885,6 +932,8 @@ irisan) diterjemahkan menjadi **kondisi verifikasi** (VC) dalam SMT-LIB2:
   `Daftar`) membuat fungsinya dilaporkan *dilewati*;
 * `&ubah x` yang diteruskan atau disimpan membuat isi `x` tidak diketahui lagi
   (simbol segar), termasuk bila hanya satu medan atau elemennya yang dipinjam;
+  nilai yang dibaca lewat pinjaman juga selalu simbol segar, dan fungsi dengan
+  parameter pinjaman dilaporkan *dilewati*;
 * sisi kanan `dan`/`atau` diperlakukan sebagai cabang: kewajibannya boleh
   memakai sisi kiri (`i < panjang(a) dan a[i] > 0`), dan faktanya tidak
   bocor ke luar;
@@ -1064,6 +1113,7 @@ dengan batas yang jelas alih-alih macet atau kehabisan tumpukan:
 | rantai akses (`a.b[0].c…`, `x sebagai …`) | maks. 256 langkah (`E0122`) |
 | pinjaman hidup bersamaan pada satu akar | maks. 256 (`E0392`) |
 | medan yang dipindahkan satu per satu dari satu akar | maks. 256 (`E0393`) |
+| tempat `&ubah` yang isinya sedang dipindahkan serentak | maks. 256 (`E0393`) |
 | diagnostik | dicetak paling banyak 100, sisanya diringkas; saran "mungkin maksud Anda" hanya untuk 64 galat pertama dan nama ≤ 64 karakter |
 | struk/enumerasi besar, struk bersarang berbentuk DAG | sifat dan ukuran tipe dimemo; siklus dicari dengan Tarjan; IR memakai satu fungsi bantu `@nusa.lepas.S`/`@nusa.sama.S` per struk atau enumerasi sehingga ukurannya tidak berlipat |
 | suku SMT | suku lebih dari 256 karakter diikat ke konstanta segar; loop dibuka paling banyak 64 iterasi dengan anggaran 256 per fungsi |
@@ -1102,11 +1152,11 @@ setiap tahap bisa dipakai dan diuji langsung dari Rust.
 
 | Modul | Isi | Baris |
 |---|---|---|
-| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `ekspresi`, `interpolasi`) | ±4.040 |
-| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `panggilan` (dua fase, pinjaman ulang) | ±5.440 |
-| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `sistem`) | ±4.930 |
-| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `percabangan`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem) | ±4.930 |
-| `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `teks`, `z3` (batas waktu keras) | ±3.710 |
+| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `ekspresi`, `interpolasi`) | ±4.090 |
+| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `panggilan` (dua fase, pinjaman ulang) | ±5.940 |
+| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `sistem`) | ±4.990 |
+| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `percabangan`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem) | ±4.960 |
+| `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `teks`, `z3` (batas waktu keras) | ±3.720 |
 | `src/pustaka.rs` | metode `teks` yang dipakai bersama semua tahap: nama, tipe, pencarian dua arah, pembaca bilangan | ±450 |
 | `src/sistem.rs` | fungsi yang menyentuh papan ketik, berkas, dan argumen: nama, argumen, tipe | ±110 |
 | `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±970 |
@@ -1124,7 +1174,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # unit, 189 regresi, pinjaman, percabangan, muatan, teks, masukan, berkas, skala, dan tiga fuzz
+cargo test                 # unit, 195 regresi, pinjaman, nilai_utuh, percabangan, muatan, teks, masukan, berkas, skala, dan tiga fuzz
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -1155,7 +1205,9 @@ sekitar batas penyangga, byte bukan UTF-8, dan berkas yang tidak bisa dibaca;
 ditinggalkan, penyimpanan penuh, dan REPL yang memutar ulang riwayat;
 `tests/percabangan.rs` untuk `jika` dan `cocok` sebagai nilai, termasuk cabang
 yang mengubah nilai yang sedang dibaca atau melompat keluar; `tests/muatan.rs`
-untuk muatan varian yang dilihat, diubah, dan dipindahkan per cabang.
+untuk muatan varian yang dilihat, diubah, dan dipindahkan per cabang;
+`tests/nilai_utuh.rs` untuk membaca, mengganti, dan memindahkan nilai utuh lewat
+pinjaman.
 
 Sesi panjang (benih dicetak agar temuan bisa diulang; program yang berbeda
 disimpan di `target/tmp/diferensial-<benih>/beda*.ns`):
@@ -1172,22 +1224,24 @@ artifact release; setiap minggu juga sesi fuzz dan diferensial panjang dengan
 benih baru.
 
 ```
-test result: ok. 26 passed; 0 failed          (unit)
+test result: ok. 27 passed; 0 failed          (unit)
 test result: ok. 1 passed; 0 failed           (diferensial)
 test result: ok. 2 passed; 0 failed           (fuzz)
-test result: ok. 189 passed; 0 failed         (regresi)
+test result: ok. 195 passed; 0 failed         (regresi)
 test result: ok. 8 passed; 0 failed           (pinjaman)
+test result: ok. 7 passed; 0 failed           (nilai_utuh)
 test result: ok. 6 passed; 0 failed           (percabangan)
+test result: ok. 9 passed; 0 failed           (muatan)
 test result: ok. 3 passed; 0 failed           (kesehatan_bukti)
 test result: ok. 14 passed; 0 failed          (teks)
 test result: ok. 8 passed; 0 failed           (masukan)
 test result: ok. 8 passed; 0 failed           (berkas)
-test result: ok. 20 passed; 0 failed          (skala)
-ringkasan uji: 78 lulus, 0 gagal
+test result: ok. 25 passed; 0 failed          (skala)
+ringkasan uji: 86 lulus, 0 gagal
 ```
 
-Cakupan: 15 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
-dengan biner** pada 14 contoh dan satu program unit (bilangan bertipe sempit,
+Cakupan: 17 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
+dengan biner** pada 16 contoh dan satu program unit (bilangan bertipe sempit,
 `sebagai`, `lanjut`/`henti`, teks, larik), verifikasi formal (semua terbukti
 vs. jujur tak terbukti), penjaga runtime di kedua mode, penolakan
 `--bebas-jaga`, dan 8 program tidak aman yang **wajib** ditolak dengan kode
@@ -1241,8 +1295,6 @@ Yang **belum** (dan tidak diklaim ada):
 * pemilihan simbol per-modul dan impor selektif belum ada; semua deklarasi
   impor digabung ke satu ruang nama, dan benturan nama dilaporkan sebagai
   galat; impor melingkar diabaikan lewat penanda berkas yang sudah dimuat;
-* menulis lewat `&ubah T` harus lewat medan, elemen, atau metode; mengganti
-  seluruh nilainya lewat parameter (`p = E::Lain` untuk `p: &ubah E`) belum ada;
 * induksi/lemma untuk spesifikasi fungsional (mis. `hasil == n!`), sehingga
   sebagian kontrak perkalian rekursif tetap "tak terbukti" — penjaga runtime
   yang menutupnya;
@@ -1255,7 +1307,7 @@ Yang **belum** (dan tidak diklaim ada):
 * penafsir dan kompiler sama-sama belum mendukung closure/generik, jadi
   seluruh bahasa yang dijelaskan di README ini berperilaku sama di kedua mode.
 
-Peta jalan: mengganti nilai utuh lewat `&ubah` → pola bersarang → modul & `impor` →
+Peta jalan: pola bersarang → modul & `impor` →
 generik → lemma/induksi di `smt.rs`.
 
 ---

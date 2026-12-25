@@ -256,6 +256,25 @@ pub fn kata_kunci(kata: &str) -> Option<Tok> {
         .map(|(_, t)| t.clone())
 }
 
+/// `tok` berasal dari sebuah kata kunci.
+pub fn dari_kata_kunci(tok: &Tok) -> bool {
+    KATA_KUNCI.iter().any(|(_, t)| t == tok)
+}
+
+/// Sebutan kata kunci `tok` seperti ditulis di sumber: `syarat` dan `perlu`
+/// adalah token yang sama, jadi panjangnya yang membedakan.
+pub fn ejaan(tok: &Tok, panjang: u32) -> String {
+    let baku = tok.sebutan();
+    let mut calon = KATA_KUNCI
+        .iter()
+        .filter(|(k, t)| t == tok && k.len() == panjang as usize);
+    match (calon.next(), calon.next()) {
+        (Some((k, _)), None) if format!("`{k}`") != baku => format!("`{k}` (sama dengan {baku})"),
+        (Some(_), Some(_)) => format!("singkatan {baku}"),
+        _ => baku,
+    }
+}
+
 pub struct HasilLentik {
     pub token: Vec<(Tok, Span)>,
     pub diag: Vec<Diagnostik>,

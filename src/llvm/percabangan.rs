@@ -17,8 +17,9 @@ pub(super) struct Tujuan {
     /// Hasilnya langsung disimpan atau dikembalikan. Tidak ada nilai lain yang
     /// menunggu di luar, jadi `bahaya` dihitung sendiri per bagian.
     disimpan: bool,
-    /// `ptr` adalah variabel yang ditugasi: isi lamanya dilepas dulu.
-    variabel: bool,
+    /// Slot variabel yang ditugasi, bila ada. `ptr` tempat isinya, dan isi
+    /// lamanya dilepas dulu.
+    variabel: Option<String>,
 }
 
 impl<'a> Codegen<'a> {
@@ -33,7 +34,7 @@ impl<'a> Codegen<'a> {
             },
             ty,
             disimpan: std::mem::take(&mut self.ctx.cabang_disimpan),
-            variabel: false,
+            variabel: None,
         };
         self.isi_mandiri(e, &t);
         let reg = if besar {
@@ -46,14 +47,15 @@ impl<'a> Codegen<'a> {
         v
     }
 
-    /// `x = jika …` dan `x = cocok …`, dengan `x` di `ptr`.
-    pub(super) fn percabangan_tugas(&mut self, e: &Expr, ptr: String, ty: Ty) {
+    /// `x = jika …` dan `x = cocok …`; `slot` dan `ptr` seperti di
+    /// [`Self::tugas_variabel`].
+    pub(super) fn percabangan_tugas(&mut self, e: &Expr, slot: String, ptr: String, ty: Ty) {
         self.ctx.cabang_disimpan = false;
         let t = Tujuan {
             ptr,
             ty,
             disimpan: true,
-            variabel: true,
+            variabel: Some(slot),
         };
         self.isi_mandiri(e, &t);
     }
@@ -78,8 +80,8 @@ impl<'a> Codegen<'a> {
             _ => {
                 let sisa = self.ctx.sisa.len();
                 self.hitung_bahaya(e, Some(t));
-                if t.variabel {
-                    self.tugas_variabel(&t.ptr, &t.ty, e);
+                if let Some(slot) = &t.variabel {
+                    self.tugas_variabel(slot, &t.ptr, &t.ty, e);
                 } else {
                     let v = self.ekspresi_lihat(e);
                     let v = self.ubah_tipe(v, &t.ty);

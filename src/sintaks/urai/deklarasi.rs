@@ -224,7 +224,7 @@ impl Pengurai<'_> {
                     ty,
                     span: psp,
                 });
-                if !self.makan(&Tok::Koma) {
+                if !self.makan(&Tok::Koma) || self.intip() == &Tok::RPar {
                     break;
                 }
             }
@@ -301,13 +301,28 @@ impl Pengurai<'_> {
     pub(super) fn tipe_dalam(&mut self) -> Ty {
         let sp = self.intip_span();
         match self.intip().clone() {
-            Tok::Amp => {
-                self.maju();
+            // `&&T` terbaca sebagai satu token `&&`.
+            Tok::Amp | Tok::Dan => {
+                let ganda = self.maju().0 == Tok::Dan;
                 let ubah = self.makan(&Tok::Ubah);
                 let dalam = self.tipe();
-                Ty::Ref {
-                    ubah,
-                    dalam: Box::new(dalam),
+                if ganda || matches!(dalam, Ty::Ref { .. }) {
+                    self.diag.push(
+                        Diagnostik::galat(
+                            self.berkas,
+                            sp,
+                            "pinjaman atas pinjaman tidak ada: cukup satu `&`".into(),
+                            "E0126",
+                        )
+                        .saran("`&` pada sebuah pinjaman meminjam ulang isinya."),
+                    );
+                }
+                match dalam {
+                    dalam @ Ty::Ref { .. } => dalam,
+                    dalam => Ty::Ref {
+                        ubah,
+                        dalam: Box::new(dalam),
+                    },
                 }
             }
             Tok::LBracket => {

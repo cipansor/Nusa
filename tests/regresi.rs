@@ -3445,18 +3445,19 @@ fn pinjaman_ubah_tidak_boleh_digandakan() {
     let kasus = [
         (
             "ubah-salin-variabel",
+            // `q` mengambil isinya, bukan menjadi nama kedua pinjamannya.
             "tetap r = &ubah l;\n    tetap q = r;\n    cetak(g(r, q));",
-            "E0370",
+            "E0320",
         ),
         (
             "ubah-salin-larik",
             "tetap r = &ubah l;\n    tetap rs = [r];\n    cetak(g(r, rs[0]));",
-            "E0370",
+            "E0320",
         ),
         (
             "ubah-salin-elemen",
             "tetap rs = [&ubah l];\n    tetap q = rs[0];\n    cetak(g(q, rs[0]));",
-            "E0370",
+            "E0377",
         ),
         (
             "ubah-dua-argumen",
@@ -5116,4 +5117,98 @@ fungsi utama() {
     );
     let o = jalankan(&["jalan", "--boleh-takaman", f.to_str().unwrap()]);
     assert_eq!(teks_keluar(&o), "5\n", "{}", teks_galat(&o));
+}
+
+#[test]
+fn nama_fungsi_boleh_sama_dengan_nama_runtime() {
+    // Simbol runtime biner bernama `nusa_<nama>`; dulu fungsi pengguna
+    // memakai ruang nama yang sama, jadi `nusa bangun` gagal.
+    let k = sama_di_dua_mesin(
+        "nama-runtime",
+        "fungsi baris() -> bil { kembali 1 }
+fungsi teks_sama(a: teks) -> bil { kembali panjang(a) }
+fungsi panic(x: bil) -> bil { kembali x }
+fungsi rekursi(n: bil) -> bil { jika n == 0 { kembali 0 } kembali 1 + rekursi(n - 1) }
+fungsi main_() -> bil { kembali 5 }
+fungsi utama() { cetak(baris(), teks_sama(\"ab\"), panic(3), rekursi(4), main_()) }
+",
+    );
+    assert_eq!(k, "12345\n");
+}
+
+#[test]
+fn memanggil_fungsi_luar_ditolak_dengan_jelas() {
+    // Dulu penafsir diam-diam menghasilkan `kosong`, dan `bangun` gagal di
+    // tengah jalan.
+    let isi = "luar fungsi abs(x: bil) -> bil;\nfungsi utama() { cetak(abs(-3)) }\n";
+    periksa("panggil-luar", isi, "E0404");
+}
+
+#[test]
+fn kata_kunci_sebagai_nama_dilaporkan_sekali() {
+    for (i, (isi, jumlah)) in [
+        ("fungsi lanjut(x: bil) -> bil { kembali x }\nfungsi utama() { cetak(1) }\n", 1),
+        ("fungsi utama() { ubah jika = 3; cetak(4) }\n", 1),
+        // Dua nama, satu galat untuk masing-masing.
+        ("fungsi f(syarat: bil, jika: bil) { }\nfungsi utama() { }\n", 2),
+        // Deklarasinya dan pemanggilannya.
+        ("fungsi lanjut(x: bil) -> bil { kembali x }\nfungsi utama() { cetak(lanjut(2) + 1); }\n", 2),
+        // Ekspresi yang belum selesai tidak menelan `}` penutupnya.
+        ("fungsi f() { ubah x = 1; x = x + }\nfungsi utama() { cetak(1) }\n", 1),
+        ("fungsi f(x: &&bil) -> bil { kembali x }\nfungsi utama() { }\n", 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let d = dir(&format!("kata-kunci-{i}"));
+        let f = tulis(&d, "program.ns", isi);
+        let g = teks_galat(&jalankan(&["periksa", f.to_str().unwrap()]));
+        assert_eq!(g.matches("galat[").count(), jumlah, "{isi}\n{g}");
+    }
+}
+
+#[test]
+fn kata_kunci_disebut_seperti_ditulis() {
+    for (nama, sebutan) in [
+        ("jika", "`jika` adalah"),
+        ("syarat", "`syarat` (sama dengan `perlu`) adalah"),
+        ("ht", "`ht` (sama dengan `henti`) adalah"),
+        ("syr", "singkatan `perlu` adalah"),
+    ] {
+        let d = dir(&format!("ejaan-{nama}"));
+        let f = tulis(
+            &d,
+            "p.ns",
+            &format!("fungsi utama() {{ ubah {nama} = 1; }}\n"),
+        );
+        let g = teks_galat(&jalankan(&["periksa", f.to_str().unwrap()]));
+        assert!(g.contains(sebutan), "{nama}:\n{g}");
+    }
+}
+
+#[test]
+fn medan_bersarang_tidak_dapat_dipindahkan_dari_pinjaman() {
+    // Dulu diterima: penafsir mencetak isinya, biner mencetak 0.
+    let isi = "struk A { d: Daftar<bil> }\nstruk S { a: A }\nfungsi f(s: &ubah S) { tetap d = s.a.d; cetak(panjang(d)) }\nfungsi utama() { }\n";
+    periksa("pindah-medan-bersarang", isi, "E0377");
+}
+
+#[test]
+fn koma_akhir_boleh_di_semua_daftar() {
+    let k = sama_di_dua_mesin(
+        "koma-akhir",
+        "struk S { a: bil, }
+enumerasi E { A(bil, bil,), B, }
+fungsi f(
+    a: bil,
+    b: bil,
+) -> bil { kembali a + b }
+fungsi utama() {
+    tetap s = S { a: 1, };
+    tetap c = [f(1, 2,), s.a,];
+    cocok E::A(4, 5,) { kasus A(x, y,) { cetak(c[0], c[1], x, y,) } lainnya { } }
+}
+",
+    );
+    assert_eq!(k, "3145\n");
 }

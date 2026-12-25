@@ -36,9 +36,11 @@ impl Pemeriksa<'_> {
                 );
             }
             self.deklarasi_var(nama, ty.clone(), false);
+            let id = self.ctx.id_berikut;
+            self.ctx.ikatan_kasus.insert(id, c.sumber.clone());
         }
         self.badan(c.blok, nilai);
-        self.keluar();
+        self.keluar_blok(c.blok);
         let akhir = alur_blok(c.blok).jatuh.then(|| self.ctx.kd.rekam(dasar));
         self.ctx.kd.kembali(dasar);
         if let Some(d) = akhir {
@@ -53,7 +55,7 @@ impl Pemeriksa<'_> {
             return;
         };
         let sebutan = sebutan_tempat(&t.akar, &t.jalur);
-        if t.lewat_ref {
+        if t.lewat_ref && (!t.ubah || t.jalur.contains('[')) {
             self.galat_saran(
                 e.span,
                 format!(
@@ -73,6 +75,170 @@ impl Pemeriksa<'_> {
             );
         }
         self.tandai_pindah(&t.akar, &t.jalur, e.span);
+        if t.lewat_ref {
+            self.catat_kosong(&t.akar, e.span);
+        }
+    }
+
+    /// Isi pinjaman `e` (bertipe `isi`) dipakai sebagai nilai tetapi tidak
+    /// dapat disalin: ia berpindah keluar. Isi itu milik pihak lain, jadi
+    /// tempatnya harus diisi lagi sebelum pinjamannya berakhir. Program tidak
+    /// dapat dilanjutkan setelah berhenti karena galat, jadi pemiliknya tidak
+    /// pernah melihat tempat yang kosong.
+    pub(super) fn pindahkan_isi(&mut self, e: &Expr, isi: &Ty, ubah: bool) {
+        let ExprKind::Var(n) = &e.kind else {
+            self.tolak_pindah_isi(e, isi, ubah);
+            return;
+        };
+        if !ubah {
+            self.tolak_pindah_isi(e, isi, ubah);
+            return;
+        }
+        let Some(id) = self.cari(n).map(|v| v.id) else {
+            return;
+        };
+        if let Some(p) = self.pinjaman_aktif(id, n, "", false) {
+            self.galat(
+                e.span,
+                format!("tidak dapat memindahkan isi `{}` selama ada {}", n, p),
+                "E0331",
+            );
+        }
+        self.tandai_pindah(n, "", e.span);
+        self.catat_kosong(n, e.span);
+        if !self.probe_pindah {
+            self.s.pindah.insert(e.id);
+        }
+    }
+
+    pub(super) fn tolak_pindah_isi(&mut self, e: &Expr, isi: &Ty, ubah: bool) {
+        let nama = self.tempat(e).map(|t| sebutan_tempat(&t.akar, &t.jalur));
+        let nama = nama.unwrap_or_else(|| "ini".into());
+        let (sebab, saran) = if ubah {
+            (
+                "lewat elemen larik".to_string(),
+                "pinjam elemennya dulu, mis. `tetap r = &ubah …`, lalu pindahkan dan isi lagi lewat `r`"
+                    .to_string(),
+            )
+        } else {
+            (
+                "dari pinjaman baca".to_string(),
+                format!(
+                    "terima sebagai `&{}`, atau salin bagian yang diperlukan",
+                    isi.sebutan()
+                ),
+            )
+        };
+        self.galat_saran(
+            e.span,
+            format!(
+                "isi `{}` bertipe `{}` tidak dapat disalin, dan tidak dapat dipindahkan {}",
+                nama,
+                isi.sebutan(),
+                sebab
+            ),
+            "E0377",
+            saran,
+        );
+    }
+
+    /// Isi pinjaman `&ubah` bernama `nama` (atau medannya) baru saja
+    /// dipindahkan keluar: harus diisi lagi sebelum pinjamannya berakhir.
+    pub(super) fn catat_kosong(&mut self, nama: &str, span: Span) {
+        if self.probe_pindah || !self.terjangkau {
+            return;
+        }
+        let Some((id, kedalaman)) = self.cari(nama).map(|v| (v.id, v.kedalaman)) else {
+            return;
+        };
+        if let Some(k) = self.ctx.kosong.iter_mut().find(|k| k.id == id) {
+            k.span = span;
+            return;
+        }
+        // Daftar ini ditelusuri di setiap jalan keluar, jadi ukurannya
+        // dibatasi supaya analisis tetap linear.
+        if self.ctx.kosong.len() >= keadaan::MAKS_MEDAN_PINDAH {
+            self.galat(
+                span,
+                format!(
+                    "terlalu banyak pinjaman yang isinya dipindahkan keluar bersamaan (batas {})",
+                    keadaan::MAKS_MEDAN_PINDAH
+                ),
+                "E0393",
+            );
+            return;
+        }
+        self.ctx.kosong.push(Kosong {
+            id,
+            nama: nama.to_string(),
+            kedalaman,
+            span,
+        });
+    }
+
+    /// Alur meninggalkan semua lingkup mulai `kedalaman`: pinjaman `&ubah` di
+    /// sana berakhir, jadi isinya tidak boleh kosong. `saat` menyebut jalan
+    /// keluarnya.
+    pub(super) fn wajib_terisi(&mut self, kedalaman: usize, saat: &str) {
+        if self.ctx.kosong.is_empty() || self.probe_pindah || !self.terjangkau {
+            return;
+        }
+        let mut belum = Vec::new();
+        for (i, k) in self.ctx.kosong.iter().enumerate() {
+            let v = self.ctx.kd.cari_di(k.kedalaman, &k.nama);
+            let v = v.filter(|v| k.kedalaman >= kedalaman && v.id == k.id);
+            let jalur = v.and_then(|v| match v.dipindah {
+                true => Some(""),
+                false => v.dipindah_medan.first().map(String::as_str),
+            });
+            if let Some(j) = jalur {
+                let asal = self.ctx.ikatan_kasus.get(&k.id).cloned().flatten();
+                belum.push((i, sebutan_tempat(&k.nama, j), k.span, asal));
+            }
+        }
+        for (i, sebutan, span, asal) in belum.into_iter().rev() {
+            // Dilaporkan sekali, bukan di setiap jalan keluar.
+            self.ctx.kosong.remove(i);
+            if self.ctx.ada_terpindah {
+                continue;
+            }
+            self.galat_saran(
+                span,
+                format!(
+                    "isi `{}` dipindahkan keluar dari pinjamannya, tetapi belum diisi lagi saat {}",
+                    sebutan, saat
+                ),
+                "E0377",
+                match asal {
+                    Some(e) => format!(
+                        "isi lagi sebelumnya, mis. `{sebutan} = …`, atau pindahkan dulu seluruh nilainya: `tetap lama = {e}`, lalu `{e} = cocok lama {{ … }}`"
+                    ),
+                    None => format!(
+                        "isi lagi sebelumnya, mis. `{s} = …`; untuk hanya membaca atau mengubahnya, pinjam dengan `&{s}` atau `&ubah {s}`",
+                        s = sebutan
+                    ),
+                },
+            );
+        }
+    }
+
+    /// [`Self::wajib_terisi`] di akhir blok `b`, bila alurnya sampai ke sana.
+    pub(super) fn periksa_terisi(&mut self, kedalaman: usize, b: &Block) {
+        if !self.ctx.kosong.is_empty() && alur_blok(b).jatuh {
+            let saat = match kedalaman {
+                0 => "fungsinya selesai",
+                _ => "bloknya selesai",
+            };
+            self.wajib_terisi(kedalaman, saat);
+        }
+    }
+
+    /// Tutup lingkup yang isinya blok `b`.
+    pub(super) fn keluar_blok(&mut self, b: &Block) {
+        let k = self.kedalaman();
+        self.periksa_terisi(k, b);
+        self.ctx.kosong.retain(|x| x.kedalaman < k);
+        self.keluar();
     }
 
     /// Gabungkan keadaan akhir satu jalan alur. Keadaan sekarang harus
@@ -339,9 +505,31 @@ impl Pemeriksa<'_> {
         }
     }
 
+    /// Tempat yang dipakai isinya: `t`, atau yang dirujuknya bila `t` sendiri
+    /// sebuah pinjaman.
+    pub(super) fn tembus(&mut self, e: &Expr, t: Tempat) -> Tempat {
+        let Ty::Ref { dalam, ubah } = t.ty else {
+            return t;
+        };
+        self.pakai_isi(e, &dalam);
+        Tempat {
+            ty: *dalam,
+            ubah,
+            lewat_ref: true,
+            ..t
+        }
+    }
+
     pub(super) fn tempat_tugas(&mut self, e: &Expr, konteks: &str) -> Option<Tempat> {
         let t = self.tempat(e);
-        if t.is_none() {
+        if t.is_none() && self.elemen_teks(e) {
+            self.galat_saran(
+                e.span,
+                "isi `teks` tidak dapat diubah per huruf".into(),
+                "E0301",
+                "susun teks baru, mis. `t = t[..i] + 'x' + t[i + 1..]`".into(),
+            );
+        } else if t.is_none() {
             self.galat(
                 e.span,
                 format!(
@@ -352,6 +540,17 @@ impl Pemeriksa<'_> {
             );
         }
         t
+    }
+
+    /// `e` adalah `t[i]` dengan `t` sebuah teks.
+    fn elemen_teks(&mut self, e: &Expr) -> bool {
+        let ExprKind::Indeks { dasar, .. } = &e.kind else {
+            return false;
+        };
+        self.tempat(dasar).is_some_and(|t| match &t.ty {
+            Ty::Ref { dalam, .. } => **dalam == Ty::Teks,
+            t => *t == Ty::Teks,
+        })
     }
 
     pub(super) fn perlu_tempat(&mut self, e: &Expr, konteks: &str) -> Option<Tempat> {
@@ -428,6 +627,22 @@ impl Pemeriksa<'_> {
             }
         }
         None
+    }
+
+    /// [`Self::cek_terpindah`] untuk medan yang sedang dibaca, tanpa yang
+    /// sudah dilaporkan saat dasarnya diperiksa. Medan yang hanya dilewati
+    /// (`h.t` di `h.t.x`) boleh kehilangan sebagian isinya.
+    pub(super) fn medan_terpindah(&self, nama: &str, jalur: &str) -> Option<String> {
+        let v = self.cari(nama)?;
+        let ini = v.dipindah_medan.iter().find(|p| {
+            *p == jalur
+                || self.ctx.sebagai_dasar == 0
+                    && p.strip_prefix(jalur).is_some_and(|s| s.starts_with('.'))
+        });
+        match v.dipindah {
+            true => None,
+            false => ini.map(|p| format!("medan `{}` sudah dipindahkan", p)),
+        }
     }
 
     pub(super) fn periksa_tempat_tujuan(&mut self, t: &Tempat, span: Span) {

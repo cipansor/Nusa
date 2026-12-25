@@ -17,6 +17,8 @@ pub(super) struct Cabang<'a> {
     pub(super) pindah: Option<&'a Expr>,
     /// Tempat yang dirujuk ikatan itu, terpinjam (`&ubah`?) selama cabangnya.
     pub(super) pinjam: Option<(Tempat, bool, Span)>,
+    /// Sebutan tempat yang dicocokkan, bila isinya boleh diubah.
+    pub(super) sumber: Option<Rc<str>>,
 }
 
 impl<'a> Cabang<'a> {
@@ -27,6 +29,7 @@ impl<'a> Cabang<'a> {
             ikat: Vec::new(),
             pindah: None,
             pinjam: None,
+            sumber: None,
         }
     }
 }
@@ -142,6 +145,18 @@ impl Pemeriksa<'_> {
         if dirujuk.is_some() {
             self.ctx.kd.lepas_sementara_sejak(awal);
         }
+        let sumber = match &dirujuk {
+            Some((t, true, _)) => Some(sebutan_tempat(&t.akar, &t.jalur)),
+            Some(_) => None,
+            None => self
+                .tempat(nilai)
+                .filter(|t| t.ubah)
+                .map(|t| sebutan_tempat(&t.akar, &t.jalur)),
+        };
+        let sumber: Option<Rc<str>> = sumber.map(|s| match s.contains('[') {
+            true => Rc::from("…"),
+            false => Rc::from(s),
+        });
         let mut semua: Vec<Cabang> = Vec::with_capacity(kasus.len() + 1);
         let mut terlihat = HashSet::new();
         for k in kasus {
@@ -200,8 +215,12 @@ impl Pemeriksa<'_> {
             {
                 self.s.kasus_pandang.insert(k.id);
             }
+            if rujukan == Some(true) && Penulisan::ada(&k.badan, diikat.iter().map(|(n, _)| *n)) {
+                self.s.kasus_tulis.insert(k.id);
+            }
             let mut c = Cabang::polos(&k.badan);
             c.span = k.span;
+            c.sumber = sumber.clone();
             for (nama, ty) in diikat {
                 let Some(ty) = ty else {
                     c.ikat.push((nama, Ty::Bil));
@@ -342,7 +361,7 @@ impl Pemeriksa<'_> {
         self.ctx.disimpan = n.disimpan.then_some(nilai.id);
         self.ctx.jangan_pindah += u32::from(n.lihat);
         let galat = self.s.diag.len();
-        let t = self.eks(nilai, n.harap.as_ref());
+        let t = self.eks_nilai(nilai, n.harap.as_ref());
         self.ctx.jangan_pindah -= u32::from(n.lihat);
         self.ctx.disimpan = None;
         if t == Ty::Kosong {
@@ -405,6 +424,65 @@ fn akar_tempat(e: &Expr) -> Option<&str> {
             ExprKind::Medan { dasar, .. } | ExprKind::Indeks { dasar, .. } => e = dasar,
             _ => return None,
         }
+    }
+}
+
+/// Pencari penulisan ke salah satu `nama` (`n = …` atau `&ubah n`) yang tidak
+/// dibayangi variabel lain.
+struct Penulisan<'a> {
+    nama: HashSet<&'a str>,
+}
+
+impl<'a> Penulisan<'a> {
+    fn ada(b: &'a Block, nama: impl Iterator<Item = &'a str>) -> bool {
+        let mut p = Penulisan {
+            nama: nama.collect(),
+        };
+        !p.nama.is_empty() && p.blok(b)
+    }
+
+    fn blok(&mut self, b: &'a Block) -> bool {
+        let mut dibayangi = Vec::new();
+        let mut ada = false;
+        for s in &b.stmts {
+            ada = ada || self.stmt(s);
+            if let Stmt::Ikat { nama, .. } = s {
+                dibayangi.extend(self.nama.take(nama.as_str()));
+            }
+        }
+        ada = ada || b.nilai.as_ref().is_some_and(|n| self.eks(n));
+        self.nama.extend(dibayangi);
+        ada
+    }
+
+    fn stmt(&mut self, s: &'a Stmt) -> bool {
+        if let Stmt::Tugas { target, .. } = s {
+            if self.salah_satu(target) {
+                return true;
+            }
+        }
+        let mut ada = false;
+        s.ekspresi_langsung(&mut |x| ada = ada || self.eks(x));
+        s.blok_langsung(&mut |b| ada = ada || self.blok(b));
+        ada
+    }
+
+    fn eks(&mut self, e: &'a Expr) -> bool {
+        let mut blok = Vec::new();
+        let mut ada = false;
+        e.telusuri_dangkal(
+            &mut |x| {
+                if let ExprKind::Alamat { ubah: true, dasar } = &x.kind {
+                    ada = ada || self.salah_satu(dasar);
+                }
+            },
+            &mut |b| blok.push(b),
+        );
+        ada || blok.into_iter().any(|b| self.blok(b))
+    }
+
+    fn salah_satu(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Var(n) if self.nama.contains(n.as_str()))
     }
 }
 
