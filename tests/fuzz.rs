@@ -184,6 +184,13 @@ const POTONGAN: &[&str] = &[
     "hapus(",
     ".keluarkan(",
     ".tukar(0, ",
+    ".urutkan(",
+    "|x| ",
+    "|a, b| ",
+    "|| ",
+    "fungsi(bil) -> bil",
+    "&fungsi(bil) -> bil",
+    "&ubah fungsi(bil)",
     "Daftar<Daftar<bil>>",
     "daftar()",
     "gagal(",
@@ -242,6 +249,7 @@ fn korpus() -> Vec<String> {
         "tests/pinjaman.rs",
         "tests/nilai_utuh.rs",
         "tests/rekursif.rs",
+        "tests/closure.rs",
     ] {
         let t = std::fs::read_to_string(akar.join(uji)).unwrap_or_default();
         for bagian in t.split("r#\"").skip(1) {

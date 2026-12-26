@@ -15,7 +15,7 @@ tanpa mengorbankan kemudahan menulis kode.
 | Aman tipe | Tipe statis dengan inferensi lokal, bilangan bertanda/tak bertanda berukuran tetap, `teks` terpisah dari `Daftar<huruf>`, dan konversi wajib eksplisit (`sebagai`). |
 | Aman runtime | Setiap operasi berisiko (indeks larik, luber bilangan, bagi nol) punya **penjaga** (`jaga`) yang menyala saat jalan — kecuali terbukti aman oleh pembuktian otomatis. |
 | Cepat | Kode mesin native lewat LLVM (`opt` + `llc -O2`), setara C pada tolok ukur. Penafsirnya pun lebih cepat daripada Python (lihat §7). |
-| Kecil | Runtime hanya ±950 baris C, biner "halo dunia" ±17 KB, kompiler+penafsir ±2,1 MB, tanpa dependensi Rust pihak ketiga. |
+| Kecil | Runtime hanya ±1.250 baris C, biner "halo dunia" ±17 KB, kompiler+penafsir ±2,3 MB, tanpa dependensi Rust pihak ketiga. |
 | Dapat diverifikasi | Kontrak `perlu`/`jamin`, invarian loop, dan `tegas` diterjemahkan menjadi **kondisi verifikasi SMT-LIB2** dan dibuktikan **Z3**. Dengan `--bebas-jaga`, biner hanya dibangun bila *semua* tugas terbukti. |
 | Dua cara eksekusi | `nusa berkas.ns` **menafsirkan** sumber langsung (tanpa biner, untuk iterasi cepat); `nusa bangun` **mengompilasi** ke mesin lewat LLVM (untuk rilis). Keduanya berbagi semantik, penjaga runtime, dan pesan galat yang sama — diuji setara pada ribuan program acak (§9). |
 | Ergonomis | Kata kunci bahasa Indonesia, tanda kurung opsional, `ubah`/`tetap`, `selama`/`untuk`/`jika`/`selain`, kontrak di atas fungsi, dan pesan galat berbahasa Indonesia dengan kode stabil. |
@@ -131,7 +131,8 @@ harapan yang sama (`uji/harapan/*.txt`), termasuk kasus penjaga runtime
 `Daftar<T>`, dan `teks` sekaligus, serta `contoh/muatan.ns` dan
 `contoh/pesanan.ns` untuk enumerasi bermuatan dan `cocok` dengan pengikatan
 nilai, `contoh/robot.ns` untuk pola bersarang dan pola literal,
-`contoh/wadah.ns` untuk generik, dan `contoh/pohon.ns` untuk tipe rekursif.
+`contoh/wadah.ns` untuk generik, `contoh/pohon.ns` untuk tipe rekursif, dan
+`contoh/diskon.ns` untuk fungsi sebagai nilai.
 
 Penafsir sengaja **tidak** melonggarkan keamanan: ia selalu memeriksa batas
 indeks, luber, dan pembagian nol walau `--bebas-jaga` diberikan — pembuangan
@@ -236,6 +237,7 @@ Tanpa titik koma: akhir baris sudah memisahkan pernyataan (seperti Go).
 | `impor` / `dari` | import modul / nama dari modul |
 | `jenis` | alias tipe |
 | `<T>` sesudah nama deklarasi | parameter tipe (generik) |
+| `\|x\| …` | closure (fungsi tanpa nama) |
 | `pilihan` / `cocok` / `kasus` | enum berlabel / match / case |
 | `takaman` | blok tidak aman (perlu `--boleh-takaman`) |
 | `benar` / `salah` | true / false |
@@ -259,6 +261,8 @@ Tanpa titik koma: akhir baris sudah memisahkan pernyataan (seperti Go).
 | `struk N { … }` | rekaman bernama | sesuai medan |
 | `enumerasi E { … }` | varian bernomor, boleh bermuatan | 4 byte; bila bermuatan, 8 byte + varian terbesarnya (kelipatan 8) |
 | `Kotak<bil>` | struk atau enumerasi generik (§3.15) | sama dengan versi yang ditulis tangan |
+| `fungsi(A, B) -> C` | fungsi atau closure yang disimpan (§3.16) | 16 byte, ditambah tangkapannya di heap bila ada |
+| `&fungsi(…)`, `&ubah fungsi(…)` | fungsi yang dipinjam, hanya untuk parameter | 16 byte |
 
 Nama `struk` dan `enumerasi` boleh dirujuk sebelum deklarasinya di berkas yang
 sama. Tipe boleh memuat dirinya sendiri lewat varian enumerasi atau `Daftar`
@@ -667,6 +671,20 @@ tetap awal = kisi.keluarkan(0)      // atau elemen ke-0
   sama seperti `hapus`. `tukar` selalu seketika.
 - Menimpa atau menghapus elemen membebaskan seluruh isi lamanya.
 
+`urutkan` mengurutkan di tempat. Tanpa argumen, angka, `huruf`, dan `teks`
+diurutkan dari yang terkecil; dengan pembanding, elemen apa saja:
+
+```
+d.urutkan()                                   // 1, 2, 3
+d.urutkan(|a, b| b < a)                       // 3, 2, 1
+siswa.urutkan(|a, b| a.nama < b.nama)         // benar bila `a` harus lebih dulu
+```
+
+Urutannya stabil: elemen yang setara tetap pada urutan semula. Pembandingnya
+dipanggil paling banyak n·(⌈log₂ n⌉ + 1) kali untuk isi apa pun, dan pembanding
+yang tidak konsisten hanya memberi urutan yang tidak berarti, tidak pernah
+merusak isinya.
+
 Irisan `[T]` adalah pandangan hanya-baca ke elemen milik pihak lain:
 
 - Parameter `[T]` menerima larik sebagai nilai (disalin), atau pinjaman
@@ -769,8 +787,8 @@ Contoh lengkapnya ada di `contoh/kata.ns`.
 
 Bentuk metode hanya mengubah gula sintaks: `d.tambah(x)` setara
 `tambah(&ubah d, x)`, `d.hapus(i)` setara `hapus(&ubah d, i)`, dan
-`d.panjang()` setara `panjang(d)`. `keluarkan` dan `tukar` hanya ada sebagai
-metode. Penerima boleh berupa medan, elemen, atau
+`d.panjang()` setara `panjang(d)`. `keluarkan`, `tukar`, dan `urutkan` hanya ada
+sebagai metode. Penerima boleh berupa medan, elemen, atau
 pinjaman `&ubah`; yang tidak boleh diubah ditolak dengan `E0383`.
 
 ```
@@ -999,6 +1017,69 @@ fungsi utama() {
 
 Contoh lengkapnya ada di `contoh/wadah.ns`.
 
+### 3.16 Fungsi sebagai nilai
+
+Fungsi dapat diteruskan, disimpan, dan dikembalikan seperti nilai lain. Tulis
+nama fungsinya, atau buat di tempat dengan `|parameter| isi`:
+
+```
+fungsi pakai(f: &fungsi(bil) -> bil, x: bil) -> bil { kembali f(f(x)) }
+fungsi tambah_satu(x: bil) -> bil { kembali x + 1 }
+
+fungsi utama() {
+    cetak(pakai(tambah_satu, 5))              // 7
+    tetap kali = 3
+    cetak(pakai(|x| x * kali, 5))             // 45
+    ubah total = 0
+    setiap(&barang, |b| { total += b.harga }) // `total` di luar ikut berubah
+}
+```
+
+Tipe parameternya menentukan apa yang boleh dilakukan closure dengan variabel
+di luarnya:
+
+| Tipe parameter | Closure boleh | Biaya |
+|---|---|---|
+| `&fungsi(A) -> B` | membaca variabel di luarnya | tanpa alokasi |
+| `&ubah fungsi(A) -> B` | membaca dan mengubahnya di tempat | tanpa alokasi |
+| `fungsi(A) -> B` | membaca salinannya sendiri; `Daftar` berpindah ke dalamnya | satu alokasi bila ada yang ditangkap |
+
+Bentuk ketiga adalah yang dapat disimpan di variabel, medan, `Daftar`, atau
+muatan varian, dan dikembalikan dari fungsi:
+
+```
+struk Aturan { nama: teks, potong: fungsi(bil) -> bil }
+
+fungsi persen(p: bil) -> fungsi(bil) -> bil { kembali |x| x * p / 100 }
+
+ubah aturan: Daftar<Aturan> = daftar()
+aturan.tambah(Aturan { nama: "hemat", potong: persen(10) })
+cetak(aturan[0].potong(5000))                 // 500
+```
+
+- Tipe parameter closure disimpulkan dari tempat pakainya. Bila tidak ada yang
+  menentukannya, tulis sendiri: `tetap f = |x: bil| x * 2` (`E0414`).
+- Isinya satu ekspresi atau blok `{ … }` yang nilainya ekspresi terakhirnya.
+  `kembali` keluar dari closure-nya; `henti` dan `lanjut` tidak dapat
+  menghentikan loop di luarnya. `_` menandai parameter yang tidak dipakai.
+- Closure yang dipinjamkan mengikuti aturan pinjaman biasa. Selama panggilan
+  itu, variabel yang diubahnya tidak dapat dipakai lewat jalan lain:
+  `setiap(&d, |x| d.tambah(x))` ditolak dengan `E0333`.
+- Closure yang disimpan mengambil nilai saat dibuat, jadi mengubah variabel
+  aslinya sesudah itu tidak berpengaruh. Pinjaman tidak dapat ikut disimpan
+  (`E0413`).
+- `fungsi(…)` boleh disalin berapa kali pun; salinannya berbagi tangkapan yang
+  sama dan tangkapan itu dibebaskan bersama pemakai terakhirnya. Fungsi tidak
+  dapat dicetak atau dibandingkan (`E0415`).
+- Closure tidak dapat memanggil dirinya sendiri lewat namanya; untuk rekursi
+  pakai `fungsi` biasa.
+- Argumen, medan struk, dan muatan varian dihitung menurut urutan ditulis,
+  lalu closure di antaranya dibuat paling akhir.
+- `(` di awal baris memulai pernyataan baru, bukan memanggil nilai di akhir
+  baris sebelumnya.
+
+Contoh lengkapnya ada di `contoh/diskon.ns`.
+
 ---
 
 ## 4. Keamanan memori
@@ -1049,6 +1130,9 @@ bahasa. Yang ada hanya nilai, pinjaman, dan aturan pemilikannya:
 
    Pinjaman yang disimpan di dalam nilai lain (`[&a, &b]`, `Daftar<&T>`,
    irisan) tetap dilacak: pemiliknya terkunci selama penyimpannya hidup.
+   Closure yang diteruskan sebagai `&fungsi` atau `&ubah fungsi` dihitung
+   meminjam semua variabel yang disebutnya selama panggilan itu, dan closure
+   yang disimpan memiliki tangkapannya sendiri (§3.16).
 3. **Pemeriksaan batas.** Setiap `a[i]` punya kewajiban `0 <= i < panjang(a)`.
    Bila terbukti oleh Z3, penjaga dibuang. Bila tidak, penjaga tetap ada dan
    menghentikan program dengan pesan jelas (bukan *undefined behaviour*).
@@ -1127,6 +1211,10 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0410` | parameter tipe yang tidak dipakai |
 | `E0411` | parameter tipe yang tidak dapat disimpulkan |
 | `E0412` | badan fungsi atau tipe generik tidak berlaku untuk tipe yang diminta |
+| `E0413` | closure yang disimpan menangkap pinjaman |
+| `E0414` | tipe parameter closure tidak dapat disimpulkan |
+| `E0415` | membandingkan fungsi, atau nilai yang memuatnya |
+| `E0416` | `urutkan()` tanpa pembanding atas elemen yang tidak punya urutan |
 | `E0211` | ada jalur yang tidak mengembalikan nilai |
 
 ### 4.1 Contoh: peminjaman eksklusif
@@ -1327,11 +1415,11 @@ Ukuran:
 
 | Artefak | Ukuran |
 |---|---|
-| kompiler+penafsir `nusa` (release, tanpa dependensi luar) | 2,1 MB |
+| kompiler+penafsir `nusa` (release, tanpa dependensi luar) | 2,3 MB |
 | biner "halo dunia" (tanpa `strip`) | 17,2 KB |
 | biner tolok ukur prima | 17,4 KB |
-| runtime C (sumber) | ±950 baris |
-| total sumber kompiler + penafsir | ±31.600 baris Rust |
+| runtime C (sumber) | ±1.250 baris |
+| total sumber kompiler + penafsir | ±35.200 baris Rust |
 
 Waktu kompilasi `contoh/pencarian.ns` (parse → tipe → IR → llc → tautan):
 ±50 ms; objek runtime C dirakit sekali lalu di-cache. Pembuktian 34
@@ -1370,6 +1458,9 @@ dengan batas yang jelas alih-alih macet atau kehabisan tumpukan:
 | struktur yang sangat dalam | `==` dan pembebasan memakai antrean, bukan rekursi: dua senarai sejuta simpul dibuat, dibandingkan, dan dibebaskan dalam ±0,1 detik di biner dan ±0,6 detik di penafsir. Menyentuh simpul yang dalam tidak menelusuri ulang jalurnya dari akar |
 | suku SMT | suku lebih dari 256 karakter diikat ke konstanta segar; loop dibuka paling banyak 64 iterasi dengan anggaran 256 per fungsi |
 | nilai larik, struk, atau enumerasi | maks. 8 MiB (`E0203`); IR untuk `[nilai; N]` berukuran tetap, tidak sebanding dengan `N` |
+| closure | biaya membuatnya sebanding dengan banyaknya variabel yang ditangkap, dan memanggilnya tidak bergantung pada itu; satu closure yang menangkap 32.000 variabel diperiksa dan ditafsirkan dalam ±0,5 detik, dan menjadi IR dalam ±1,1 detik |
+| `urutkan` | gabung dari bawah: paling banyak n·(⌈log₂ n⌉ + 1) perbandingan untuk isi dan pembanding apa pun, dan isi yang sudah terurut hanya ±n |
+| rantai closure yang saling menangkap | dibebaskan lewat antrean: sejuta mata rantai tanpa rekursi |
 | `teks` yang dibangun sedikit demi sedikit | penyangganya tumbuh dua kali lipat di kedua ujung: sejuta `s += "x"` atau `s = "(" + s + ")"` di bawah 0,1 detik di penafsir dan 0,03 detik di biner; potongan tidak menyalin |
 | `cari`, `pisah`, `ganti`, `gabung`, `teks sebagai bil` | linear untuk isi apa pun (pencarian dua arah Crochemore–Perrin); teks 8 MB selesai di bawah 0,5 detik di kedua mesin |
 | membaca masukan | linear terhadap byte yang dibaca; 3 juta baris dijumlahkan dalam ±0,1 detik di biner dan ±0,7 detik di penafsir. Berkas tanpa ujung seperti `/dev/zero` berhenti di batas 1 GiB |
@@ -1404,19 +1495,19 @@ setiap tahap bisa dipakai dan diuji langsung dari Rust.
 
 | Modul | Isi | Baris |
 |---|---|---|
-| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `salin.rs` (penyalin deklarasi generik), `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `pola`, `ekspresi`, `interpolasi`) | ±4.830 |
-| `src/ruang.rs` | ruang nama per berkas: impor, alias, penggabungan modul menjadi satu program | ±1.290 |
-| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `rekursif` (tipe yang memuat dirinya), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `pola` (pohon keputusan `cocok`), `panggilan` (dua fase, pinjaman ulang), `generik` (penyimpulan tipe, salinan per tipe, anggarannya) | ±8.260 |
-| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `sistem`) | ±5.470 |
-| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `percabangan`, `pola`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem) | ±5.340 |
-| `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `teks`, `z3` (batas waktu keras) | ±3.740 |
+| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `salin.rs` (penyalin deklarasi generik), `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `pola`, `ekspresi`, `interpolasi`) | ±5.090 |
+| `src/ruang.rs` | ruang nama per berkas: impor, alias, penggabungan modul menjadi satu program | ±1.450 |
+| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `rekursif` (tipe yang memuat dirinya), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `pola` (pohon keputusan `cocok`), `panggilan` (dua fase, pinjaman ulang), `generik` (penyimpulan tipe, salinan per tipe, anggarannya), `closure` (tangkapan, tipe parameter) | ±9.620 |
+| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `sistem`) | ±5.950 |
+| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `percabangan`, `pola`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem), `fungsi` (closure, panggilan lewat nilai, `urutkan`) | ±5.960 |
+| `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `teks`, `z3` (batas waktu keras) | ±3.750 |
 | `src/pustaka.rs` | metode `teks` yang dipakai bersama semua tahap: nama, tipe, pencarian dua arah, pembaca bilangan | ±450 |
 | `src/sistem.rs` | fungsi yang menyentuh papan ketik, berkas, dan argumen: nama, argumen, tipe | ±110 |
 | `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±1.020 |
 | `src/cli/` | pengurai argumen ketat dengan saran, perintah | ±910 |
 | `src/repl.rs` | REPL interaktif: sesi, pemetaan galat lokal | ±630 |
 | `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±140 |
-| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga dan pustaka teks, masukan, berkas, pembebasan dan perbandingan tanpa rekursi, tumpukan program | ±1.060 |
+| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga dan pustaka teks, masukan, berkas, pembebasan dan perbandingan tanpa rekursi, pengurutan, tumpukan program | ±1.250 |
 
 IR yang dihasilkan memakai satu `alloca` per variabel (gaya `-O0`) dan
 menyerahkan seluruh optimasi (termasuk *mem2reg*) ke LLVM — sederhana untuk
@@ -1427,7 +1518,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # unit, 196 regresi, pinjaman, nilai_utuh, percabangan, muatan, pola, modul, generik, rekursif, teks, masukan, berkas, skala, dan lima uji acak
+cargo test                 # unit, 196 regresi, pinjaman, nilai_utuh, percabangan, muatan, pola, modul, generik, rekursif, closure, teks, masukan, berkas, skala, dan lima uji acak
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -1435,7 +1526,8 @@ Lima uji berbasis program acak, tanpa dependensi luar:
 
 * **`tests/diferensial.rs`** — program acak yang sah dan pasti berhenti
   (fungsi, struk, larik, `Daftar`, enumerasi bermuatan, tipe rekursif, `teks`, loop, rujukan,
-  `jika`/`cocok` bernilai yang cabangnya berefek samping, generik, `takaman`) dijalankan
+  `jika`/`cocok` bernilai yang cabangnya berefek samping, generik, closure,
+  `urutkan`, `takaman`) dijalankan
   penafsir dan biner; kode keluar, stdout, dan galat runtime harus identik.
   Uji ini menemukan dan mengunci belasan bug backend dan penafsir.
 * **`tests/fuzz.rs`** — mutasi korpus (contoh, uji tolak, program regresi) dan
@@ -1473,7 +1565,9 @@ satu per satu: kasus yang terpilih, isi yang diikat dan ditulis, kasus yang
 percuma, dan contoh nilai yang belum ditangani harus sama persis;
 `tests/nilai_utuh.rs` untuk membaca, mengganti, dan memindahkan nilai utuh lewat
 pinjaman; `tests/rekursif.rs` untuk pohon, senarai, dan `Daftar` di dalam
-`Daftar`, termasuk struktur sedalam 200.000 simpul, juga dengan AddressSanitizer.
+`Daftar`, termasuk struktur sedalam 200.000 simpul, juga dengan AddressSanitizer;
+`tests/closure.rs` untuk fungsi sebagai nilai, dan untuk `urutkan` yang hasil
+serta banyaknya perbandingan dicocokkan dengan pembanding acuan.
 
 Sesi panjang (benih dicetak agar temuan bisa diulang; program yang berbeda
 disimpan di `target/tmp/diferensial-<benih>/beda*.ns`):
@@ -1504,16 +1598,17 @@ test result: ok. 9 passed; 0 failed           (pola)
 test result: ok. 11 passed; 0 failed          (modul)
 test result: ok. 12 passed; 0 failed          (generik)
 test result: ok. 9 passed; 0 failed           (rekursif)
+test result: ok. 12 passed; 0 failed          (closure)
 test result: ok. 3 passed; 0 failed           (kesehatan_bukti)
 test result: ok. 14 passed; 0 failed          (teks)
 test result: ok. 8 passed; 0 failed           (masukan)
 test result: ok. 8 passed; 0 failed           (berkas)
-test result: ok. 36 passed; 0 failed          (skala)
-ringkasan uji: 98 lulus, 0 gagal
+test result: ok. 38 passed; 0 failed          (skala)
+ringkasan uji: 106 lulus, 0 gagal
 ```
 
-Cakupan: 21 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
-dengan biner** pada 20 contoh dan satu program unit (bilangan bertipe sempit,
+Cakupan: 22 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
+dengan biner** pada 21 contoh dan satu program unit (bilangan bertipe sempit,
 `sebagai`, `lanjut`/`henti`, teks, larik), verifikasi formal (semua terbukti
 vs. jujur tak terbukti), penjaga runtime di kedua mode, penolakan
 `--bebas-jaga`, dan 8 program tidak aman yang **wajib** ditolak dengan kode
@@ -1538,7 +1633,7 @@ saran nama terdekat muncul, dan galat runtime tidak masuk riwayat.
 Yang **sudah** ada: tipe dasar + larik/irisan/`Daftar<T>`, struk, enumerasi
 dengan muatan apa saja, `cocok` dengan pola bersarang dan pemeriksaan kelengkapan, `jika` dan
 `cocok` sebagai nilai, fungsi, struk, dan enumerasi generik, tipe rekursif dan
-`Daftar` bersarang, alias `jenis`, modul dengan ruang nama sendiri dan impor selektif, kontrol alur lengkap, kontrak
+`Daftar` bersarang, fungsi sebagai nilai (closure) dan `urutkan`, alias `jenis`, modul dengan ruang nama sendiri dan impor selektif, kontrol alur lengkap, kontrak
 + invarian + `tegas`, verifikasi SMT untuk tipe bulat dan larik, penjaga
 runtime, `teks` yang bisa disambung, dipotong, dicari, dipisah, dan diubah ke
 angka, `Daftar<teks>`, papan ketik, berkas, argumen baris perintah,
@@ -1556,12 +1651,13 @@ Yang **belum** (dan tidak diklaim ada):
   interpolasi belum punya pengatur format (lebar kolom, jumlah desimal);
 * mengelola berkas selain membaca dan menulis isinya (menghapus, mengganti
   nama, menjelajahi direktori);
-* closure, dan syarat atau metode buatan sendiri untuk parameter tipe
-  (trait/`impl`); fungsi yang diteruskan sebagai nilai juga belum ada;
+* syarat atau metode buatan sendiri untuk parameter tipe (trait/`impl`);
+* closure yang memanggil dirinya sendiri, dan metode siap pakai seperti
+  `saring` atau `petakan` (mudah ditulis sendiri, lihat `contoh/diskon.ns`);
 * verifikasi untuk `pecah`, isi `teks` (selain panjang dan nilai bilangannya),
   `Daftar<T>`, fungsi yang memakai
-  `henti`/`lanjut`, serta fungsi yang membangun literal `struk` atau
-  enumerasi (dilaporkan sebagai "dilewati"/"belum dimodelkan", bukan
+  `henti`/`lanjut` atau fungsi sebagai nilai, serta fungsi yang membangun
+  literal `struk` atau enumerasi (dilaporkan sebagai "dilewati"/"belum dimodelkan", bukan
   diklaim terbukti);
 * deklarasi privat: semua isi modul dapat diimpor; pengelola paket dan jalur
   pustaka bersama juga belum ada, jadi `impor` selalu menunjuk berkas;
@@ -1573,11 +1669,12 @@ Yang **belum** (dan tidak diklaim ada):
 * literal bulat dibatasi jangkauan `bil` (i64); nilai `nat` di atas
   `9223372036854775807` harus dihitung, belum bisa ditulis langsung;
 * rantai `selain jika` dibatasi 1000 cabang (`E0115`);
-  pakai `cocok` atau tabel untuk percabangan sebesar itu;
-* penafsir dan kompiler sama-sama belum mendukung closure, jadi
-  seluruh bahasa yang dijelaskan di README ini berperilaku sama di kedua mode.
+  pakai `cocok` atau tabel untuk percabangan sebesar itu.
 
-Peta jalan: closure → lemma/induksi di `bukti`.
+Seluruh bahasa yang dijelaskan di README ini berperilaku sama di penafsir dan di
+biner.
+
+Peta jalan: lemma/induksi di `bukti`.
 
 ---
 

@@ -554,6 +554,7 @@ impl Pemeriksa<'_> {
                     );
                     return Ty::Galat;
                 }
+                let mut bentrok = false;
                 if *ubah {
                     if t.ubah {
                         self.catat_ubah(&t.akar);
@@ -567,6 +568,7 @@ impl Pemeriksa<'_> {
                         self.galat_tetap(e.span, &t.akar, pesan, "E0332");
                     }
                     if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
+                        bentrok = true;
                         self.galat(
                             e.span,
                             format!(
@@ -577,6 +579,7 @@ impl Pemeriksa<'_> {
                         );
                     }
                 } else if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, true) {
+                    bentrok = true;
                     self.galat(
                         e.span,
                         format!("tidak dapat meminjam `&{}` karena sudah ada {}", sebutan, p),
@@ -589,7 +592,10 @@ impl Pemeriksa<'_> {
                     jalur: t.jalur,
                     kedalaman: self.kedalaman(),
                 };
-                self.dorong_pinjaman(t.id, &t.akar, pinjaman, e.span);
+                // Bentrokannya sudah dilaporkan; jangan ulangi dari sisi lain.
+                if !bentrok {
+                    self.dorong_pinjaman(t.id, &t.akar, pinjaman, e.span);
+                }
                 let hasil = Ty::Ref {
                     ubah: *ubah,
                     dalam: Box::new(t.ty),

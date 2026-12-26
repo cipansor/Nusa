@@ -10,6 +10,7 @@
 
 #![allow(dead_code)]
 
+pub mod fungsi;
 pub mod generik;
 mod rekursif;
 
@@ -66,6 +67,8 @@ enum T {
     Irisan,
     /// Parameter tipe fungsi generik yang sedang dibangkitkan.
     Param,
+    /// `fungsi(…) -> …` menurut [`fungsi::TANDA`].
+    Fungsi(usize),
 }
 
 const BULAT: [T; 5] = [T::Bil, T::Bil8, T::Bil32, T::Nat, T::Nat8];
@@ -106,6 +109,7 @@ impl T {
             T::Rupa => "Rupa",
             T::Irisan => "[bil]",
             T::Param => "T",
+            T::Fungsi(i) => fungsi::TANDA[i].0,
         }
     }
 
@@ -160,6 +164,8 @@ enum Param {
     RujukDaftar,
     /// `&T` atau `&ubah T` (`true`) yang dibaca dan diganti seperti nilai.
     Pinjam(T, bool),
+    /// `&fungsi(…)` atau `&ubah fungsi(…)` (`true`).
+    Fungsi(usize, bool),
 }
 
 pub struct Generator<'a> {
@@ -182,6 +188,10 @@ pub struct Generator<'a> {
     dalam_loop: usize,
     /// Tipe hasil fungsi yang sedang dibangkitkan (untuk `kembali` dini).
     hasil: T,
+    /// Titik ini berada di closure atau cabang yang ditulis di dalam loop.
+    terulang: bool,
+    /// Closure yang ditulis wajib menyebut tipe parameternya.
+    sebut: bool,
     /// Berapa `jika`/`cocok` bernilai yang melingkupi titik ini.
     cabang: usize,
     /// Di dalam cabang yang ekspresinya belum selesai: `kembali` dilarang.
@@ -385,6 +395,8 @@ fn berpenanda(r: &mut Acak, generik: bool) -> String {
         takaman: false,
         dalam_loop: 0,
         hasil: T::Bil,
+        terulang: false,
+        sebut: false,
         cabang: 0,
         tanpa_kembali: false,
         dipinjam: false,
@@ -416,6 +428,7 @@ fn berpenanda(r: &mut Acak, generik: bool) -> String {
     g.keluar.push_str(PEMBANTU_TEKS);
     g.keluar.push_str(PEMBANTU_HARTA);
     g.pembantu_rekursif();
+    g.pembantu_fungsi();
     g.keluar.push_str(
         "fungsi tumbuh(l: &ubah Daftar<Titik>) -> bil {\n    untuk i dalam 0..9 { tambah(l, l[0]) }\n    kembali 1\n}\n\n",
     );
@@ -551,7 +564,13 @@ impl Generator<'_> {
         if d < 3 && self.generik && ty != T::Daftar && self.r.peluang(12) {
             return self.eks_generik(ty, d);
         }
+        if d < 3 && self.r.peluang(15) {
+            if let Some(e) = self.panggil_nilai(ty, d) {
+                return e;
+            }
+        }
         match ty {
+            T::Fungsi(i) => self.eks_fungsi(i, d),
             T::Param => self.eks_param(d),
             t if t.bulat() => self.eks_bulat(t, d, dalam),
             T::Log => self.eks_log(d, dalam),
@@ -621,10 +640,12 @@ impl Generator<'_> {
             self.dalam_loop,
             self.tanpa_kembali,
             self.dipinjam,
+            self.terulang,
             self.lingkup.clone(),
         );
         self.cabang += 1;
         if !simpan {
+            self.terulang |= self.dalam_loop > 0;
             self.dalam_loop = 0;
             self.tanpa_kembali = true;
         }
@@ -638,6 +659,7 @@ impl Generator<'_> {
             self.dalam_loop,
             self.tanpa_kembali,
             self.dipinjam,
+            self.terulang,
             self.lingkup,
         ) = lama;
         if !simpan {
@@ -1356,7 +1378,11 @@ impl Generator<'_> {
         // tidak disebut argumen lain (aturan peminjaman).
         let mut args: Vec<Option<String>> = Vec::new();
         let dipinjam = self.dipinjam;
-        self.dipinjam |= !params.iter().all(|p| matches!(p, Param::Nilai(_)));
+        // Satu closure `&ubah` boleh menulis variabel yang tidak dipinjam
+        // argumen lain; argumen nilai sudah selesai dihitung sebelumnya.
+        let fungsi = |p: &&Param| matches!(p, Param::Fungsi(..));
+        let nilai = |p: &Param| matches!(p, Param::Nilai(_) | Param::Fungsi(..));
+        self.dipinjam |= !params.iter().all(nilai) || params.iter().filter(fungsi).count() > 1;
         for (k, p) in params.iter().enumerate() {
             args.push(match p {
                 Param::Nilai(t) if generik.is_some() && pasti == Some(k) => {
@@ -1375,6 +1401,7 @@ impl Generator<'_> {
                     Some(format!("&{}", self.r.pilih(&v).nama))
                 }
                 Param::Irisan => Some(self.arg_irisan(d)),
+                Param::Fungsi(i, ubah) => Some(self.arg_fungsi(*i, *ubah, d + 1)),
                 Param::Pinjam(t, false) => {
                     let v = self.nilai_utuh(*t);
                     if v.is_empty() {
@@ -1807,6 +1834,7 @@ impl Generator<'_> {
     }
 
     fn deklarasi(&mut self) {
+        let fungsi = self.tipe_fungsi();
         let ty = *self.r.pilih(&[
             if self.param.is_some() {
                 T::Param
@@ -1831,6 +1859,8 @@ impl Generator<'_> {
             T::Larik,
             T::Daftar,
             T::Rupa,
+            fungsi,
+            fungsi,
         ]);
         let nama = self.baru("v");
         let nilai = self.eks_simpan(ty);
@@ -2103,7 +2133,8 @@ impl Generator<'_> {
         if self.generik && self.r.peluang(12) {
             return self.stmt_generik(d);
         }
-        match self.r.bawah(50) {
+        match self.r.bawah(53) {
+            50 | 51 => self.nilai_fungsi(),
             41..=43 if d < 3 => self.nilai_dipinjam(d),
             45 | 46 => self.pohon(),
             47 | 48 => self.dahan(),
@@ -2129,6 +2160,7 @@ impl Generator<'_> {
             0..=2 => self.deklarasi(),
             3 | 4 => {
                 // Penugasan ke variabel, medan, atau elemen.
+                let fungsi = self.tipe_fungsi();
                 let ty = *self.r.pilih(&[
                     T::Bil,
                     T::Bil8,
@@ -2140,6 +2172,7 @@ impl Generator<'_> {
                     T::Struk,
                     T::Larik,
                     T::Rupa,
+                    fungsi,
                 ]);
                 let medan: Vec<Var> = self
                     .vars(T::Struk)
@@ -2282,8 +2315,9 @@ impl Generator<'_> {
                 }
                 let nama = self.r.pilih(&v).nama.clone();
                 // Panjang daftar tidak diketahui: di `takaman` hanya `tambah`.
-                let pilih = if self.takaman { 0 } else { self.r.bawah(5) };
+                let pilih = if self.takaman { 0 } else { self.r.bawah(7) };
                 match pilih {
+                    5 | 6 => self.urutkan(&nama),
                     0..=2 => {
                         let e = self.eks(T::Bil, 0);
                         self.baris(&format!("tambah(&ubah {}, {})", nama, e));
@@ -2442,8 +2476,9 @@ impl Generator<'_> {
                 }
                 let n = self.r.pilih(&v).nama.clone();
                 // Panjangnya tidak diketahui: di `takaman` hanya `tambah`.
-                let pilih = if self.takaman { 0 } else { self.r.bawah(4) };
+                let pilih = if self.takaman { 0 } else { self.r.bawah(5) };
                 match pilih {
+                    4 => self.urutkan(&n),
                     0 | 1 => {
                         let e = self.eks(T::Bil, 0);
                         self.baris(&format!("{}.tambah({})", n, e));
@@ -2480,6 +2515,8 @@ impl Generator<'_> {
             T::Teks
         } else if self.r.peluang(12) {
             T::Rupa
+        } else if self.r.peluang(12) {
+            self.tipe_fungsi()
         } else {
             *self.r.pilih(&SKALAR)
         };
@@ -2500,9 +2537,19 @@ impl Generator<'_> {
                 params.push(Param::Nilai(T::Param));
             }
         }
-        for _ in 0..self.r.bawah(4) {
+        // Kadang bertanda tangan persis salah satu tipe fungsi, supaya namanya
+        // dapat dipakai sebagai nilai.
+        let tanda = self.r.pilih(&fungsi::TANDA).1.iter().copied();
+        let tetap: Option<Vec<T>> =
+            (generik.is_none() && self.r.peluang(35)).then(|| tanda.collect());
+        let banyak = self.r.bawah(4);
+        for i in 0..tetap.as_ref().map_or(banyak, Vec::len) {
             let p = self.baru("p");
-            let jenis = match self.r.bawah(15) {
+            let jenis = match self.r.bawah(19) {
+                _ if tetap.is_some() => Param::Nilai(tetap.as_ref().unwrap()[i]),
+                15 => Param::Nilai(self.tipe_fungsi()),
+                16 => Param::Fungsi(self.r.bawah(fungsi::TANDA.len()), false),
+                17 | 18 => Param::Fungsi(self.r.bawah(fungsi::TANDA.len()), true),
                 11 | 12 => Param::Pinjam(*self.r.pilih(&DIPINJAM), true),
                 13 | 14 => Param::Pinjam(*self.r.pilih(&DIPINJAM), false),
                 9 => Param::Nilai(T::Teks),
@@ -2532,10 +2579,20 @@ impl Generator<'_> {
                 Param::Pinjam(t, ubah) => {
                     let (tanda, p) = match ubah {
                         true => ("&ubah ", p.replacen('p', "ru", 1)),
-                        false => ("&", p),
+                        false => ("&", p.replacen('p', "rb", 1)),
                     };
                     teks_param.push(format!("{p}: {tanda}{}", t.nama()));
                     self.ikat(p, t, ubah);
+                }
+                Param::Fungsi(i, ubah) => {
+                    let (tanda, awalan) = match ubah {
+                        true => ("&ubah ", "ru"),
+                        false => ("&", "rb"),
+                    };
+                    let p = p.replacen('p', awalan, 1);
+                    teks_param.push(format!("{p}: {tanda}{}", T::Fungsi(i).nama()));
+                    self.ikat(p, T::Fungsi(i), false);
+                    self.tandai_rujukan();
                 }
                 Param::Irisan => {
                     teks_param.push(format!("{}: [bil]", p));

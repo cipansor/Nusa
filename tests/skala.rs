@@ -1460,3 +1460,134 @@ fungsi utama() {
         assert!(t < BATAS, "{perintah}: {t:?}");
     }
 }
+
+/// Program berisi ribuan closure, closure yang menangkap ribuan variabel, dan
+/// ribuan pinjaman yang silih berganti: setiap tahap sebanding ukurannya.
+#[test]
+fn ribuan_closure_dan_tangkapan_linear() {
+    let n = 12_000;
+    let deret = |f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    let jumlah = n * (n - 1) / 2;
+    let kasus = [
+        (
+            "pinjam",
+            format!(
+                "fungsi t(f: &ubah fungsi()) {{ f() }}\nfungsi utama() {{\n{}t(|| {{\n{}}})\nubah s = 0\n{}cetak(s) }}\n",
+                deret(&|i| format!("ubah v{i} = {i}\n")),
+                deret(&|i| format!("v{i} += 1\n")),
+                deret(&|i| format!("s += v{i}\n")),
+            ),
+            jumlah + n,
+        ),
+        (
+            "milik",
+            format!(
+                "fungsi utama() {{\n{}tetap f: fungsi() -> bil = || {{ ubah s = 0\n{}s }}\ncetak(f()) }}\n",
+                deret(&|i| format!("tetap v{i} = \"a\" + \"b\"\n")),
+                deret(&|i| format!("s += v{i}.panjang()\n")),
+            ),
+            2 * n,
+        ),
+        (
+            "banyak",
+            format!(
+                "fungsi t(f: &fungsi(bil) -> bil) -> bil {{ kembali f(1) }}\nfungsi utama() {{ ubah d: Daftar<fungsi(bil) -> bil> = daftar(); ubah s = 0; tetap k = 1\n{}untuk f dalam d {{ s += f(0) }}\ncetak(s) }}\n",
+                deret(&|i| format!("d.tambah(|x| x + {i} + k); s += t(|x| x - k)\n")),
+            ),
+            jumlah + n,
+        ),
+        (
+            "gantian",
+            format!(
+                "fungsi t(f: &ubah fungsi()) {{ f() }}\nfungsi utama() {{\nubah d: Daftar<bil> = daftar()\nuntuk j dalam 0..2 {{\n{}}}\ncetak(d.panjang()) }}\n",
+                deret(&|i| format!("t(|| d.tambah({i} + j))\n")),
+            ),
+            2 * n,
+        ),
+        (
+            "generik",
+            format!(
+                "fungsi g<T, U>(x: T, f: &fungsi(T) -> U) -> U {{ kembali f(x) }}\nfungsi utama() {{ ubah s = 0\n{}cetak(s) }}\n",
+                deret(&|i| format!("s += g({i}, |x| g(x, |y| y + x))\n")),
+            ),
+            2 * jumlah,
+        ),
+    ];
+    for (nama, isi, harap) in kasus {
+        let f = tulis(&format!("closure_{nama}.ns"), &isi);
+        for perintah in ["periksa", "ir", "jalan"] {
+            let (o, t) = jalankan_terukur(&[perintah, f.to_str().unwrap()]);
+            assert!(o.status.success(), "{nama}: {}", galat(&o));
+            assert!(t < BATAS, "{nama} {perintah}: {t:?}");
+            if perintah == "jalan" {
+                let k = String::from_utf8_lossy(&o.stdout);
+                assert_eq!(k, format!("{harap}\n"), "{nama}");
+            }
+        }
+    }
+    // Setiap closure yang salah dilaporkan tanpa menelusuri ulang yang lain.
+    let salah = format!(
+        "fungsi utama() {{\n{}}}\n",
+        deret(&|i| format!("tetap f{i} = |x, y| x + y\n"))
+    );
+    let f = tulis("closure_salah.ns", &salah);
+    let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    assert!(galat(&o).contains("E0414"), "{}", galat(&o));
+    assert!(t < BATAS, "{t:?}");
+}
+
+/// `urutkan` memanggil pembandingnya paling banyak n·(⌈log₂ n⌉ + 1) kali untuk segala
+/// susunan, juga bila pembandingnya tidak masuk akal.
+#[test]
+fn urutkan_tidak_pernah_kuadratik() {
+    let program = |n: usize| {
+        format!(
+            r#"
+fungsi hitung(d: Daftar<bil>, f: &fungsi(bil, bil) -> log) -> bil {{
+    ubah d = d
+    ubah c = 0
+    d.urutkan(|a, b| {{ c += 1; f(a, b) }})
+    kembali c
+}}
+fungsi isi(f: &fungsi(bil) -> bil) -> Daftar<bil> {{
+    ubah d: Daftar<bil> = daftar()
+    untuk i dalam 0..{n} {{ d.tambah(f(i)) }}
+    kembali d
+}}
+fungsi utama() {{
+    cetak(hitung(isi(|i| i), |a, b| a < b))
+    cetak(hitung(isi(|i| -i), |a, b| a < b))
+    cetak(hitung(isi(|i| 7), |a, b| a < b))
+    cetak(hitung(isi(|i| i % 1000 * (i % 7)), |a, b| a < b))
+    cetak(hitung(isi(|i| i), |a, b| benar))
+    cetak(hitung(isi(|i| i), |a, b| (a * 31 + b) % 3 == 0))
+    untuk k dalam 0..4 {{
+        ubah d = isi(|i| cocok k {{ kasus 0 -> i, kasus 1 -> -i, kasus 2 -> 7, lainnya -> i * 7919 % 10007 }})
+        d.urutkan()
+        ubah urut = benar
+        untuk i dalam 1..d.panjang() {{ jika d[i] < d[i - 1] {{ urut = salah }} }}
+        tulis(jika urut {{ "u" }} lain {{ "x" }})
+    }}
+    cetak("")
+}}
+"#
+        )
+    };
+    for (perintah, n) in [("jalan", 50_000usize), ("jalankan", 1_000_000)] {
+        let f = tulis(&format!("urut_{perintah}.ns"), &program(n));
+        let (o, t) = jalankan_terukur(&[perintah, f.to_str().unwrap()]);
+        if perintah == "jalankan" && galat(&o).contains("butuh `llc` atau `clang`") {
+            eprintln!("biner dilewati: {}", galat(&o));
+            continue;
+        }
+        let k = String::from_utf8_lossy(&o.stdout).into_owned();
+        let mut baris: Vec<&str> = k.lines().collect();
+        assert_eq!(baris.pop(), Some("uuuu"), "{k}{}", galat(&o));
+        assert_eq!(baris.len(), 6, "{k}");
+        let batas = n * (n.next_power_of_two().trailing_zeros() as usize + 1);
+        for b in baris {
+            assert!(b.parse::<usize>().unwrap() <= batas, "{perintah}: {k}");
+        }
+        assert!(t < BATAS, "{perintah}: {t:?}");
+    }
+}

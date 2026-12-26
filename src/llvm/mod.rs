@@ -74,6 +74,8 @@ pub struct Codegen<'a> {
     berteks_memo: std::cell::RefCell<HashMap<String, bool>>,
     /// Memo `bobot` per nama struk.
     bobot_memo: std::cell::RefCell<HashMap<String, u64>>,
+    /// Memo `hampa` per nama struk.
+    hampa_memo: std::cell::RefCell<HashMap<String, bool>>,
     /// Literal agregat konstan sebagai global hanya-baca.
     konst: Vec<String>,
     /// Register indeks dan rujukan yang sudah dievaluasi di jalur tempat,
@@ -84,6 +86,8 @@ pub struct Codegen<'a> {
     /// Fungsi dan closure yang dipakai sebagai nilai, per simpul graf
     /// panggilan untuk tipenya.
     sebagai_nilai: BTreeMap<String, HashSet<String>>,
+    /// Deklarasi tipe lingkungan closure.
+    tipe_bantu: String,
 }
 
 /// Fungsi pengguna yang sudah diturunkan. Prolog pemeriksa tumpukan disisipkan
@@ -285,6 +289,9 @@ impl<'a> Codegen<'a> {
             self.salin_memori(&a, ty, ptr);
             return a;
         }
+        if self.hampa(ty) {
+            return "zeroinitializer".to_string();
+        }
         let t = self.llty(ty);
         let n = self.tmp();
         self.emit(&format!("{} = load {}, {}* {}", n, t, t, ptr));
@@ -298,6 +305,9 @@ impl<'a> Codegen<'a> {
             } else {
                 self.salin_memori(ptr, ty, val);
             }
+            return;
+        }
+        if self.hampa(ty) {
             return;
         }
         let t = self.llty(ty);
@@ -605,10 +615,12 @@ impl<'a> Codegen<'a> {
             perlu_bebas_memo: Default::default(),
             berteks_memo: Default::default(),
             bobot_memo: Default::default(),
+            hampa_memo: Default::default(),
             konst: Vec::new(),
             tempat_siap: HashMap::new(),
             dipanggil: HashSet::new(),
             sebagai_nilai: BTreeMap::new(),
+            tipe_bantu: String::new(),
         }
     }
 
@@ -899,6 +911,7 @@ impl<'a> Codegen<'a> {
             ));
         }
         self.tipe_wadah(&mut m);
+        m.push_str(&self.tipe_bantu);
         let mut enum_urut: Vec<(String, String, Vec<String>)> = self
             .sema
             .enumerasi

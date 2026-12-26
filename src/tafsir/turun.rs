@@ -29,7 +29,7 @@ pub(crate) fn turunkan(prog: &Prog, sema: &Sema) -> Kode {
             modul: f.modul,
             sema,
             indeks: &indeks,
-            lingkup: vec![Vec::new()],
+            lingkup: Lingkup::default(),
             slot: 0,
             antar: HashMap::new(),
             literal: HashMap::new(),
@@ -72,7 +72,7 @@ struct Penurun<'a> {
     modul: u32,
     sema: &'a Sema,
     indeks: &'a HashMap<&'a str, u32>,
-    lingkup: Vec<Vec<(&'a str, u32)>>,
+    lingkup: Lingkup<'a>,
     slot: u32,
     antar: HashMap<String, Rc<str>>,
     literal: HashMap<String, Teks>,
@@ -122,6 +122,17 @@ fn sajian(t: &Ty) -> Sajian {
         Ty::Huruf => Sajian::Huruf,
         _ => Sajian::Biasa,
     }
+}
+
+/// Nama yang terlihat. Mencarinya tidak bergantung pada banyaknya variabel.
+#[derive(Default)]
+struct Lingkup<'a> {
+    /// Slot tiap nama; yang terdalam paling akhir.
+    nama: HashMap<&'a str, Vec<u32>>,
+    /// Nama yang diikat, menurut urutannya.
+    urut: Vec<&'a str>,
+    /// Panjang `urut` saat tiap lingkup dibuka.
+    batas: Vec<usize>,
 }
 
 /// `nilai` menurut urutan dihitungnya, masing-masing dengan tempatnya.
@@ -175,24 +186,25 @@ impl<'a> Penurun<'a> {
     }
 
     fn beri_nama(&mut self, nama: &'a str, slot: u32) {
-        if let Some(l) = self.lingkup.last_mut() {
-            l.push((nama, slot));
-        }
+        self.lingkup.nama.entry(nama).or_default().push(slot);
+        self.lingkup.urut.push(nama);
     }
 
     fn cari(&self, nama: &str) -> Option<u32> {
-        self.lingkup
-            .iter()
-            .rev()
-            .find_map(|l| l.iter().rev().find(|(n, _)| *n == nama).map(|(_, s)| *s))
+        self.lingkup.nama.get(nama)?.last().copied()
     }
 
     fn masuk(&mut self) {
-        self.lingkup.push(Vec::new());
+        self.lingkup.batas.push(self.lingkup.urut.len());
     }
 
     fn keluar(&mut self) {
-        self.lingkup.pop();
+        let batas = self.lingkup.batas.pop().unwrap_or(0);
+        for n in self.lingkup.urut.drain(batas..) {
+            if let Some(s) = self.lingkup.nama.get_mut(n) {
+                s.pop();
+            }
+        }
     }
 
     // ---- pernyataan ------------------------------------------------------
@@ -997,18 +1009,18 @@ impl<'a> Penurun<'a> {
 
         let lingkup = std::mem::take(&mut self.lingkup);
         let slot = std::mem::take(&mut self.slot);
-        self.masuk();
         let TipeFungsi { params, hasil, .. } = &info.tipe;
-        for (p, _) in c.params.iter().zip(params) {
-            self.slot_baru(&p.nama);
-        }
-        // Parameter menutupi tangkapan yang bernama sama.
-        let param = std::mem::take(&mut self.lingkup);
-        self.masuk();
+        // Slot tangkapan sesudah semua parameter, tetapi parameter menutupi
+        // tangkapan yang bernama sama.
+        self.slot = params.len() as u32;
         for t in &info.tangkapan {
             self.slot_baru(&t.nama);
         }
-        self.lingkup.extend(param);
+        for (p, i) in c.params.iter().zip(0..) {
+            if p.nama != "_" {
+                self.beri_nama(&p.nama, i);
+            }
+        }
         self.masuk();
         let mut badan: Vec<S> = c.badan.stmts.iter().map(|s| self.stmt(s)).collect();
         if let Some(n) = &c.badan.nilai {

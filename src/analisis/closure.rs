@@ -568,7 +568,9 @@ impl Pemeriksa<'_> {
 
         // Lingkup terluar untuk tangkapan, lalu parameter, lalu badannya.
         self.masuk();
-        for (p, t) in c.params.iter().zip(&params) {
+        // `_` tidak mengikat nama, jadi boleh lebih dari satu.
+        let bernama = c.params.iter().zip(&params).filter(|(p, _)| p.nama != "_");
+        for (p, t) in bernama {
             if self.ctx.kd.ada_di_lingkup_ini(&p.nama) {
                 self.galat(p.span, format!("parameter `{}` ganda", p.nama), "E0210");
             }

@@ -43,6 +43,24 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Tipe berukuran nol: nilainya tidak pernah dibaca atau ditulis, sebab
+    /// alamatnya boleh tepat di ujung bloknya.
+    pub(super) fn hampa(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Array(d, n) => *n == 0 || self.hampa(d),
+            Ty::Nama(n) => {
+                if let Some(&h) = self.hampa_memo.borrow().get(n) {
+                    return h;
+                }
+                let s = self.sema.struk.get(n);
+                let h = s.is_some_and(|s| s.medan.iter().all(|(_, t)| self.hampa(t)));
+                self.hampa_memo.borrow_mut().insert(n.clone(), h);
+                h
+            }
+            _ => false,
+        }
+    }
+
     /// Nilai bertipe `ty` diwakili alamat, bukan nilai SSA.
     pub(super) fn besar(&self, ty: &Ty) -> bool {
         matches!(ty, Ty::Array(..) | Ty::Nama(_)) && self.bobot(ty) > BATAS_SKALAR

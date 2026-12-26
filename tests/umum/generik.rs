@@ -362,6 +362,9 @@ impl Generator<'_> {
     /// Nilai yang tipenya pasti `ty` tanpa melihat tempatnya: `T` disimpulkan
     /// dari sini.
     pub(super) fn eks_pasti(&mut self, ty: T, d: usize) -> String {
+        if let T::Fungsi(i) = ty {
+            return self.fungsi_pasti(i, d);
+        }
         let e = self.eks(ty, d);
         match ty {
             T::Bil => e,
@@ -403,13 +406,10 @@ impl Generator<'_> {
         }
         // Salah satu argumen cukup untuk menyimpulkan `T`.
         let (mut a, mut b) = (self.eks_pasti(ty, d), self.eks(ty, d));
+        let pasti = a.clone();
         if self.r.peluang(40) {
             std::mem::swap(&mut a, &mut b);
         }
-        let pasti = match a.ends_with(&format!(" sebagai {t})")) || !ty.bulat() || ty == T::Bil {
-            true => a.clone(),
-            false => b.clone(),
-        };
         if self.angka(ty) && self.r.peluang(35) {
             let c = self.eks(ty, d);
             return match self.r.bawah(3) {

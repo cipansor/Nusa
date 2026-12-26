@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::analisis::{Cara, InfoClosure, Tangkapan};
+use std::borrow::Cow;
 
 /// Pelepas lingkungan, seperti `@nusa.teks.lepas`. Penambahnya sama persis
 /// dengan milik teks.
@@ -120,8 +121,12 @@ impl<'a> Codegen<'a> {
         self.buat_fungsi(tipe, &simbol, "null")
     }
 
-    /// Tipe LLVM lingkungan closure ini.
-    fn tipe_env(&mut self, info: &InfoClosure) -> String {
+    /// Nama tipe LLVM lingkungan closure `id`.
+    fn tipe_env(&mut self, id: u32, info: &InfoClosure) -> String {
+        let nama = format!("%env.{id}");
+        if info.tangkapan.is_empty() || self.bantu_ada.contains(&nama) {
+            return nama;
+        }
         let mut isi = Vec::new();
         if dimiliki(info) {
             isi.push("i64".to_string());
@@ -134,7 +139,10 @@ impl<'a> Codegen<'a> {
                 false => l,
             });
         }
-        format!("{{ {} }}", isi.join(", "))
+        self.tipe_bantu
+            .push_str(&format!("{nama} = type {{ {} }}\n", isi.join(", ")));
+        self.bantu_ada.insert(nama.clone());
+        nama
     }
 
     /// Alamat bagian ke-`i` lingkungan `env` bertipe `et`.
@@ -158,7 +166,7 @@ impl<'a> Codegen<'a> {
             return self.buat_fungsi(&info.tipe, &simbol, "null");
         }
         let milik = dimiliki(&info);
-        let et = self.tipe_env(&info);
+        let et = self.tipe_env(e.id, &info);
         let env = if milik {
             let ukuran = format!("ptrtoint ({et}* getelementptr ({et}, {et}* null, i32 1) to i64)");
             let (b, k) = (self.tmp(), self.tmp());
@@ -241,7 +249,7 @@ impl<'a> Codegen<'a> {
         let takaman = std::mem::take(&mut self.takaman);
 
         if !info.tangkapan.is_empty() {
-            let et = self.tipe_env(info);
+            let et = self.tipe_env(e.id, info);
             let k = self.tmp();
             self.emit(&format!("{k} = bitcast i8* %env to {et}*"));
             let kepala = if dimiliki(info) { KEPALA } else { 0 };
@@ -264,7 +272,13 @@ impl<'a> Codegen<'a> {
             }
         }
         self.masuk();
-        let nama = c.params.iter().map(|p| p.nama.as_str());
+        // `_` tidak mengikat nama dan boleh lebih dari satu.
+        let nama = c.params.iter().enumerate().map(|(i, p)| match &*p.nama {
+            "_" => format!("_.{i}").into(),
+            n => Cow::Borrowed(n),
+        });
+        let nama: Vec<Cow<str>> = nama.collect();
+        let nama = nama.iter().map(|n| &**n);
         let mut sig = self.param_ir(nama.zip(&info.tipe.params), &info.tipe.hasil);
         sig.push("i8* %env".into());
         self.masuk();
