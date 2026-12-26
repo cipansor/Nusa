@@ -546,7 +546,7 @@ impl Pemeriksa<'_> {
                 lainnya,
                 span,
             } => {
-                self.cocok_varian(nilai, kasus, lainnya.as_ref(), *span, None);
+                self.cocok_kasus(nilai, kasus, lainnya.as_ref(), *span, None);
             }
             Stmt::Blok(b) => self.blok(b),
             Stmt::Takaman(b) => {

@@ -258,6 +258,20 @@ typedef struct {
 
 typedef struct { const char *p; int64_t n; nusa_penyangga *pemilik; } nusa_teks;
 
+/* Nomor teks yang sama di `t`, `k` buah terurut menurut byte; -1 bila tidak
+ * ada. */
+int64_t nusa_teks_pilih(const char *p, int64_t n, const nusa_teks *t, int64_t k) {
+    int64_t a = 0;
+    while (a < k) {
+        int64_t m = a + (k - a) / 2;
+        int32_t r = nusa_teks_banding(p, n, t[m].p, t[m].n);
+        if (r == 0) return m;
+        if (r < 0) k = m;
+        else a = m + 1;
+    }
+    return -1;
+}
+
 #define NUSA_RUANG_MIN 16
 
 void nusa_teks_bebas(void *p) { free(p); }

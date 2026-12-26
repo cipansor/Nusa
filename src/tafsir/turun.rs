@@ -2,6 +2,7 @@
 
 use super::kode::*;
 use super::nilai::{Proyeksi, Teks};
+use crate::analisis::pola::{Simpul, Tuju, Uji};
 use crate::analisis::{bawaan_kanonik, Panggilan, Sema};
 use crate::sintaks::ast::{self, BinOp, Expr, ExprKind, Prog, Stmt, Ty, UnOp};
 use crate::sistem::Sistem;
@@ -384,38 +385,31 @@ impl<'a> Penurun<'a> {
         mut isi: impl FnMut(&mut Self, &'a ast::Block) -> B,
     ) -> Kasus<B> {
         let ty = self.tipe(nilai);
-        let varian = match tanpa_ref(&ty) {
-            Ty::Nama(n) => self.sema.enumerasi.get(n),
-            _ => None,
-        };
-        let mut tabel = vec![None; varian.map_or(0, |e| e.varian.len())];
-        for (i, k) in kasus.iter().enumerate() {
-            if let Some(t) = varian
-                .and_then(|e| e.posisi(&k.varian))
-                .and_then(|p| tabel.get_mut(p))
-            {
-                t.get_or_insert(i as u32);
+        let sema = self.sema;
+        let pohon = sema.pohon.get(&nilai.id);
+        let jalur = |mut t: u32| -> JalurMuatan {
+            let mut j = Vec::new();
+            while let Some(a) = pohon.and_then(|p| p.tempat[t as usize].asal) {
+                j.push(a.muatan as usize);
+                t = a.tempat;
             }
-        }
+            j.reverse();
+            j.into()
+        };
         let akar = match &nilai.kind {
             ExprKind::Var(n) if !matches!(ty, Ty::Ref { .. }) => self.cari(n),
             _ => None,
         };
-        let mut turun = |t: &mut Self, k: Option<&'a ast::Kasus>, b: &'a ast::Block| {
+        let mut turun = |t: &mut Self, k: Option<(usize, u32)>, b: &'a ast::Block| {
             t.masuk();
-            let muatan = match (k, varian) {
-                (Some(k), Some(e)) => e.muatan_varian(&k.varian),
-                _ => &[],
-            };
-            let nama = k.iter().flat_map(|k| &k.ikat).enumerate();
-            let ikat: Box<[IkatMuatan]> = nama
-                .zip(muatan)
-                .filter_map(|((indeks, n), m)| {
-                    Some(IkatMuatan {
-                        slot: t.slot_baru(n.as_deref()?),
-                        indeks,
-                        cara: t.sema.ikatan(&ty, k?.id, m),
-                    })
+            let ikat: Box<[IkatMuatan]> = k
+                .and_then(|(i, id)| Some((pohon?, pohon?.ikat.get(i)?, id)))
+                .into_iter()
+                .flat_map(|(p, ikat, id)| ikat.iter().map(move |(n, tempat)| (p, n, *tempat, id)))
+                .map(|(p, n, tempat, id)| IkatMuatan {
+                    slot: t.slot_baru(n),
+                    jalur: jalur(tempat),
+                    cara: sema.ikatan(&ty, id, &p.tempat[tempat as usize].ty),
                 })
                 .collect();
             let isi = isi(t, b);
@@ -423,10 +417,19 @@ impl<'a> Penurun<'a> {
             (ikat, isi)
         };
         Kasus {
-            tabel: tabel.into(),
+            simpul: pohon
+                .iter()
+                .flat_map(|p| &p.simpul)
+                .map(|s| SimpulUji {
+                    jalur: jalur(s.tempat),
+                    uji: tabel_uji(sema, pohon.map(|p| &p.tempat[s.tempat as usize].ty), s),
+                })
+                .collect(),
+            mulai: pohon.map_or(Tuju::Lainnya, |p| p.akar),
             isi: kasus
                 .iter()
-                .map(|k| turun(self, Some(k), &k.badan))
+                .enumerate()
+                .map(|(i, k)| turun(self, Some((i, k.id)), &k.badan))
                 .collect(),
             lainnya: lainnya.map(|b| turun(self, None, b).1),
             akar,
@@ -951,5 +954,49 @@ fn lewat_indeks(e: &Expr) -> bool {
         ExprKind::Indeks { .. } => true,
         ExprKind::Medan { dasar, .. } => lewat_indeks(dasar),
         _ => false,
+    }
+}
+
+/// Tujuan simpul `s`, disusun supaya memilihnya tidak perlu mencoba semua
+/// cabang satu per satu.
+fn tabel_uji(sema: &Sema, ty: Option<&Ty>, s: &Simpul) -> TabelUji {
+    // Tanpa `lain`, cabangnya sudah mencakup semua nilai.
+    let lain = s.lain.unwrap_or(Tuju::Lainnya);
+    let mut varian = Vec::new();
+    let mut bulat = Vec::new();
+    let mut teks = Vec::new();
+    let mut log = [lain; 2];
+    for (u, t) in &s.cabang {
+        match u {
+            Uji::Varian(v) => varian.push((*v as usize, *t)),
+            Uji::Bulat(v) => bulat.push((*v, *t)),
+            Uji::Teks(v) => teks.push((v.clone(), *t)),
+            Uji::Log(b) => log[usize::from(*b)] = *t,
+        }
+    }
+    match ty {
+        Some(Ty::Log) => TabelUji::Log(log),
+        Some(Ty::Teks) => {
+            teks.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+            TabelUji::Teks(teks.into(), lain)
+        }
+        Some(Ty::Nama(n)) => {
+            let jumlah = sema.enumerasi.get(n).map_or(0, |e| e.varian.len());
+            // Tabel penuh hanya bila sebanding dengan kasusnya: ribuan `cocok`
+            // atas enumerasi raksasa tidak boleh menyalin daftar variannya.
+            if jumlah > 16 + 4 * varian.len() {
+                varian.sort_by_key(|(v, _)| *v);
+                return TabelUji::VarianJarang(varian.into(), lain);
+            }
+            let mut tabel = vec![lain; jumlah];
+            for (v, t) in varian {
+                tabel[v] = t;
+            }
+            TabelUji::Varian(tabel.into())
+        }
+        _ => {
+            bulat.sort_by_key(|(v, _)| *v);
+            TabelUji::Bulat(bulat.into(), lain)
+        }
     }
 }

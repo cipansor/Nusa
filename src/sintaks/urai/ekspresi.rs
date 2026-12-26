@@ -387,12 +387,15 @@ impl Pengurai<'_> {
             Tok::Minus => {
                 self.maju();
                 if let Tok::Bil(v) = *self.intip() {
-                    if v == 9_223_372_036_854_775_808 {
-                        self.maju();
+                    // Satu literal, bukan negasi: nilai terkecil sebuah tipe
+                    // tidak punya pasangan positif (`-128` pada `bil8`).
+                    let akses = matches!(self.intip_n(1), Tok::LPar | Tok::LBracket | Tok::Titik);
+                    if let (Ok(v), false) = (i64::try_from(-v), akses) {
+                        let span = sp.gabung(&self.maju().1);
                         return Expr {
                             id: self.id_baru(),
-                            span: sp,
-                            kind: ExprKind::Bil(i64::MIN),
+                            span,
+                            kind: ExprKind::Bil(v),
                         };
                     }
                 }

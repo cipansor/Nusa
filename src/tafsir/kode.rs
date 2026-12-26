@@ -8,11 +8,13 @@
 //! hash per ekspresi.
 
 use super::nilai::{Proyeksi, Teks};
+use crate::analisis::pola::Tuju;
 use crate::analisis::Ikatan;
 use crate::pustaka::Pustaka;
 use crate::sintaks::ast::Ty;
 use crate::sistem::Sistem;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Cara melipat hasil aritmetika ke lebar tipenya (dipakai saat penjaga
 /// dimatikan oleh `takaman`, sehingga luber membungkus seperti LLVM).
@@ -463,10 +465,11 @@ pub(crate) enum S {
     },
 }
 
-/// Pilihan `cocok` menurut varian; `B` isi tiap kasusnya.
+/// Pilihan `cocok`: pohon keputusan dari `analisis::pola`, dengan `B` isi tiap
+/// kasusnya.
 pub(crate) struct Kasus<B> {
-    /// Indeks varian → indeks `isi`.
-    pub tabel: Box<[Option<u32>]>,
+    pub simpul: Box<[SimpulUji]>,
+    pub mulai: Tuju,
     /// Ikatan muatan dan isi tiap kasus.
     pub isi: Box<[(Box<[IkatMuatan]>, B)]>,
     pub lainnya: Option<B>,
@@ -475,10 +478,32 @@ pub(crate) struct Kasus<B> {
     pub akar: Option<u32>,
 }
 
-/// `kasus A(x)`: muatan ke-`indeks` diikat ke `slot`.
+/// Letak sebuah nilai di dalam nilai yang dicocokkan: indeks muatan dari yang
+/// terluar. Kosong berarti nilai itu sendiri.
+pub(crate) type JalurMuatan = Box<[usize]>;
+
+pub(crate) struct SimpulUji {
+    pub jalur: JalurMuatan,
+    pub uji: TabelUji,
+}
+
+/// Tujuan menurut nilai yang diuji. Yang berbentuk pasangan terurut menurut
+/// kuncinya, dengan `lain` untuk nilai selebihnya.
+pub(crate) enum TabelUji {
+    /// Indeks varian → tujuan.
+    Varian(Box<[Tuju]>),
+    /// Hanya sedikit varian dari enumerasi besar yang disebut.
+    VarianJarang(Box<[(usize, Tuju)]>, Tuju),
+    Bulat(Box<[(i64, Tuju)]>, Tuju),
+    /// Tujuan `salah`, lalu `benar`.
+    Log([Tuju; 2]),
+    Teks(Box<[(Arc<str>, Tuju)]>, Tuju),
+}
+
+/// `kasus A(x)`: nilai di `jalur` diikat ke `slot`.
 pub(crate) struct IkatMuatan {
     pub slot: u32,
-    pub indeks: usize,
+    pub jalur: JalurMuatan,
     pub cara: Ikatan,
 }
 

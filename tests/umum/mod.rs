@@ -629,7 +629,11 @@ impl Generator<'_> {
     }
 
     fn nilai_cocok(&mut self, ty: T, d: usize, simpan: bool) -> String {
-        let nilai = match self.r.bawah(6) {
+        if self.r.peluang(25) {
+            return self.nilai_cocok_literal(ty, d, simpan);
+        }
+        let nilai = match self.r.bawah(7) {
+            6 => self.bentuk_tetap(),
             4 => format!(
                 "Bentuk::Dua({}, {})",
                 self.eks(T::Teks, d + 1),
@@ -650,6 +654,12 @@ impl Generator<'_> {
             semua.remove(self.r.bawah(semua.len()));
         }
         for (varian, muatan) in semua {
+            for sempit in self.pola_sempit(muatan) {
+                self.lingkup.push(Vec::new());
+                let sempit = self.ikat_pola(sempit);
+                h += &format!(" kasus {varian}({sempit}) -> {},", self.eks(ty, d + 1));
+                self.lingkup.pop();
+            }
             self.lingkup.push(Vec::new());
             h += &format!(" kasus {varian}{}", self.pola(muatan));
             if self.r.peluang(50) {
@@ -664,6 +674,118 @@ impl Generator<'_> {
             h += &format!(" lainnya -> {}", self.isi_cabang(ty, d, false));
         }
         h + " }"
+    }
+
+    /// Literal pola untuk `ty`, juga dipakai sebagai nilai supaya sering cocok.
+    fn literal_pola(&mut self, ty: T) -> String {
+        let pilihan: &[&str] = match ty {
+            T::Teks => &["\"\"", "\"a\"", "\"ab\"", "\"t\""],
+            T::Log => &["benar", "salah"],
+            T::Nat | T::Nat8 => &["0", "1", "2", "3"],
+            T::Bil8 => &["-128", "-1", "0", "1", "2", "127"],
+            _ => &["-1", "0", "1", "2", "3"],
+        };
+        self.r.pilih(pilihan).to_string()
+    }
+
+    /// `Bentuk` bermuatan literal.
+    fn bentuk_tetap(&mut self) -> String {
+        let (varian, muatan) = *self.r.pilih(&BENTUK);
+        let isi: Vec<String> = muatan.iter().map(|t| self.literal_pola(*t)).collect();
+        match isi.is_empty() {
+            true => format!("Bentuk::{varian}"),
+            false => format!("Bentuk::{varian}({})", isi.join(", ")),
+        }
+    }
+
+    /// Pola yang lebih sempit daripada `V(_, _)`, dari yang tersempit supaya
+    /// semuanya tercapai: tiap muatan berupa literal, atau `None`.
+    fn pola_sempit(&mut self, tipe: &[T]) -> Vec<Vec<(T, Option<String>)>> {
+        if tipe.is_empty() || !self.r.peluang(40) {
+            return Vec::new();
+        }
+        let penuh: Vec<_> = tipe
+            .iter()
+            .map(|t| (*t, Some(self.literal_pola(*t))))
+            .collect();
+        let mut sebagian = penuh.clone();
+        let bebas = self.r.bawah(tipe.len());
+        sebagian[bebas].1 = None;
+        match tipe.len() {
+            1 => vec![penuh],
+            _ if self.r.peluang(50) => vec![sebagian],
+            _ => vec![penuh, sebagian],
+        }
+    }
+
+    /// Tulis satu `pola_sempit`; yang bukan literal diikat atau `_`.
+    fn ikat_pola(&mut self, sempit: Vec<(T, Option<String>)>) -> String {
+        let isi: Vec<String> = sempit
+            .into_iter()
+            .map(|(t, literal)| match literal {
+                Some(l) => l,
+                None if self.r.peluang(20) => "_".into(),
+                None => {
+                    let n = self.baru("m");
+                    self.ikat(n.clone(), t, false);
+                    n
+                }
+            })
+            .collect();
+        isi.join(", ")
+    }
+
+    /// Nilai untuk `cocok` atas literal bertipe `ty`, dan literalnya tanpa
+    /// kembar.
+    fn soal_literal(&mut self, d: usize) -> (T, String, Vec<String>) {
+        let ty = *self
+            .r
+            .pilih(&[T::Bil, T::Bil8, T::Bil32, T::Nat, T::Nat8, T::Log, T::Teks]);
+        let mut nilai = self.eks(ty, d + 1);
+        if ty.bulat() && self.r.peluang(70) {
+            nilai = format!("({nilai}) % 3");
+        }
+        let mut literal: Vec<String> = Vec::new();
+        for _ in 0..1 + self.r.bawah(6) {
+            let l = self.literal_pola(ty);
+            if !literal.contains(&l) {
+                literal.push(l);
+            }
+        }
+        (ty, nilai, literal)
+    }
+
+    fn nilai_cocok_literal(&mut self, ty: T, d: usize, simpan: bool) -> String {
+        let (t, nilai, literal) = self.soal_literal(d);
+        let mut h = format!("cocok {nilai} {{");
+        for l in &literal {
+            h += &format!(" kasus {l} -> {},", self.eks(ty, d + 1));
+        }
+        if t != T::Log || literal.len() < 2 {
+            h += &format!(" lainnya -> {}", self.isi_cabang(ty, d, simpan));
+        }
+        h + " }"
+    }
+
+    /// `cocok` atas bilangan, log, atau teks sebagai pernyataan.
+    fn cocok_literal(&mut self, d: usize) {
+        let (t, nilai, literal) = self.soal_literal(0);
+        self.baris(&format!("cocok {nilai} {{"));
+        self.indent += 1;
+        let mut kepala: Vec<String> = literal.iter().map(|l| format!("kasus {l}")).collect();
+        if t != T::Log || literal.len() < 2 {
+            kepala.push("lainnya".into());
+        }
+        for k in kepala {
+            self.lingkup.push(Vec::new());
+            self.baris(&format!("{k} {{"));
+            let n = self.r.bawah(3);
+            self.blok(n, d + 1);
+            self.lingkup.pop();
+            self.baris("}");
+        }
+        self.indent -= 1;
+        self.baris("}");
     }
 
     /// `(m1, _, m2)` untuk muatan `tipe`; nama-namanya masuk lingkup terdalam.
@@ -1363,6 +1485,9 @@ impl Generator<'_> {
 
     /// `cocok` lengkap atas `Bentuk` yang baru dibangun.
     fn cocok(&mut self, d: usize) {
+        if self.r.peluang(30) {
+            return self.cocok_literal(d);
+        }
         let nilai = match self.r.bawah(5) {
             3 => format!(
                 "Bentuk::Dua({}, {})",
@@ -1371,7 +1496,8 @@ impl Generator<'_> {
             ),
             0 => "Bentuk::Kosong".to_string(),
             1 => format!("Bentuk::Angka({})", self.eks(T::Bil, 1)),
-            2 => format!("Bentuk::Kecil({})", self.eks(T::Bil8, 1)),
+            2 if self.r.peluang(50) => format!("Bentuk::Kecil({})", self.eks(T::Bil8, 1)),
+            2 => self.bentuk_tetap(),
             _ => format!("Bentuk::Kata({})", self.eks(T::Teks, 1)),
         };
         let v = self.baru("b");
@@ -1384,6 +1510,15 @@ impl Generator<'_> {
         self.baris(&format!("cocok {nilai}{v} {{"));
         self.indent += 1;
         for (varian, muatan) in BENTUK {
+            for sempit in self.pola_sempit(muatan) {
+                self.lingkup.push(Vec::new());
+                let sempit = self.ikat_pola(sempit);
+                self.baris(&format!("kasus {varian}({sempit}) {{"));
+                let n = self.r.bawah(2);
+                self.blok(n, d + 1);
+                self.lingkup.pop();
+                self.baris("}");
+            }
             self.lingkup.push(Vec::new());
             let pola = self.pola(muatan);
             self.baris(&format!("kasus {varian}{pola} {{"));
@@ -1424,12 +1559,31 @@ impl Generator<'_> {
         };
         self.baris(&format!("cocok {nilai} {{"));
         self.indent += 1;
-        let semua: [(&str, &[T]); 4] = [
-            ("Hampa", &[]),
-            ("Titik", &[T::Struk, T::Bil8]),
-            ("Larik", &[T::Larik, T::Teks]),
-            ("Dalam", &[]),
-        ];
+        // Kasus yang lebih sempit mendahului yang umum; `None` diikat.
+        type Muatan = Vec<(T, Option<String>)>;
+        let mut semua: Vec<(&str, Muatan)> = vec![("Hampa", vec![])];
+        for (varian, a, b) in [("Titik", T::Struk, T::Bil8), ("Larik", T::Larik, T::Teks)] {
+            if self.r.peluang(35) {
+                let l = self.literal_pola(b);
+                semua.push((varian, vec![(a, None), (b, Some(l))]));
+            }
+            semua.push((varian, vec![(a, None), (b, None)]));
+        }
+        for (varian, muatan) in [
+            ("Dalam(Dua", vec![T::Teks, T::Bil8]),
+            ("Dalam(Kata", vec![T::Teks]),
+            ("Dalam(Angka", vec![T::Bil]),
+        ] {
+            if self.r.peluang(30) {
+                let mut isi: Muatan = muatan.into_iter().map(|t| (t, None)).collect();
+                if self.r.peluang(40) {
+                    let i = self.r.bawah(isi.len());
+                    isi[i].1 = Some(self.literal_pola(isi[i].0));
+                }
+                semua.push((varian, isi));
+            }
+        }
+        semua.push(("Dalam", vec![]));
         for (varian, muatan) in semua {
             let lama = self.lingkup.clone();
             self.lingkup.push(Vec::new());
@@ -1437,9 +1591,22 @@ impl Generator<'_> {
             let pola = if varian == "Dalam" {
                 self.ikat(l.clone(), T::Log, false);
                 format!("({bentuk}, {l})")
+            } else if muatan.is_empty() {
+                String::new()
             } else {
-                self.pola(muatan)
+                format!("({})", self.ikat_pola(muatan))
             };
+            // Bagian luar pola bersarang: log yang diuji, diikat, atau `_`.
+            let luar = match self.r.bawah(3) {
+                _ if !varian.contains('(') => String::new(),
+                0 => ", benar)".into(),
+                1 => ", _)".into(),
+                _ => {
+                    self.ikat(l.clone(), T::Log, false);
+                    format!(", {l})")
+                }
+            };
+            let pola = pola + &luar;
             let terikat = self.lingkup.last().cloned().unwrap_or_default();
             let agregat = |v: &Var| matches!(v.ty, T::Struk | T::Larik);
             // Cabang yang menulis salah satu namanya merujuk semuanya.
@@ -1538,12 +1705,17 @@ impl Generator<'_> {
         self.baris(&format!("ubah {h}: Harta = {nilai};"));
         for _ in 0..1 + self.r.bawah(4) {
             let (e, n) = (self.eks(T::Teks, 1), self.r.bawah(9));
-            let baris = match self.r.bawah(15) {
+            let baris = match self.r.bawah(20) {
                 9 | 10 => format!("cetak(ganti(&ubah {h}, {e}, {n}));"),
                 11 => format!("jika benar {{ ubah lain_ = simpan_kata({e}); silang(&ubah {h}, &ubah lain_); cetak(tera(&lain_)); }}"),
                 12 => format!("jika benar {{ tetap r = &ubah {h}; tetap y = r; jika {n} % 2 == 0 {{ r = y }} lain {{ r = tukar(y, {n}) }} cetak(ganti(r, \"g\", {n})); }}"),
                 13 => format!("cocok &ubah {h} {{ kasus Bil(a, d) {{ a = a % 7 + {n}; tetap y = d; d = y; }} kasus Paket(p, s) {{ s += {e}; cetak(ubah_paket(p, s)); }} kasus Kata(k, _) {{ gilir(k, {e}); }} kasus Rupa(r, t) {{ r = Rupa::Titik(t, 3); t.x = {n}; }} lainnya {{ }} }}"),
                 14 => format!("cocok &ubah {h} {{ kasus Rupa(r, _) {{ r = Rupa::Hampa; }} kasus Paket(p, s) {{ p = rakit(s, {n}); s = p.nama; }} lainnya {{ }} }}"),
+                15 => format!("cocok {h} {{ kasus Paket(p, \"a\") {{ cetak(habiskan(p, \"z\")); }} kasus Rupa(Dalam(Kata(s), _), t) {{ cetak(s, t.x); }} kasus Kata(_, d) {{ {h} = Harta::Bil({n}, d); }} lainnya {{ }} }} {h} = simpan_kata({e});"),
+                16 => format!("cocok &ubah {h} {{ kasus Rupa(Dalam(Dua(s, k), benar), t) {{ s += {e}; k = 3; t.x = {n}; }} kasus Rupa(Dalam(b, k), _) {{ b = Bentuk::Dua({e}, 1); k = benar; }} kasus Rupa(Larik(a, \"a\"), _) {{ a[1] = {n}; }} kasus Bil(0, d) {{ d.tambah({n}); }} kasus Rupa(r, _) {{ r = Rupa::Dalam(Bentuk::Kata({e}), salah); }} lainnya {{ }} }}"),
+                17 => format!("cocok &{h} {{ kasus Rupa(Titik(t, 1), _) {{ cetak(t.x); }} kasus Rupa(Titik(_, k), t) {{ cetak(k, t.x); }} kasus Rupa(Dalam(Dua(\"a\", k), l), _) {{ cetak(k, l); }} kasus Paket(p, \"ab\") {{ cetak(p.nama); }} kasus Bil(-1, _) {{ {h} = Harta::Nihil; }} lainnya {{ {h} = Harta::Bil(-1, daftar()); }} }}"),
+                18 => format!("{h} = cocok {h} {{ kasus Rupa(Dalam(b, benar), t) -> Harta::Rupa(Rupa::Dalam(b, salah), t), kasus Rupa(Dalam(_, _), t) -> Harta::Rupa(Rupa::Titik(t, 1), t), kasus Bil(1, d) -> Harta::Bil(2, d), kasus Bil(_, d) -> Harta::Bil(1, d), kasus Paket(p, \"\") -> Harta::Paket(p, {e}), lainnya -> {h} }};"),
+                19 => format!("{h} = Harta::Rupa(Rupa::Dalam(Bentuk::Dua(\"a\", {n}), {n} > 4), Titik {{ x: {n}, y: 1, z: [0; {}]{} }});", self.panjang, if self.berteks { ", s: \"q\"" } else { "" }),
                 0 => format!("{h} = tukar({h}, {n});"),
                 1 => format!("cetak(rawat(&ubah {h}, {e}));"),
                 2 => format!("{h} = cocok {h} {{ kasus Bil(a, d) -> Harta::Bil(a % 9 + {n}, d), kasus Kata(k, _) -> Harta::Kata(k, daftar()), lainnya -> {h} }};"),

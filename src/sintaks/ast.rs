@@ -656,12 +656,34 @@ impl Stmt {
 #[derive(Debug)]
 pub struct Kasus {
     pub id: u32,
-    pub varian: String,
-    /// Nama untuk tiap muatan, `None` untuk `_`. Kosong bila polanya tidak
-    /// menyebut muatan sama sekali (`kasus A`).
-    pub ikat: Vec<Option<String>>,
+    pub pola: Pola,
     pub badan: Block,
     pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Pola {
+    pub jenis: JenisPola,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub enum JenisPola {
+    /// `_`: apa pun.
+    Abai,
+    /// `x`: nama untuk isinya, atau varian tanpa kurung bila isinya enumerasi
+    /// yang punya varian senama. Pemeriksa yang membedakannya.
+    Nama(String),
+    /// `A(p, …)` atau `E::A`. `isi` kosong: muatannya diabaikan.
+    Varian {
+        enumerasi: Option<String>,
+        nama: String,
+        isi: Vec<Pola>,
+    },
+    Bulat(i64),
+    Huruf(u8),
+    Log(bool),
+    Teks(String),
 }
 
 #[derive(Debug)]

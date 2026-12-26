@@ -18,11 +18,13 @@ mod kepemilikan;
 mod panggilan;
 mod percabangan;
 mod pernyataan;
+pub mod pola;
 
 use alur::{alur_blok, alur_stmt, selalu_kembali};
 use deklarasi::{mengandung_pinjaman, mengandung_ref_ubah, nama_tipe};
 use keadaan::{Delta, Gabungan, Keadaan, Tanda};
 use percabangan::{Cabang, NilaiCabang};
+use pola::PohonCocok;
 
 #[derive(Clone, Debug)]
 pub struct Sig {
@@ -173,6 +175,10 @@ pub struct Sema {
     /// namanya merujuk muatannya. Tanpa itu angka dan teks disalin, supaya
     /// cabangnya boleh menulis ulang enumerasinya sendiri.
     pub kasus_tulis: HashSet<u32>,
+    /// Pohon keputusan tiap `cocok`, menurut `Expr::id` nilai yang dicocokkan.
+    pub pohon: HashMap<u32, Arc<PohonCocok>>,
+    /// Sisa anggaran bersama untuk pola yang saling tumpang tindih.
+    sisa_pola: usize,
     /// Ekspresi (nama atau elemen) bertipe pinjaman yang dipakai isinya:
     /// `x + 1`, `x = v`, atau `&x` dengan `x: &ubah bil`. [`Sema::tipe`]
     /// mencatat tipe isinya, bukan tipe pinjamannya.
@@ -426,6 +432,8 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
         metode: HashSet::new(),
         kasus_pandang: HashSet::new(),
         kasus_tulis: HashSet::new(),
+        pohon: HashMap::new(),
+        sisa_pola: pola::ANGGARAN_PROGRAM,
         baca_lewat: HashSet::new(),
         memo_sifat: Default::default(),
         memo_ukuran: Default::default(),

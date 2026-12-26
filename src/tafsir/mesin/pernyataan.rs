@@ -1,6 +1,8 @@
 //! Eksekusi pernyataan dan blok.
 
 use super::*;
+use crate::analisis::pola::Tuju;
+use std::cmp::Ordering;
 
 impl<'a> Mesin<'a> {
     pub(super) fn blok(&mut self, b: &[S]) -> Hasil<Aliran> {
@@ -215,21 +217,28 @@ impl<'a> Mesin<'a> {
             Nilai::Ref(_) | Nilai::RefTempat(_) => Some(asal.clone()),
             _ => None,
         };
-        let Nilai::Varian { indeks, muatan, .. } = self.ikut_ref(asal)? else {
-            return Err(self.mati("`cocok` memerlukan nilai enumerasi"));
-        };
-        let kasus = k.tabel.get(indeks).and_then(|i| *i);
-        match kasus.and_then(|i| k.isi.get(i as usize)) {
-            Some((ikat, isi)) => {
-                if let (false, Some(m)) = (ikat.is_empty(), muatan) {
-                    self.ikat_muatan(ikat, m, rujukan, k.akar)?;
+        let isi = self.ikut_ref(asal)?;
+        let mut tuju = k.mulai;
+        while let Tuju::Simpul(i) = tuju {
+            let Some(s) = k.simpul.get(i as usize) else {
+                break;
+            };
+            tuju = match muatan_di(&isi, &s.jalur).and_then(|v| pilih_tuju(&s.uji, v)) {
+                Some(t) => t,
+                None => return Err(self.mati("`cocok` tidak mengenali nilai ini")),
+            };
+        }
+        if let Tuju::Kasus(i) = tuju {
+            if let Some((ikat, b)) = k.isi.get(i as usize) {
+                if !ikat.is_empty() {
+                    self.ikat_muatan(ikat, isi, rujukan, k.akar)?;
                 }
-                Ok(isi)
+                return Ok(b);
             }
-            None => match &k.lainnya {
-                Some(b) => Ok(b),
-                None => Err(self.mati("tidak ada `kasus` yang cocok")),
-            },
+        }
+        match &k.lainnya {
+            Some(b) => Ok(b),
+            None => Err(self.mati("tidak ada `kasus` yang cocok")),
         }
     }
 
@@ -237,7 +246,7 @@ impl<'a> Mesin<'a> {
     fn ikat_muatan(
         &mut self,
         ikat: &[IkatMuatan],
-        mut muatan: Rc<Vec<Nilai>>,
+        mut isi: Nilai,
         rujukan: Option<Nilai>,
         akar: Option<u32>,
     ) -> Hasil<()> {
@@ -256,17 +265,14 @@ impl<'a> Mesin<'a> {
                         Nilai::RefTempat(t) => t.clone(),
                         _ => return Err(self.mati("`cocok` memerlukan rujukan")),
                     };
-                    t.proyeksi.push(Proyeksi::Muatan(i.indeks));
+                    t.proyeksi
+                        .extend(i.jalur.iter().map(|m| Proyeksi::Muatan(*m)));
                     Nilai::RefTempat(t)
                 }
-                (cara, _) => match muatan.get(i.indeks) {
+                (Ikatan::Pindah, _) => ambil_muatan(&mut isi, &i.jalur),
+                (cara, _) => match muatan_di(&isi, &i.jalur) {
                     Some(m) if cara == Ikatan::Salin => salin(m),
-                    Some(m) if cara != Ikatan::Pindah => m.clone(),
-                    // Diambil bila tidak ada pemegang lain.
-                    Some(_) => match Rc::get_mut(&mut muatan) {
-                        Some(isi) => std::mem::replace(&mut isi[i.indeks], Nilai::Kosong),
-                        None => muatan[i.indeks].clone(),
-                    },
+                    Some(m) => m.clone(),
                     None => Nilai::Kosong,
                 },
             };
@@ -276,4 +282,64 @@ impl<'a> Mesin<'a> {
     }
 
     // ---- penyajian REPL --------------------------------------------------
+}
+
+/// Nilai di `jalur` di dalam `v`.
+#[inline]
+fn muatan_di<'v>(mut v: &'v Nilai, jalur: &[usize]) -> Option<&'v Nilai> {
+    for i in jalur {
+        let Nilai::Varian {
+            muatan: Some(m), ..
+        } = v
+        else {
+            return None;
+        };
+        v = m.get(*i)?;
+    }
+    Some(v)
+}
+
+/// Pindahkan nilai di `jalur` keluar dari `v`; disalin hanya bila masih ada
+/// pemegang lain.
+fn ambil_muatan(v: &mut Nilai, jalur: &[usize]) -> Nilai {
+    let Some((i, sisa)) = jalur.split_first() else {
+        return std::mem::replace(v, Nilai::Kosong);
+    };
+    let Nilai::Varian {
+        muatan: Some(m), ..
+    } = v
+    else {
+        return Nilai::Kosong;
+    };
+    match Rc::get_mut(m) {
+        Some(isi) => isi
+            .get_mut(*i)
+            .map_or(Nilai::Kosong, |v| ambil_muatan(v, sisa)),
+        None => m
+            .get(*i)
+            .and_then(|v| muatan_di(v, sisa))
+            .cloned()
+            .unwrap_or(Nilai::Kosong),
+    }
+}
+
+/// Tujuan nilai `v` di sebuah simpul. `None` bila jenis nilainya lain.
+#[inline]
+fn pilih_tuju(uji: &TabelUji, v: &Nilai) -> Option<Tuju> {
+    fn di<K>(p: &[(K, Tuju)], lain: Tuju, urut: impl FnMut(&(K, Tuju)) -> Ordering) -> Tuju {
+        p.binary_search_by(urut).map_or(lain, |i| p[i].1)
+    }
+    Some(match (uji, v) {
+        (TabelUji::Varian(t), Nilai::Varian { indeks, .. }) => *t.get(*indeks)?,
+        (TabelUji::VarianJarang(p, lain), Nilai::Varian { indeks, .. }) => {
+            di(p, *lain, |(k, _)| k.cmp(indeks))
+        }
+        (TabelUji::Bulat(p, lain), Nilai::Bulat(v)) => di(p, *lain, |(k, _)| k.cmp(v)),
+        (TabelUji::Log(t), Nilai::Log(b)) => t[usize::from(*b)],
+        (TabelUji::Teks(p, lain), Nilai::Teks(t)) => {
+            let t = t.byte();
+            di(p, *lain, |(k, _)| k.as_bytes().cmp(&t))
+        }
+        _ => return None,
+    })
 }

@@ -497,7 +497,8 @@ fn kesalahan_ditunjuk_dengan_satu_galat_yang_jelas() {
             "cocok buat() { kasus A(a, b, c) { cetak(a, c) } lainnya { } }",
         ),
         ("E0390", "cocok buat() { kasus N(a) { cetak(a) } lainnya { } }"),
-        ("E0379", "tetap y = cocok 3 { kasus A(n, _) -> n, lainnya -> 0 }; cetak(y);"),
+        ("E0379", "tetap y = cocok 1.5 { kasus A(n, _) -> n, lainnya -> 0 }; cetak(y);"),
+        ("E0405", "tetap y = cocok 3 { kasus A(n, _) -> n, lainnya -> 0 }; cetak(y);"),
         // Konstruksi.
         ("E0387", "tetap e = E::A(1);"),
         ("E0387", "tetap e = E::A(1, daftar(), 3);"),

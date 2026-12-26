@@ -1,4 +1,4 @@
-//! Enumerasi bermuatan: tata letak, konstruksi varian, dan ikatan muatan.
+//! Enumerasi bermuatan: tata letak, konstruksi, dan perawatan varian.
 //!
 //! `%enum.E = { i32, [K x i64] }`: nomor varian, lalu ruang sebesar varian
 //! terbesar yang ditafsirkan sebagai `%muatan.E.<nomor>`, struk berisi muatan
@@ -7,17 +7,7 @@
 
 use super::teks::Rawat;
 use super::*;
-use crate::analisis::{EnumInfo, Ikatan};
-
-/// Nilai yang sedang dicocokkan, dilihat dari satu kasusnya.
-pub(super) struct Dicocokkan<'k> {
-    pub(super) kasus: &'k Kasus,
-    /// Alamat enumerasinya.
-    pub(super) ptr: &'k str,
-    pub(super) enumerasi: &'k str,
-    /// Tipe nilai yang dicocokkan, termasuk rujukannya.
-    pub(super) ty: &'k Ty,
-}
+use crate::analisis::EnumInfo;
 
 impl<'a> Codegen<'a> {
     pub(super) fn enum_bermuatan(&self, nama: &str) -> bool {
@@ -73,7 +63,7 @@ impl<'a> Codegen<'a> {
     }
 
     /// Alamat muatan ke-`i` varian nomor `varian` dari enumerasi di `p`.
-    fn ptr_muatan(&mut self, p: &str, nama: &str, varian: usize, i: usize) -> String {
+    pub(super) fn ptr_muatan(&mut self, p: &str, nama: &str, varian: usize, i: usize) -> String {
         let kata = self.sema.kata_muatan(nama);
         let (g, b, r) = (self.tmp(), self.tmp(), self.tmp());
         self.emit(&format!(
@@ -237,61 +227,5 @@ impl<'a> Codegen<'a> {
             g.emit("ret i1 true");
         });
         nama
-    }
-
-    /// Alamat enumerasi bermuatan `nilai` selama `cocok`. Nilai sementara
-    /// menjadi lokal tersembunyi di lingkup `cocok`-nya.
-    pub(super) fn alamat_cocok(&mut self, nilai: &Expr, ty: &Ty) -> String {
-        if matches!(ty, Ty::Ref { .. }) {
-            return self.ekspresi(nilai).reg;
-        }
-        if self.lingkup_akar(nilai).is_some() {
-            return self.tempat_ptr(nilai);
-        }
-        let v = self.ekspresi(nilai);
-        let l = self.slot_lokal(&v);
-        let p = l.ptr.clone();
-        self.ikat("#cocok", l);
-        p
-    }
-
-    /// Deklarasikan nama-nama `kasus A(x, y)` di lingkup kini.
-    pub(super) fn ikat_muatan(&mut self, c: &Dicocokkan) {
-        let Some(info) = self.sema.enumerasi.get(c.enumerasi).cloned() else {
-            return;
-        };
-        let nomor = info.posisi(&c.kasus.varian).unwrap_or(0);
-        let tipe = info.muatan_varian(&c.kasus.varian);
-        for (i, (nama, t)) in c.kasus.ikat.iter().zip(tipe).enumerate() {
-            let Some(nama) = nama else {
-                continue;
-            };
-            let p = self.ptr_muatan(c.ptr, c.enumerasi, nomor, i);
-            let cara = self.sema.ikatan(c.ty, c.kasus.id, t);
-            let l = match cara {
-                Ikatan::Pandang => Lokal {
-                    ptr: p,
-                    ty: t.clone(),
-                    pemilik: false,
-                    daur: false,
-                },
-                Ikatan::Rujuk { ubah } => self.slot_lokal(&Val {
-                    reg: p,
-                    ty: Ty::Ref {
-                        ubah,
-                        dalam: Box::new(t.clone()),
-                    },
-                }),
-                Ikatan::Salin | Ikatan::Pindah => {
-                    let reg = self.lihat(&p, t);
-                    let l = self.slot_lokal(&Val { reg, ty: t.clone() });
-                    if cara == Ikatan::Pindah {
-                        self.simpan(&p, t, "zeroinitializer");
-                    }
-                    l
-                }
-            };
-            self.ikat(nama, l);
-        }
     }
 }

@@ -1,0 +1,11 @@
+maju 3 -> ke (0, 3)
+kanan -> menghadap Timur
+maju 2 -> ke (2, 3)
+maju 0 -> diam di tempat
+kiri 2 -> menghadap Barat
+mundur 5 -> ke (7, 3)
+kanan 0 -> tidak berputar
+halo -> "halo juga"
+ -> (kosong)
+terbang 9 -> tidak paham: terbang 9
+kiri -> menghadap Selatan

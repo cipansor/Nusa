@@ -955,3 +955,185 @@ fn isi_pinjaman_yang_dipindahkan_serentak_dibatasi() {
     assert!(galat(&o).contains("E0393"), "{}", galat(&o));
     assert!(galat(&o).contains("batas 256"), "{}", galat(&o));
 }
+
+/// Fungsi `f(e: &<tipe>) -> bil` yang isinya satu `cocok` atas `kasus`.
+fn program_pola(deklarasi: &str, tipe: &str, kasus: &str, utama: &str) -> String {
+    format!(
+        "{deklarasi}\nfungsi f(e: &{tipe}) -> bil {{\n    kembali cocok e {{\n{kasus}        lainnya -> -1,\n    }}\n}}\nfungsi utama() {{ {utama} }}\n"
+    )
+}
+
+#[test]
+fn ribuan_pola_linear_di_semua_tahap() {
+    let ulang = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    let kolom =
+        |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>().join(", ");
+    let n = 20_000;
+    let varian = kolom(4000, &|i| format!("V{i}(bil, teks)"));
+    let sarang: String = std::iter::once("enumerasi E0 { K, A(bil) }\n".to_string())
+        .chain((1..60).map(|i| format!("enumerasi E{i} {{ K, A(E{}) }}\n", i - 1)))
+        .collect();
+    let kasus = [
+        (
+            "angka",
+            program_pola(
+                "",
+                "bil",
+                &ulang(n, &|i| format!("        kasus {} -> {i},\n", 3 * i)),
+                "tetap a = 59997; tetap b = 59998; cetak(f(&a), \" \", f(&b))",
+            ),
+            "19999 -1",
+        ),
+        (
+            "kata",
+            program_pola(
+                "",
+                "teks",
+                &ulang(n, &|i| format!("        kasus \"kata{i}\" -> {i},\n")),
+                "tetap a = \"kata\" + \"777\"; tetap b = \"kata\"; cetak(f(&a), \" \", f(&b))",
+            ),
+            "777 -1",
+        ),
+        (
+            "varian",
+            program_pola(
+                &format!("enumerasi E {{ {varian} }}"),
+                "E",
+                &ulang(4000, &|i| {
+                    format!("        kasus V{i}({}, \"a\") -> {i},\n        kasus V{i}(_, \"b\") -> -2,\n", i % 7)
+                }),
+                "tetap a = E::V3999(2, \"a\"); tetap b = E::V9(1, \"b\"); tetap c = E::V9(1, \"a\"); cetak(f(&a), \" \", f(&b), \" \", f(&c))",
+            ),
+            "3999 -2 -1",
+        ),
+        (
+            "sarang",
+            program_pola(
+                &sarang,
+                "E59",
+                &ulang(60, &|i| format!("        kasus {}K{} -> {i},\n", "A(".repeat(i), ")".repeat(i))),
+                "tetap a = E59::A(E58::A(E57::K)); tetap b = E59::A(E58::A(E57::A(E56::K))); cetak(f(&a), \" \", f(&b))",
+            ),
+            "2 3",
+        ),
+        (
+            "lebar",
+            program_pola(
+                &format!("enumerasi E {{ V({}), K }}", kolom(4000, &|_| "bil".into())),
+                "E",
+                &format!(
+                    "        kasus V({}) -> 1,\n        kasus V({}) -> x3999,\n",
+                    kolom(4000, &|i| i.to_string()),
+                    kolom(4000, &|i| format!("x{i}")),
+                ),
+                "tetap a = E::K; cetak(f(&a))",
+            ),
+            "-1",
+        ),
+    ];
+    for (nama, isi, harap) in kasus {
+        let f = tulis(&format!("pola_{nama}.ns"), &isi);
+        let f = f.to_str().unwrap();
+        let (o, t) = jalankan_terukur(&["jalan", f]);
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout).trim(),
+            harap,
+            "{nama}\n{}",
+            galat(&o)
+        );
+        assert!(t < BATAS, "{nama}: penafsir {t:?}");
+        let (o, t) = jalankan_terukur(&["ir", "--boleh-takaman", f]);
+        assert!(o.status.success(), "{nama}\n{}", galat(&o));
+        assert!(t < BATAS, "{nama}: IR {t:?}");
+        if let Some((b, t)) = bangun_terukur(&format!("pola_{nama}"), &isi) {
+            assert!(t < BATAS, "{nama}: bangun {t:?}");
+            let o = Command::new(b).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), harap, "{nama}");
+        }
+    }
+}
+
+/// Memeriksa kelengkapan pola secara umum eksponensial. Pola yang saling
+/// tumpang tindih di banyak kolom harus ditolak dengan cepat, dan yang masih
+/// wajar diterima.
+#[test]
+fn pola_yang_meledak_ditolak_dengan_cepat() {
+    let program = |n: usize| {
+        let kasus: String = (0..n)
+            .map(|i| {
+                let j = (7 * i + 3) % n;
+                let isi: Vec<&str> = (0..n)
+                    .map(|k| match k {
+                        _ if k == i => "benar",
+                        _ if k == j => "salah",
+                        _ => "_",
+                    })
+                    .collect();
+                format!("        kasus V({}) -> {i},\n", isi.join(", "))
+            })
+            .collect();
+        let enumerasi = format!("enumerasi E {{ V({}) }}", vec!["log"; n].join(", "));
+        program_pola(&enumerasi, "E", &kasus, "")
+    };
+    for (n, lolos) in [(12, true), (60, false), (400, false)] {
+        let f = tulis(&format!("pola_meledak{n}.ns"), &program(n));
+        let (o, t) = jalankan_terukur(&["ir", "--boleh-takaman", f.to_str().unwrap()]);
+        let g = galat(&o);
+        assert_eq!(o.status.success(), lolos, "{n}\n{g}");
+        assert_eq!(g.contains("E0406"), !lolos, "{n}\n{g}");
+        assert!(o.stdout.len() < 40_000_000, "{n}: IR {}", o.stdout.len());
+        assert!(t < BATAS, "{n}: {t:?}");
+    }
+}
+
+/// Ribuan `cocok` yang masing-masing masih wajar tidak boleh bersama-sama
+/// menghasilkan kode yang ratusan kali lipat sumbernya.
+#[test]
+fn banyak_cocok_yang_rumit_berbagi_anggaran() {
+    let program = |n: usize| {
+        let mut isi = format!("enumerasi E {{ V({}) }}\n", vec!["log"; n].join(", "));
+        for f in 0..400 {
+            isi += &format!("fungsi f{f}(e: &E) -> bil {{\n    kembali cocok e {{\n");
+            for i in 0..n {
+                let mut pola = vec!["_"; n];
+                pola[(i + 3) % n] = "salah";
+                pola[i] = "benar";
+                isi += &format!("        kasus V({}) -> {i},\n", pola.join(", "));
+            }
+            isi += "        lainnya -> 0,\n    }\n}\n";
+        }
+        isi + "fungsi utama() { }\n"
+    };
+    for (n, lolos) in [(10, true), (22, false)] {
+        let isi = program(n);
+        let f = tulis("pola_banyak.ns", &isi);
+        let (o, t) = jalankan_terukur(&["ir", f.to_str().unwrap()]);
+        let g = galat(&o);
+        assert_eq!(o.status.success(), lolos, "{n}\n{g}");
+        assert_eq!(g.contains("E0406"), !lolos, "{n}\n{g}");
+        assert!(o.stdout.len() < 100 * isi.len(), "{n}: {}", o.stdout.len());
+        assert!(t < BATAS, "{n}: {t:?}");
+    }
+}
+
+/// Pesan tentang nilai yang belum ditangani tetap pendek, sekalipun jumlahnya
+/// jutaan.
+#[test]
+fn contoh_nilai_yang_kurang_dibatasi() {
+    let n = 3000;
+    let varian: Vec<String> = (0..n).map(|i| format!("V{i}")).collect();
+    let kasus: String = varian
+        .iter()
+        .map(|v| format!("        kasus A({v}, {v}) {{ }}\n"))
+        .collect();
+    let isi = format!(
+        "enumerasi W {{ {} }}\nenumerasi E {{ A(W, W), B }}\nfungsi f(e: &E) {{\n    cocok e {{\n{kasus}    }}\n}}\nfungsi utama() {{ }}\n",
+        varian.join(", ")
+    );
+    let f = tulis("pola_kurang.ns", &isi);
+    let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    let g = galat(&o);
+    assert!(g.contains("`A(V0, V8)`, … (8996993 lagi)"), "{g}");
+    assert!(g.len() < 1000, "{g}");
+    assert!(t < BATAS, "{t:?}");
+}

@@ -1,5 +1,5 @@
-//! Penurunan `jika` dan `cocok` ke IR, sebagai pernyataan maupun sebagai
-//! nilai.
+//! Penurunan `jika` dan cabang-cabang `cocok` ke IR, sebagai pernyataan
+//! maupun sebagai nilai.
 //!
 //! Sebagai nilai, setiap cabang menulis hasilnya ke satu slot yang dibaca
 //! sesudah cabang-cabangnya bertemu. Slot itu memiliki isinya, seperti hasil
@@ -7,7 +7,7 @@
 //! langsung ke slot yang sama, jadi rantai panjang tidak menyalin berulang.
 //! Pada `x = jika …` setiap cabang langsung menulis `x`.
 
-use super::enumerasi::Dicocokkan;
+use super::pola::KasusTerpilih;
 use super::*;
 
 /// Tempat cabang menulis nilainya.
@@ -93,24 +93,24 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    fn hitung_bahaya(&mut self, e: &Expr, t: Option<&Tujuan>) {
+    pub(super) fn hitung_bahaya(&mut self, e: &Expr, t: Option<&Tujuan>) {
         if t.is_some_and(|t| t.disimpan) {
             self.ctx.bahaya = self.berbahaya(e);
         }
     }
 
     /// Satu cabang, sampai lompatan ke `tamat`.
-    fn cabang(
+    pub(super) fn cabang(
         &mut self,
         b: &Block,
-        dicocokkan: Option<Dicocokkan>,
+        kasus: Option<KasusTerpilih>,
         tujuan: Option<&Tujuan>,
         tamat: &str,
     ) {
         let mulai = self.ctx.slot_pakai.len();
         self.masuk();
-        if let Some(c) = dicocokkan {
-            self.ikat_muatan(&c);
+        if let Some(k) = kasus {
+            self.ikat_pola(&k);
         }
         for s in &b.stmts {
             self.stmt(s);
@@ -151,73 +151,5 @@ impl<'a> Codegen<'a> {
             self.cabang(l, None, tujuan, &lm);
         }
         self.label_mulai(&lm);
-    }
-
-    pub(super) fn cocok(
-        &mut self,
-        nilai: &Expr,
-        kasus: &[Kasus],
-        lainnya: Option<&Block>,
-        tujuan: Option<&Tujuan>,
-    ) {
-        // Lingkup ini memegang nilai sementara (`cocok f()`) sampai semua
-        // kasus selesai.
-        self.masuk();
-        let sisa = self.ctx.sisa.len();
-        self.hitung_bahaya(nilai, tujuan);
-        let ty = self.sema.tipe.get(&nilai.id).cloned().unwrap_or(Ty::Bil);
-        let enum_nama = match &ty {
-            Ty::Nama(n) => n.clone(),
-            Ty::Ref { dalam, .. } => match &**dalam {
-                Ty::Nama(n) => n.clone(),
-                _ => String::new(),
-            },
-            _ => String::new(),
-        };
-        let info = self.sema.enumerasi.get(&enum_nama).cloned();
-        let bermuatan = info.as_ref().is_some_and(|e| e.bermuatan);
-        let (ptr, tag) = if bermuatan {
-            let p = self.alamat_cocok(nilai, &ty);
-            let tag = self.muat_tag(&p, &enum_nama);
-            (p, tag)
-        } else {
-            let v = self.ekspresi(nilai);
-            (String::new(), self.nilai_ref(v).reg)
-        };
-        self.kuras(sisa);
-        let tamat = self.lbl("cocok.tamat");
-        let bawaan = self.lbl("cocok.lain");
-        let label_kasus: Vec<String> = kasus.iter().map(|_| self.lbl("cocok.kasus")).collect();
-        // Satu `switch`: rantai perbandingan membuat `llc` lambat dan
-        // programnya mencoba setiap varian berurutan.
-        let mut cabang = String::new();
-        let mut ada = HashSet::new();
-        for (k, l) in kasus.iter().zip(&label_kasus) {
-            let idx = info.as_ref().and_then(|e| e.posisi(&k.varian)).unwrap_or(0);
-            if ada.insert(idx) {
-                cabang.push_str(&format!(" i32 {}, label %{}", idx, l));
-            }
-        }
-        let lain = if lainnya.is_some() { &bawaan } else { &tamat };
-        self.emit(&format!(
-            "switch i32 {}, label %{} [{} ]",
-            tag, lain, cabang
-        ));
-        for (k, l) in kasus.iter().zip(&label_kasus) {
-            self.label_mulai(l);
-            let dicocokkan = bermuatan.then_some(Dicocokkan {
-                kasus: k,
-                ptr: &ptr,
-                enumerasi: &enum_nama,
-                ty: &ty,
-            });
-            self.cabang(&k.badan, dicocokkan, tujuan, &tamat);
-        }
-        if let Some(b) = lainnya {
-            self.label_mulai(&bawaan);
-            self.cabang(b, None, tujuan, &tamat);
-        }
-        self.label_mulai(&tamat);
-        self.keluar();
     }
 }

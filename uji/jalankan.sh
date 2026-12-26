@@ -61,7 +61,7 @@ for f in contoh/*.ns; do
 done
 
 echo "== kesetaraan penafsir dengan hasil kompilasi =="
-for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan pesanan pilihan kata kas lampu catatan; do
+for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan pesanan pilihan robot kata kas lampu catatan; do
   harap_sama "$d"
 done
 

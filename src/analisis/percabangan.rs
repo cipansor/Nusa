@@ -4,7 +4,6 @@
 //! Nilainya selalu diserahkan (disalin atau dipindah) ke pemakainya, seperti
 //! hasil fungsi, jadi cabangnya tidak dapat menghasilkan pinjaman.
 
-use super::ekspresi::sebutan_muatan;
 use super::*;
 
 /// Cabang yang sedang diperiksa.
@@ -12,7 +11,7 @@ pub(super) struct Cabang<'a> {
     pub(super) blok: &'a Block,
     pub(super) span: Span,
     /// Nama dan tipe muatan yang diikat `kasus`.
-    pub(super) ikat: Vec<(&'a str, Ty)>,
+    pub(super) ikat: Vec<(String, Ty)>,
     /// Nilai yang muatannya berpindah ke ikatan itu.
     pub(super) pindah: Option<&'a Expr>,
     /// Tempat yang dirujuk ikatan itu, terpinjam (`&ubah`?) selama cabangnya.
@@ -78,7 +77,7 @@ impl Pemeriksa<'_> {
         }
     }
 
-    pub(super) fn cocok_varian(
+    pub(super) fn cocok_kasus(
         &mut self,
         nilai: &Expr,
         kasus: &[Kasus],
@@ -108,17 +107,19 @@ impl Pemeriksa<'_> {
         self.ctx.jangan_pindah += lihat;
         let t = self.eks(nilai, None);
         self.ctx.jangan_pindah -= lihat;
-        let (t_enum, rujukan) = match &t {
+        let (t_isi, rujukan) = match &t {
             Ty::Ref { dalam, ubah } => (&**dalam, Some(*ubah)),
             lain => (lain, None),
         };
-        let info = nama_tipe(t_enum).and_then(|n| self.s.enumerasi.get(n).cloned());
-        let Some(info) = info else {
+        if !self.dapat_dicocokkan(t_isi) {
             // Tidak dilaporkan lagi bila nilainya sendiri sudah galat.
             if self.s.diag.len() == galat {
                 self.galat(
                     nilai.span,
-                    format!("`cocok` memerlukan enumerasi, bukan `{}`", t.sebutan()),
+                    format!(
+                        "`cocok` memerlukan enumerasi, bilangan bulat, `huruf`, `log`, atau `teks`, bukan `{}`",
+                        t.sebutan()
+                    ),
                     "E0379",
                 );
             }
@@ -126,14 +127,16 @@ impl Pemeriksa<'_> {
             // diketahui.
             let semua: Vec<Cabang> = kasus
                 .iter()
-                .filter(|k| k.ikat.iter().all(Option::is_none))
+                .filter(
+                    |k| !matches!(&k.pola.jenis, JenisPola::Varian { isi, .. } if !isi.is_empty()),
+                )
                 .map(|k| &k.badan)
                 .chain(lainnya)
                 .map(Cabang::polos)
                 .collect();
             self.cabang_semua(&semua, true, hasil);
             return;
-        };
+        }
         // `cocok &p` meminjam `p` hanya di cabang yang merujuk muatannya.
         let dirujuk = rujukan.and_then(|ubah| {
             let dasar = match &nilai.kind {
@@ -157,75 +160,35 @@ impl Pemeriksa<'_> {
             true => Rc::from("…"),
             false => Rc::from(s),
         });
+        let lama = self.s.pohon.get(&nilai.id).cloned();
+        let (pohon, nama_rusak) = match lama.filter(|_| self.probe_pindah) {
+            // Badan loop diperiksa sekali lagi: polanya sama.
+            Some(p) => (p, vec![Vec::new(); kasus.len()]),
+            None => {
+                let t = self.terjemahkan_pola(t_isi, kasus, lainnya.is_some(), span);
+                (Arc::new(t.pohon), t.nama_rusak)
+            }
+        };
+        self.s.pohon.insert(nilai.id, pohon.clone());
         let mut semua: Vec<Cabang> = Vec::with_capacity(kasus.len() + 1);
-        let mut terlihat = HashSet::new();
-        for k in kasus {
-            let muatan = info.muatan_varian(&k.varian);
-            let dikenal = info.posisi(&k.varian).is_some();
-            if !dikenal {
-                self.galat(
-                    k.span,
-                    format!(
-                        "enumerasi `{}` tidak punya varian `{}` (varian: {})",
-                        t_enum.sebutan(),
-                        k.varian,
-                        daftar_ringkas(info.varian.iter().map(String::as_str))
-                    ),
-                    "E0380",
-                );
-            } else if !terlihat.insert(k.varian.clone()) {
-                self.galat(
-                    k.span,
-                    format!(
-                        "varian `{}` muncul lebih dari sekali pada `cocok`",
-                        k.varian
-                    ),
-                    "E0381",
-                );
-            }
-            if dikenal && !k.ikat.is_empty() && muatan.len() != k.ikat.len() {
-                self.galat(
-                    k.span,
-                    if muatan.is_empty() {
-                        format!("varian `{}` tidak punya muatan untuk diikat", k.varian)
-                    } else {
-                        format!(
-                            "varian `{}` punya {}, tetapi polanya menyebut {}; tulis `_` untuk muatan yang tidak dipakai",
-                            k.varian,
-                            sebutan_muatan(muatan),
-                            k.ikat.len()
-                        )
-                    },
-                    "E0390",
-                );
-            }
-            // Nama tanpa muatan tetap dideklarasikan, supaya pemakaiannya
-            // tidak dilaporkan lagi.
-            let diikat: Vec<(&str, Option<&Ty>)> = k
-                .ikat
-                .iter()
-                .enumerate()
-                .filter_map(|(i, n)| Some((n.as_deref()?, muatan.get(i))))
-                .collect();
+        for ((k, ikat), rusak) in kasus.iter().zip(&pohon.ikat).zip(&nama_rusak) {
+            let ikat = || {
+                let tipe = |t: &u32| &pohon.tempat[*t as usize].ty;
+                ikat.iter().map(move |(n, t)| (n.as_str(), tipe(t)))
+            };
             if rujukan.is_none()
-                && diikat
-                    .iter()
-                    .any(|(_, t)| t.is_some_and(|t| !self.angka(t)))
+                && ikat().any(|(_, t)| !self.angka(t))
                 && akar.is_none_or(|a| !menyebut(&k.badan, a))
             {
                 self.s.kasus_pandang.insert(k.id);
             }
-            if rujukan == Some(true) && Penulisan::ada(&k.badan, diikat.iter().map(|(n, _)| *n)) {
+            if rujukan == Some(true) && Penulisan::ada(&k.badan, ikat().map(|(n, _)| n)) {
                 self.s.kasus_tulis.insert(k.id);
             }
             let mut c = Cabang::polos(&k.badan);
             c.span = k.span;
             c.sumber = sumber.clone();
-            for (nama, ty) in diikat {
-                let Some(ty) = ty else {
-                    c.ikat.push((nama, Ty::Bil));
-                    continue;
-                };
+            for (nama, ty) in ikat() {
                 let cara = self.s.ikatan(&t, k.id, ty);
                 match cara {
                     Ikatan::Pindah => c.pindah = Some(nilai),
@@ -239,29 +202,12 @@ impl Pemeriksa<'_> {
                     },
                     _ => ty.clone(),
                 };
-                c.ikat.push((nama, ty));
+                c.ikat.push((nama.to_string(), ty));
             }
+            // Nama di pola yang salah tetap dideklarasikan, supaya
+            // pemakaiannya tidak dilaporkan lagi.
+            c.ikat.extend(rusak.iter().map(|n| (n.clone(), Ty::Bil)));
             semua.push(c);
-        }
-        if lainnya.is_none() && terlihat.len() != info.varian.len() {
-            // Pindai sampai beberapa varian kurang ditemukan saja.
-            let total = info.varian.len() - terlihat.len();
-            let mut kurang: Vec<&str> = info
-                .varian
-                .iter()
-                .filter(|v| !terlihat.contains(*v))
-                .map(String::as_str)
-                .take(8)
-                .collect();
-            let sisa = format!("… ({} lagi)", total.saturating_sub(kurang.len()));
-            if total > kurang.len() {
-                kurang.push(&sisa);
-            }
-            self.galat(
-                span,
-                format!("`cocok` belum menangani varian: {}", kurang.join(", ")),
-                "E0382",
-            );
         }
         semua.extend(lainnya.map(Cabang::polos));
         self.cabang_semua(&semua, true, hasil);
@@ -315,7 +261,7 @@ impl Pemeriksa<'_> {
         match &e.kind {
             ExprKind::Jika(p) => self.jika(&p.kond, &p.maka, Some(&p.lain), Some(&mut n)),
             ExprKind::Cocok(p) => {
-                self.cocok_varian(&p.nilai, &p.kasus, p.lainnya.as_ref(), p.span, Some(&mut n))
+                self.cocok_kasus(&p.nilai, &p.kasus, p.lainnya.as_ref(), p.span, Some(&mut n))
             }
             _ => {}
         }

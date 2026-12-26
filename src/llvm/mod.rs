@@ -14,6 +14,7 @@ mod enumerasi;
 mod panggilan;
 mod percabangan;
 mod pernyataan;
+mod pola;
 mod pustaka;
 mod teks;
 mod tempat;
@@ -103,6 +104,17 @@ const BARIS_OPT_MAKS: usize = 30_000;
 /// Batas serupa untuk jumlah blok: penyederhanaan graf alir juga super-linear
 /// terhadap banyaknya blok (`cocok` dengan ribuan `kasus`).
 const BLOK_OPT_MAKS: usize = 3_000;
+
+/// Atribut tambahan untuk fungsi berbadan `badan`.
+fn tanda_raksasa(badan: &str) -> &'static str {
+    let baris = badan.lines().count();
+    let blok = badan.lines().filter(|b| b.ends_with(':')).count();
+    if baris > BARIS_OPT_MAKS || blok > BLOK_OPT_MAKS {
+        " noinline optnone"
+    } else {
+        ""
+    }
+}
 
 /// Panggilan berturut-turut paling banyak dalam satu blok. Alokasi register
 /// `llc` kuadratik terhadap pemakaian satu alamat dalam satu blok: 1.600
@@ -313,8 +325,12 @@ impl<'a> Codegen<'a> {
         self.tulis_blok_gagal();
         let ctx = std::mem::replace(&mut self.ctx, lama);
         self.bantu.push(format!(
-            "define internal {} {} {{\nmasuk:\n{}{}}}\n",
-            tanda_tangan, ATRIBUT, ctx.alloca, ctx.badan
+            "define internal {} {}{} {{\nmasuk:\n{}{}}}\n",
+            tanda_tangan,
+            ATRIBUT,
+            tanda_raksasa(&ctx.badan),
+            ctx.alloca,
+            ctx.badan
         ));
     }
 
@@ -909,15 +925,9 @@ impl<'a> Codegen<'a> {
         m.push_str(&self.ekstern());
         m.push('\n');
         for (f, rekursif) in self.fns.iter().zip(self.rekursif()) {
-            let baris = f.badan.lines().count();
-            let blok = f.badan.lines().filter(|b| b.ends_with(':')).count();
-            let raksasa = baris > BARIS_OPT_MAKS || blok > BLOK_OPT_MAKS;
             m.push_str(&f.tanda);
-            m.push_str(if raksasa {
-                " noinline optnone {\n"
-            } else {
-                " {\n"
-            });
+            m.push_str(tanda_raksasa(&f.badan));
+            m.push_str(" {\n");
             m.push_str(&f.alloca);
             if rekursif {
                 m.push_str(PROLOG_TUMPUKAN);
@@ -990,6 +1000,7 @@ impl<'a> Codegen<'a> {
         s.push_str("declare i128 @llvm.fptosi.sat.i128.f64(double)\n");
         s.push_str("declare i1 @nusa_teks_sama(i8*, i64, i8*, i64)\n");
         s.push_str("declare i32 @nusa_teks_banding(i8*, i64, i8*, i64)\n");
+        s.push_str("declare i64 @nusa_teks_pilih(i8*, i64, %teks*, i64)\n");
         s.push_str("declare void @nusa_teks_bebas(i8*) cold\n");
         s.push_str("declare void @nusa_teks_sambung(%teks*, i8*, i64, i8*, i8*, i64, i8*)\n");
         s.push_str("declare void @nusa_teks_bil(%teks*, i64)\n");

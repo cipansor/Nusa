@@ -130,7 +130,7 @@ harapan yang sama (`uji/harapan/*.txt`), termasuk kasus penjaga runtime
 `contoh/padu.ns` yang memakai struk, enumerasi, `huruf`, `nat`, `pecah`,
 `Daftar<T>`, dan `teks` sekaligus, serta `contoh/muatan.ns` dan
 `contoh/pesanan.ns` untuk enumerasi bermuatan dan `cocok` dengan pengikatan
-nilai.
+nilai, dan `contoh/robot.ns` untuk pola bersarang dan pola literal.
 
 Penafsir sengaja **tidak** melonggarkan keamanan: ia selalu memeriksa batas
 indeks, luber, dan pembagian nol walau `--bebas-jaga` diberikan — pembuangan
@@ -408,8 +408,21 @@ cocok s {
 ```
 
 Isi kasus yang pendek boleh ditulis tanpa kurung: `kasus Aktif -> cetak("aktif"),`.
-`cocok` harus menyebut setiap varian dari `pilihan`/`enumerasi` yang dicocokkan,
-atau memakai `lainnya`; varian yang hilang (`E0382`) dan varian asing (`E0380`) ditolak saat periksa.
+`cocok` harus menangani semua kemungkinan atau memakai `lainnya`; varian yang
+hilang (`E0382`) dan varian asing (`E0380`) ditolak saat periksa. Selain
+enumerasi, yang dapat dicocokkan ialah bilangan bulat, `huruf`, `log`, dan `teks`:
+
+```
+fungsi hari(n: bil) -> teks {
+    kembali cocok n { kasus 6 -> "Sabtu", kasus 7 -> "Minggu", lainnya -> "kerja" }
+}
+
+cocok perintah {                       // perintah: teks
+    kasus "mulai" { cetak("jalan") }
+    kasus "henti" { cetak("selesai") }
+    lainnya { cetak("tidak dikenal") }
+}
+```
 
 Varian boleh membawa **muatan**: satu atau beberapa nilai bertipe apa saja yang
 memiliki isinya sendiri, termasuk struk, larik, `Daftar<T>`, dan enumerasi lain:
@@ -478,6 +491,50 @@ p = cocok p {
 `==`/`!=` membandingkan varian beserta seluruh muatannya. `cetak` mencetak nama
 variannya saja; REPL menampilkan muatannya juga. Contoh lengkapnya ada di
 `contoh/pesanan.ns`.
+
+**Pola bersarang.** Di tempat nama muatan boleh ditulis pola lagi, sedalam yang
+diperlukan. Satu `kasus` dapat memeriksa beberapa hal sekaligus:
+
+```
+enumerasi Arah { Kiri, Kanan }
+enumerasi Perintah { Maju(bil), Putar(Arah, bil), Ucap(teks) }
+
+cocok p {                              // p: &Perintah
+    kasus Maju(0) -> cetak("diam"),
+    kasus Maju(n) -> cetak("maju {n}"),
+    kasus Putar(_, 0) -> cetak("tidak berputar"),
+    kasus Putar(Kiri, n) -> cetak("ke kiri {n} kali"),
+    kasus Putar(a, _) -> cetak("ke {a}"),
+    kasus Ucap("") { }
+    kasus Ucap(s) -> cetak(s),
+}
+```
+
+| Pola | Cocok dengan |
+|---|---|
+| `_` | apa saja, isinya tidak dipakai |
+| `nama` | apa saja, isinya diberi nama (di dalam varian; di luar, tulis `lainnya`) |
+| `Varian`, `Varian(pola, …)`, `Enumerasi::Varian(…)` | varian itu, dengan muatan yang cocok |
+| `3`, `-128`, `'a'`, `benar`, `"teks"` | nilai yang sama persis |
+
+* `kasus` dicoba dari atas; yang pertama cocok dipakai. `kasus` yang tidak
+  mungkin tercapai karena sudah ditangani sebelumnya ditolak (`E0381`).
+* Yang belum ditangani disebut dengan contohnya, juga jauh di dalam:
+  `` `cocok` belum menangani: `Putar(Kiri, _)`, `Ucap(_)` ``.
+* Nama yang sama dengan varian berarti varian itu. Nama berhuruf besar yang
+  bukan varian ditolak (`E0380`), jadi `Kri` yang salah ketik tidak diam-diam
+  menjadi nama yang cocok dengan apa saja. Awali nama muatan dengan huruf kecil.
+* Yang dipindahkan, dilihat, atau diubah hanya bagian yang diberi nama, dengan
+  aturan yang sama seperti tabel di atas. Menguji sebuah bagian tidak
+  memindahkannya.
+* `pecah`, struk, larik, dan `Daftar` tidak dapat diuji; beri nama, lalu periksa
+  isinya. Rentang (`1..5`), `atau` di dalam pola, dan syarat `jika` pada `kasus`
+  belum ada (`E0127`).
+
+Semua `kasus` diterjemahkan menjadi satu pohon keputusan: tiap bagian diuji
+paling banyak sekali, seribu pola angka atau teks hanya butuh belasan
+perbandingan, dan penafsir serta biner memakai pohon yang sama.
+Contohnya ada di `contoh/robot.ns`.
 
 Pemindahan di dalam loop ditolak dengan `E0320` bila iterasi berikutnya dapat
 memakai nilai tanpa inisialisasi ulang. Cabang yang berakhir `henti`/`kembali` tidak membawa pemindahannya ke
@@ -855,7 +912,9 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0124` | `jika` sebagai nilai tanpa `lain` |
 | `E0125` | tidak ada cabang `jika`/`cocok` yang menghasilkan nilai |
 | `E0126` | pinjaman atas pinjaman (`&&T`) |
+| `E0127` | bentuk yang tidak dapat menjadi pola `kasus` (rentang, `atau`, `pecah`, struk, …) |
 | `E0306` | menulis ke variabel `tetap`, atau lewat pinjaman baca `&T` |
+| `E0319` | bilangan tidak muat dalam tipenya, juga di pola |
 | `E0320` | memakai nilai yang sudah dipindahkan |
 | `E0327` | operasi pada tipe yang tidak cocok |
 | `E0333` | peminjaman eksklusif ganda (termasuk pinjaman ulang `&ubah`) |
@@ -867,10 +926,14 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0371` | mengembalikan pinjaman atau irisan non-parameter (referensi menggantung) |
 | `E0372` | medan struk berisi pinjaman atau irisan |
 | `E0377` | memindahkan isi dari pinjaman baca atau dari elemen, atau tidak mengisi lagi tempat `&ubah` yang isinya sudah diambil |
+| `E0379` | `cocok` atas nilai yang tidak dapat dicocokkan (`pecah`, struk, larik, …) |
+| `E0380` | varian yang tidak ada di enumerasinya |
+| `E0381` | `kasus` yang tidak pernah tercapai |
+| `E0382` | `cocok` belum menangani semua kemungkinan |
 | `E0386` | muatan varian berupa pinjaman, irisan, atau `kosong` |
 | `E0387` | jumlah muatan tidak sesuai saat varian dibangun |
 | `E0388` | varian tanpa muatan diberi muatan |
-| `E0390` | jumlah nama di `kasus Varian(…)` tidak sama dengan jumlah muatannya |
+| `E0390` | jumlah pola di `kasus Varian(…)` tidak sama dengan jumlah muatannya |
 | `E0394` | memotong (`x[a..b]`) nilai yang bukan `teks` |
 | `E0395` | pesan `tegas` bukan `teks` |
 | `E0396` | metode teks (`cari`, `pisah`, `gabung`, …) dipanggil pada tipe lain |
@@ -882,6 +945,8 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0402` | cabang `jika`/`cocok` menghasilkan pinjaman |
 | `E0403` | `kembali`/`henti`/`lanjut` dari tengah ekspresi yang belum selesai |
 | `E0404` | memanggil `luar fungsi`, yang belum didukung |
+| `E0405` | pola yang jenisnya lain dari nilainya, atau yang cocok dengan apa saja di tempat `lainnya` |
+| `E0406` | pola-pola satu `cocok` terlalu saling tumpang tindih |
 | `E0211` | ada jalur yang tidak mengembalikan nilai |
 
 ### 4.1 Contoh: peminjaman eksklusif
@@ -1107,7 +1172,9 @@ dengan batas yang jelas alih-alih macet atau kehabisan tumpukan:
 
 | Konstruksi | Perlakuan |
 |---|---|
-| sarang blok/ekspresi/tipe | maks. 64 tingkat (`E0115`) |
+| sarang blok/ekspresi/tipe/pola | maks. 64 tingkat (`E0115`) |
+| pola yang saling tumpang tindih di banyak muatan | kelengkapannya secara umum eksponensial, jadi pohon keputusannya beranggaran 32 langkah per pola ditambah 65.536 per `cocok` dan paling banyak sejuta per program (`E0406`): 24 kasus atas 24 muatan `log` yang saling bersilang masih diterima (terbangun ±0,4 detik), yang lebih rumit ditolak dalam ±10 ms |
+| ribuan `kasus` | 40.000 pola angka diperiksa dalam ±0,1 detik; 20.000 pola teks menjadi satu tabel dengan pencarian biner (`llc` ±0,7 detik, bukan ±6 detik) |
 | rantai `selain jika` | maks. 1000 cabang (`E0115`), juga sebagai nilai: setiap cabang menulis langsung ke tujuan akhirnya, jadi rantainya tidak menyalin berulang |
 | ekspresi biner yang sangat panjang (`1 + 1 + …`) | tinggi pohon maks. 1000 (`E0121`) |
 | rantai akses (`a.b[0].c…`, `x sebagai …`) | maks. 256 langkah (`E0122`) |
@@ -1152,18 +1219,18 @@ setiap tahap bisa dipakai dan diuji langsung dari Rust.
 
 | Modul | Isi | Baris |
 |---|---|---|
-| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `ekspresi`, `interpolasi`) | ±4.090 |
-| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `panggilan` (dua fase, pinjaman ulang) | ±5.940 |
-| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `sistem`) | ±4.990 |
-| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `percabangan`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem) | ±4.960 |
+| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `pola`, `ekspresi`, `interpolasi`) | ±4.330 |
+| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `pola` (pohon keputusan `cocok`), `panggilan` (dua fase, pinjaman ulang) | ±6.680 |
+| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `sistem`) | ±5.130 |
+| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `percabangan`, `pola`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem) | ±5.130 |
 | `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `teks`, `z3` (batas waktu keras) | ±3.720 |
 | `src/pustaka.rs` | metode `teks` yang dipakai bersama semua tahap: nama, tipe, pencarian dua arah, pembaca bilangan | ±450 |
 | `src/sistem.rs` | fungsi yang menyentuh papan ketik, berkas, dan argumen: nama, argumen, tipe | ±110 |
 | `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±970 |
 | `src/cli/` | pengurai argumen ketat dengan saran, perintah | ±900 |
-| `src/repl.rs` | REPL interaktif: sesi, pemetaan galat lokal | ±630 |
-| `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±130 |
-| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga dan pustaka teks, masukan, berkas, tumpukan program | ±920 |
+| `src/repl.rs` | REPL interaktif: sesi, pemetaan galat lokal | ±620 |
+| `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±140 |
+| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga dan pustaka teks, masukan, berkas, tumpukan program | ±930 |
 
 IR yang dihasilkan memakai satu `alloca` per variabel (gaya `-O0`) dan
 menyerahkan seluruh optimasi (termasuk *mem2reg*) ke LLVM — sederhana untuk
@@ -1174,7 +1241,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # unit, 195 regresi, pinjaman, nilai_utuh, percabangan, muatan, teks, masukan, berkas, skala, dan tiga fuzz
+cargo test                 # unit, 195 regresi, pinjaman, nilai_utuh, percabangan, muatan, pola, teks, masukan, berkas, skala, dan tiga fuzz
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -1206,6 +1273,9 @@ ditinggalkan, penyimpanan penuh, dan REPL yang memutar ulang riwayat;
 `tests/percabangan.rs` untuk `jika` dan `cocok` sebagai nilai, termasuk cabang
 yang mengubah nilai yang sedang dibaca atau melompat keluar; `tests/muatan.rs`
 untuk muatan varian yang dilihat, diubah, dan dipindahkan per cabang;
+`tests/pola.rs` membandingkan tipe, pola, dan nilai acak dengan pencocokan naif
+satu per satu: kasus yang terpilih, isi yang diikat dan ditulis, kasus yang
+percuma, dan contoh nilai yang belum ditangani harus sama persis;
 `tests/nilai_utuh.rs` untuk membaca, mengganti, dan memindahkan nilai utuh lewat
 pinjaman.
 
@@ -1232,16 +1302,17 @@ test result: ok. 8 passed; 0 failed           (pinjaman)
 test result: ok. 7 passed; 0 failed           (nilai_utuh)
 test result: ok. 6 passed; 0 failed           (percabangan)
 test result: ok. 9 passed; 0 failed           (muatan)
+test result: ok. 9 passed; 0 failed           (pola)
 test result: ok. 3 passed; 0 failed           (kesehatan_bukti)
 test result: ok. 14 passed; 0 failed          (teks)
 test result: ok. 8 passed; 0 failed           (masukan)
 test result: ok. 8 passed; 0 failed           (berkas)
-test result: ok. 25 passed; 0 failed          (skala)
-ringkasan uji: 86 lulus, 0 gagal
+test result: ok. 29 passed; 0 failed          (skala)
+ringkasan uji: 90 lulus, 0 gagal
 ```
 
-Cakupan: 17 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
-dengan biner** pada 16 contoh dan satu program unit (bilangan bertipe sempit,
+Cakupan: 18 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
+dengan biner** pada 17 contoh dan satu program unit (bilangan bertipe sempit,
 `sebagai`, `lanjut`/`henti`, teks, larik), verifikasi formal (semua terbukti
 vs. jujur tak terbukti), penjaga runtime di kedua mode, penolakan
 `--bebas-jaga`, dan 8 program tidak aman yang **wajib** ditolak dengan kode
@@ -1264,7 +1335,7 @@ saran nama terdekat muncul, dan galat runtime tidak masuk riwayat.
 ## 10. Batasan v0.1 dan peta jalan
 
 Yang **sudah** ada: tipe dasar + larik/irisan/`Daftar<T>`, struk, enumerasi
-dengan muatan apa saja, `cocok` dengan pemeriksaan kelengkapan, `jika` dan
+dengan muatan apa saja, `cocok` dengan pola bersarang dan pemeriksaan kelengkapan, `jika` dan
 `cocok` sebagai nilai, alias `jenis`, `impor` modul dengan deteksi duplikasi, kontrol alur lengkap, kontrak
 + invarian + `tegas`, verifikasi SMT untuk tipe bulat dan larik, penjaga
 runtime, `teks` yang bisa disambung, dipotong, dicari, dipisah, dan diubah ke
@@ -1276,8 +1347,8 @@ CLI lengkap.
 
 Yang **belum** (dan tidak diklaim ada):
 
-* pola bersarang (`kasus A(B(x))`), pola literal, dan enumerasi rekursif (pohon
-  yang memuat dirinya sendiri);
+* rentang, `atau`, dan syarat di pola `kasus`, pola untuk struk dan larik, serta
+  enumerasi rekursif (pohon yang memuat dirinya sendiri);
 * alias `cacah32` saat ini dipetakan ke `nat` (u64), bukan lebar u32; tipe
   nominal berlebar tetap untuk alias belum ada;
 * `teks` belum mengenal aksara Unicode (semua ukuran dalam byte), dan
@@ -1307,8 +1378,7 @@ Yang **belum** (dan tidak diklaim ada):
 * penafsir dan kompiler sama-sama belum mendukung closure/generik, jadi
   seluruh bahasa yang dijelaskan di README ini berperilaku sama di kedua mode.
 
-Peta jalan: pola bersarang → modul & `impor` →
-generik → lemma/induksi di `smt.rs`.
+Peta jalan: modul & `impor` → generik → lemma/induksi di `smt.rs`.
 
 ---
 

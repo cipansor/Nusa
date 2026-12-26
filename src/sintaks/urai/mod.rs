@@ -10,6 +10,7 @@ mod deklarasi;
 mod ekspresi;
 mod interpolasi;
 mod pernyataan;
+mod pola;
 
 pub struct Pengurai<'a> {
     tok: &'a [(Tok, Span)],
@@ -136,7 +137,6 @@ impl Pengurai<'_> {
         self.tok.get(self.pos).map(|t| t.1).unwrap_or_default()
     }
 
-    #[allow(dead_code)]
     fn intip_n(&self, n: usize) -> &Tok {
         self.tok
             .get(self.pos + n)
