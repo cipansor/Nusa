@@ -1,0 +1,7 @@
+detik 1: hijau 1 | merah 1
+detik 2: kuning 1 | hijau 2
+detik 3: merah 3 | hijau 1
+detik 4: merah 2 | kuning 1
+detik 5: merah 1 | merah 3
+berganti 5 kali, sisa catatan 0
+merah 11 | rusak (kabel putus, masih diperbaiki)

@@ -2,21 +2,29 @@
 //! berkas, tanpa `fungsi utama`, dan tanpa langkah kompilasi.
 //!
 //! Sesi menyimpan dua jenis masukan: deklarasi tingkat atas (`fungsi`,
-//! `struk`, `enumerasi`, `jenis`) dan riwayat pernyataan. Setiap masukan baru
-//! dibangun ulang bersama riwayat menjadi satu program kecil, diperiksa tipe
-//! dan kepemilikannya, lalu dijalankan oleh penafsir. Riwayat diputar ulang
-//! dalam keadaan senyap sehingga keluarannya tidak berulang, tetapi nilai
-//! variabel tetap berlanjut dari satu baris ke baris berikutnya.
+//! `struk`, `enumerasi`, `jenis`, `impor`) dan riwayat pernyataan. Setiap masukan baru
+//! dibangun ulang bersama riwayat menjadi satu program kecil dan diperiksa
+//! tipe serta kepemilikannya, tetapi hanya masukan barunya yang dijalankan:
+//! nilai variabel disimpan di antara dua masukan. Riwayat diputar ulang
+//! (senyap) hanya untuk memulihkan nilai itu setelah masukan yang gagal.
 
-use crate::ast::{Prog, Stmt};
 use crate::diag::{self, Diagnostik};
-use crate::interp;
-use crate::lex::{self, Tok};
-use crate::parse;
-use crate::sema;
+use crate::kompilasi::{muat_repl, Gagal, PetaSumber, Program, Simpanan};
+use crate::sintaks::ast::{ada_pernyataan, Prog, Stmt};
+use crate::sintaks::lex::{self, Tok};
+use crate::sintaks::urai as parse;
+use crate::tafsir as interp;
+use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
 
 const NAMA_BERKAS: &str = "<repl>";
+
+/// Satu masukan berisi pernyataan.
+struct Masukan {
+    teks: String,
+    /// Seluruhnya satu `jika`/`cocok` yang nilainya ditampilkan.
+    nilai: bool,
+}
 
 struct Segmen {
     mulai: u32,
@@ -24,10 +32,15 @@ struct Segmen {
     teks: String,
 }
 
-pub struct Sesi {
+struct Sesi<'k> {
+    keadaan: &'k mut interp::KeadaanSesi,
     deklarasi: Vec<String>,
-    riwayat: Vec<String>,
+    riwayat: Vec<Masukan>,
     stmts_riwayat: usize,
+    /// Modul yang sudah dibaca, sampai `:bersih`.
+    simpanan: Simpanan,
+    /// Jumlah entri yang ditolak atau gagal saat dijalankan.
+    gagal: usize,
 }
 
 enum Alur {
@@ -35,52 +48,93 @@ enum Alur {
     Keluar,
 }
 
-impl Sesi {
-    pub fn baru() -> Self {
+/// Titik masuk `nusa repl`. Selalu keluar dengan kode 0: kesalahan di dalam
+/// sesi dilaporkan, lalu sesi berlanjut.
+pub fn jalankan() -> i32 {
+    interp::dengan_sesi(&[], &|k| Sesi::baru(k).jalankan())
+}
+
+/// Jalankan teks seperti masukan REPL non-interaktif (`nusa -e`).
+/// Kode keluar 1 bila ada entri yang gagal, selain itu 0.
+pub fn jalankan_teks(teks: &str, argumen: &[OsString]) -> i32 {
+    interp::dengan_sesi(argumen, &|k| Sesi::baru(k).jalankan_teks(teks))
+}
+
+impl<'k> Sesi<'k> {
+    fn baru(keadaan: &'k mut interp::KeadaanSesi) -> Self {
         Sesi {
+            keadaan,
             deklarasi: Vec::new(),
             riwayat: Vec::new(),
             stmts_riwayat: 0,
+            simpanan: Simpanan::default(),
+            gagal: 0,
         }
     }
 
-    /// Titik masuk `nusa repl`.
-    pub fn jalankan(&mut self) -> i32 {
+    fn jalankan(&mut self) -> i32 {
         let interaktif = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
         if interaktif {
             self.sambutan();
         }
         let stdin = std::io::stdin();
+        let baris = std::iter::from_fn(|| {
+            let mut b = String::new();
+            match stdin.lock().read_line(&mut b) {
+                Ok(0) => None,
+                Ok(_) => Some(Ok(b)),
+                Err(e) => Some(Err(e)),
+            }
+        });
+        self.putar(baris, interaktif);
+        if interaktif {
+            outln!("\nsampai jumpa!");
+        }
+        0
+    }
+
+    fn jalankan_teks(&mut self, teks: &str) -> i32 {
+        let baris = teks.lines().map(|b| Ok(format!("{}\n", b)));
+        self.putar(baris, false);
+        if self.gagal > 0 {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn prompt(interaktif: bool, tertunda: bool) {
+        if interaktif {
+            out!("{}", if tertunda { "  ...> " } else { "nusa> " });
+            let _ = std::io::stdout().flush();
+        }
+    }
+
+    fn putar(
+        &mut self,
+        mut sumber: impl Iterator<Item = std::io::Result<String>>,
+        interaktif: bool,
+    ) {
         let mut masukan = String::new();
         loop {
-            if interaktif {
-                if masukan.is_empty() {
-                    print!("nusa> ");
-                } else {
-                    print!("  ...> ");
-                }
-                let _ = std::io::stdout().flush();
-            }
-            let mut baris = String::new();
-            match stdin.lock().read_line(&mut baris) {
-                Ok(0) => {
+            Self::prompt(interaktif, !masukan.is_empty());
+            let baris = match sumber.next() {
+                None => {
                     // Masukan pipa yang berakhir tanpa penutup tetap diperiksa
                     // agar galatnya terlihat, bukan hilang diam-diam.
                     if !masukan.is_empty() {
                         let entri = std::mem::take(&mut masukan);
                         self.proses(&entri);
                     }
-                    if interaktif {
-                        println!("\nsampai jumpa!");
-                    }
                     break;
                 }
-                Ok(_) => {}
-                Err(e) => {
-                    eprintln!("nusa: gagal membaca masukan: {}", e);
+                Some(Ok(b)) => b,
+                Some(Err(e)) => {
+                    errln!("nusa: gagal membaca masukan: {}", e);
+                    self.gagal += 1;
                     break;
                 }
-            }
+            };
             let potong = baris.trim_end_matches(['\r', '\n']);
             let t = potong.trim();
             let status_awal = if masukan.is_empty() {
@@ -103,14 +157,14 @@ impl Sesi {
                     // pembatalan paksa yang sengaja menembus komentar.
                     if matches!(cmd.trim(), "paksa-batal" | "batal-paksa") {
                         masukan.clear();
-                        println!("entri dibatalkan.");
+                        outln!("entri dibatalkan.");
                         continue;
                     }
                 } else {
                     match cmd.trim() {
                         "batal" | "batalkan" => {
                             masukan.clear();
-                            println!("entri dibatalkan.");
+                            outln!("entri dibatalkan.");
                         }
                         "bantuan" | "b" | "h" | "?" => self.bantuan(),
                         "bersih" | "reset" | "hapus" => {
@@ -118,7 +172,7 @@ impl Sesi {
                             let _ = self.perintah("bersih");
                         }
                         "keluar" | "k" | "q" | "quit" | "exit" => break,
-                        _ => eprintln!(
+                        _ => errln!(
                             "sedang menunggu penutup blok; ketik :batal untuk membatalkan entri."
                         ),
                     }
@@ -143,31 +197,30 @@ impl Sesi {
                 }
             }
         }
-        0
     }
 
     fn sambutan(&self) {
-        println!("Selamat datang di Nusa — mode coba-coba (REPL).");
-        println!("Tulis pernyataan atau ekspresi, lalu tekan Enter. Contoh:");
-        println!("    ubah nama = \"Nusantara\"");
-        println!("    cetak(\"Halo, \", nama)");
-        println!("    2 + 3");
-        println!("Ketik :bantuan untuk daftar perintah, :keluar untuk keluar.");
+        outln!("Selamat datang di Nusa — mode coba-coba (REPL).");
+        outln!("Tulis pernyataan atau ekspresi, lalu tekan Enter. Contoh:");
+        outln!("    ubah nama = \"Nusantara\"");
+        outln!("    cetak(\"Halo, \", nama)");
+        outln!("    2 + 3");
+        outln!("Ketik :bantuan untuk daftar perintah, :keluar untuk keluar.");
     }
 
     fn bantuan(&self) {
-        println!("Perintah:");
-        println!("  :bantuan      tampilkan bantuan ini");
-        println!("  :bersih       kosongkan sesi (variabel dan fungsi dihapus)");
-        println!("  :batal        batalkan entri yang sedang menunggu penutup blok");
-        println!("  :paksa-batal  batalkan entri walau sedang di dalam komentar blok");
-        println!("  :keluar       keluar dari REPL");
-        println!("Tips:");
-        println!("  - Tanpa titik koma; satu baris = satu pernyataan.");
-        println!("  - Tulis `2 + 3` untuk langsung melihat hasilnya.");
-        println!("  - `ubah x = 10` membuat variabel; `tetap` untuk nilai tetap.");
-        println!("  - Blok `{{ ... }}` boleh beberapa baris; REPL menunggu sampai kurung tutup.");
-        println!("  - Kesalahan tipe/kepemilikan ditolak sebelum dijalankan; sesi tetap aman.");
+        outln!("Perintah:");
+        outln!("  :bantuan      tampilkan bantuan ini");
+        outln!("  :bersih       kosongkan sesi (variabel dan fungsi dihapus)");
+        outln!("  :batal        batalkan entri yang sedang menunggu penutup blok");
+        outln!("  :paksa-batal  batalkan entri walau sedang di dalam komentar blok");
+        outln!("  :keluar       keluar dari REPL");
+        outln!("Tips:");
+        outln!("  - Tanpa titik koma; satu baris = satu pernyataan.");
+        outln!("  - Tulis `2 + 3` untuk langsung melihat hasilnya.");
+        outln!("  - `ubah x = 10` membuat variabel; `tetap` untuk nilai tetap.");
+        outln!("  - Blok `{{ ... }}` boleh beberapa baris; REPL menunggu sampai kurung tutup.");
+        outln!("  - Kesalahan tipe/kepemilikan ditolak sebelum dijalankan; sesi tetap aman.");
     }
 
     fn perintah(&mut self, cmd: &str) -> Alur {
@@ -181,28 +234,33 @@ impl Sesi {
                 self.deklarasi.clear();
                 self.riwayat.clear();
                 self.stmts_riwayat = 0;
-                println!("sesi dikosongkan.");
+                self.simpanan = Simpanan::default();
+                self.keadaan.kosongkan();
+                outln!("sesi dikosongkan.");
                 Alur::Lanjut
             }
             "batal" | "batalkan" | "paksa-batal" | "batal-paksa" => {
-                println!("tidak ada entri tertunda.");
+                outln!("tidak ada entri tertunda.");
                 Alur::Lanjut
             }
             lain => {
-                eprintln!("perintah `:{}` tidak dikenal (coba :bantuan)", lain);
+                errln!("perintah `:{}` tidak dikenal (coba :bantuan)", lain);
                 Alur::Lanjut
             }
         }
     }
 
     fn proses(&mut self, entri: &str) {
+        if !self.proses_entri(entri) {
+            self.gagal += 1;
+        }
+    }
+
+    /// Proses satu entri; `false` bila entri ditolak atau gagal dijalankan.
+    fn proses_entri(&mut self, entri: &str) -> bool {
         let entri = entri.trim_end();
         if entri.trim().is_empty() {
-            return;
-        }
-        if diawali_kata(entri, "impor") {
-            eprintln!("catatan: `impor` hanya berlaku di berkas .ns, bukan di REPL.");
-            return;
+            return true;
         }
         match coba_deklarasi(entri) {
             HasilCoba::Galat(diags) => {
@@ -213,40 +271,72 @@ impl Sesi {
                     teks: entri.to_string(),
                 };
                 cetak_diags(&diags, &[seg], entri);
-                return;
+                return false;
             }
             HasilCoba::Deklarasi(p) => {
                 if p.fungsi.iter().any(|f| f.nama == "utama") {
-                    eprintln!(
-                        "catatan: di REPL tidak perlu `fungsi utama`; langsung tulis isinya."
-                    );
-                    return;
+                    errln!("catatan: di REPL tidak perlu `fungsi utama`; langsung tulis isinya.");
+                    return false;
                 }
                 self.deklarasi.push(entri.to_string());
                 let (teks, segs) = self.rakit(None);
-                match urai_periksa(&teks) {
-                    Ok((_, _, lunak)) => {
-                        cetak_diags(&lunak, &segs, &teks);
-                        println!("ok: {}", ringkas_deklarasi(&p));
+                return match self.periksa(&teks) {
+                    Ok(hasil) => {
+                        cetak_semua(&hasil.peringatan, &hasil.sumber, &segs, &teks);
+                        outln!("ok: {}", ringkas_deklarasi(&p));
+                        true
                     }
-                    Err(diags) => {
+                    Err(g) => {
                         self.deklarasi.pop();
-                        cetak_diags(&diags, &segs, &teks);
+                        cetak_gagal(&g, &segs, &teks);
+                        false
                     }
-                }
-                return;
+                };
             }
             HasilCoba::Bukan => {}
         }
-        self.jalankan_pernyataan(entri);
+        self.jalankan_pernyataan(entri)
     }
 
-    fn jalankan_pernyataan(&mut self, entri: &str) {
-        let (teks, segs) = self.rakit(Some(entri));
-        match urai_periksa(&teks) {
-            Err(diags) => cetak_diags(&diags, &segs, &teks),
-            Ok((prog, sema, lunak)) => {
-                let badan = prog
+    fn jalankan_pernyataan(&mut self, entri: &str) -> bool {
+        // `jika a { 1 } lain { 2 }` menampilkan nilainya, seperti ekspresi
+        // lain. Bila bukan nilai, jalankan sebagai pernyataan biasa.
+        if diawali_kata(entri, "jika") || diawali_kata(entri, "cocok") {
+            let m = Masukan {
+                teks: entri.trim_end().trim_end_matches(';').to_string(),
+                nilai: true,
+            };
+            let (teks, segs) = self.rakit(Some(&m));
+            let hasil = self.periksa(&teks);
+            let beda_tipe = |g: &Gagal| g.diagnostik().iter().any(|d| d.kode == "E0401");
+            if hasil.as_ref().map_or_else(beda_tipe, |_| true) {
+                return self.jalankan_terurai(m, &teks, &segs, hasil);
+            }
+        }
+        let m = Masukan {
+            teks: entri.to_string(),
+            nilai: false,
+        };
+        let (teks, segs) = self.rakit(Some(&m));
+        let hasil = self.periksa(&teks);
+        self.jalankan_terurai(m, &teks, &segs, hasil)
+    }
+
+    fn jalankan_terurai(
+        &mut self,
+        masukan: Masukan,
+        teks: &str,
+        segs: &[Segmen],
+        hasil: Result<Program, Gagal>,
+    ) -> bool {
+        match hasil {
+            Err(g) => {
+                cetak_gagal(&g, segs, teks);
+                false
+            }
+            Ok(p) => {
+                let badan = p
+                    .ast
                     .fungsi
                     .iter()
                     .find(|f| f.nama == "utama")
@@ -255,21 +345,28 @@ impl Sesi {
                 let riwayat = self.stmts_riwayat;
                 let baru = badan.map(|b| &b[riwayat.min(b.len())..]).unwrap_or(&[]);
                 if ada_kembali(baru) {
-                    eprintln!("catatan: di REPL tidak perlu `kembali`; tulis nilainya saja.");
-                    return;
+                    errln!("catatan: di REPL tidak perlu `kembali`; tulis nilainya saja.");
+                    return false;
                 }
                 let cetak_terakhir = total > riwayat
                     && matches!(badan.and_then(|b| b.last()), Some(Stmt::Ekspresi(_)));
                 let peta: Vec<(u32, u32)> = segs.iter().map(|s| (s.mulai, s.n)).collect();
-                cetak_diags(&lunak, &segs, &teks);
+                cetak_semua(&p.peringatan, &p.sumber, segs, teks);
                 let _ = std::io::stdout().flush();
-                let kode = interp::jalan_sesi(&prog, &sema, riwayat, cetak_terakhir, &peta);
+                let kode = self
+                    .keadaan
+                    .jalan(&p.ast, &p.sema, riwayat, cetak_terakhir, &peta);
                 if kode == 0 && total > riwayat {
-                    self.riwayat.push(entri.to_string());
+                    self.riwayat.push(masukan);
                     self.stmts_riwayat = total;
                 }
+                kode == 0
             }
         }
+    }
+
+    fn periksa(&mut self, teks: &str) -> Result<Program, Gagal> {
+        muat_repl(NAMA_BERKAS, teks, &mut self.simpanan)
     }
 
     /// Rakit program kecil: deklarasi, lalu `utama` berisi riwayat dan
@@ -281,7 +378,10 @@ impl Sesi {
     /// ekspresi/kondisional milik masukan sebelumnya. Batas diletakkan *di
     /// antara* potongan, sehingga masukan terakhir tidak diikuti titik koma
     /// buatan yang bisa mengaburkan pesan galat.
-    fn rakit(&self, entri: Option<&str>) -> (String, Vec<Segmen>) {
+    ///
+    /// Masukan yang ditampilkan nilainya dikurung sebagai satu ekspresi.
+    /// Kurungnya di baris sendiri supaya kolom galatnya tidak bergeser.
+    fn rakit(&self, entri: Option<&Masukan>) -> (String, Vec<Segmen>) {
         let mut teks = String::new();
         let mut segs = Vec::new();
         let mut baris = 1u32;
@@ -290,19 +390,19 @@ impl Sesi {
         }
         teks.push_str("fungsi utama() {\n");
         baris += 1;
-        let mut badan_ada = false;
-        for r in &self.riwayat {
-            if badan_ada {
+        for (i, m) in self.riwayat.iter().chain(entri).enumerate() {
+            if i > 0 {
                 tambah_batas(&mut teks, &mut baris);
             }
-            tambah_segmen(&mut teks, &mut segs, &mut baris, r);
-            badan_ada = true;
-        }
-        if let Some(e) = entri {
-            if badan_ada {
-                tambah_batas(&mut teks, &mut baris);
+            if m.nilai {
+                teks.push_str("(\n");
+                baris += 1;
             }
-            tambah_segmen(&mut teks, &mut segs, &mut baris, e);
+            tambah_segmen(&mut teks, &mut segs, &mut baris, &m.teks);
+            if m.nilai {
+                teks.push_str(")\n");
+                baris += 1;
+            }
         }
         teks.push_str("}\n");
         (teks, segs)
@@ -338,7 +438,7 @@ fn coba_deklarasi(entri: &str) -> HasilCoba {
     let h = lex::lentik(entri, NAMA_BERKAS);
     let tampak = matches!(
         h.token.first().map(|(t, _)| t),
-        Some(Tok::Fungsi | Tok::Struk | Tok::Enumerasi | Tok::Jenis | Tok::Luar)
+        Some(Tok::Fungsi | Tok::Struk | Tok::Enumerasi | Tok::Jenis | Tok::Luar | Tok::Impor)
     );
     if diag::ada_galat(&h.diag) {
         return if tampak {
@@ -359,7 +459,8 @@ fn coba_deklarasi(entri: &str) -> HasilCoba {
     let ada = !p.fungsi.is_empty()
         || !p.struk.is_empty()
         || !p.enumerasi.is_empty()
-        || !p.alias.is_empty();
+        || !p.alias.is_empty()
+        || !p.impor.is_empty();
     if ada {
         HasilCoba::Deklarasi(p)
     } else {
@@ -367,24 +468,23 @@ fn coba_deklarasi(entri: &str) -> HasilCoba {
     }
 }
 
-fn urai_periksa(teks: &str) -> Result<(Prog, sema::Sema, Vec<Diagnostik>), Vec<Diagnostik>> {
-    let h = lex::lentik(teks, NAMA_BERKAS);
-    if diag::ada_galat(&h.diag) {
-        return Err(h.diag);
+fn cetak_gagal(g: &Gagal, segs: &[Segmen], teks: &str) {
+    match g {
+        Gagal::Diagnostik { diag, sumber } => cetak_semua(diag, sumber, segs, teks),
+        g => g.laporkan(),
     }
-    let u = parse::urai_mulai_repl(&h.token, NAMA_BERKAS, 1);
-    if diag::ada_galat(&u.diag) {
-        return Err(u.diag);
+}
+
+/// Cetak diagnostik milik masukan maupun milik modul yang diimpor.
+fn cetak_semua(diags: &[Diagnostik], sumber: &PetaSumber, segs: &[Segmen], teks: &str) {
+    for d in diags {
+        let d = std::slice::from_ref(d);
+        if d[0].berkas == NAMA_BERKAS {
+            cetak_diags(d, segs, teks);
+        } else {
+            sumber.cetak(d);
+        }
     }
-    let mut s = sema::periksa(&u.prog, NAMA_BERKAS, false, true);
-    let mut lunak = h.diag;
-    lunak.extend(u.diag);
-    if diag::ada_galat(&s.diag) {
-        lunak.append(&mut s.diag);
-        return Err(lunak);
-    }
-    lunak.append(&mut s.diag);
-    Ok((u.prog, s, lunak))
 }
 
 fn cetak_diags(diags: &[Diagnostik], segs: &[Segmen], teks: &str) {
@@ -413,28 +513,7 @@ fn cetak_diags(diags: &[Diagnostik], segs: &[Segmen], teks: &str) {
 /// menjalankan pernyataan di dalam `utama` sintetis tanpa nilai hasil,
 /// sehingga `kembali` bersarang akan menghentikan sesi secara senyap.
 fn ada_kembali(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|st| match st {
-        Stmt::Kembali(..) => true,
-        Stmt::Jika { maka, lain, .. } => {
-            ada_kembali(&maka.stmts)
-                || lain
-                    .as_ref()
-                    .map(|b| ada_kembali(&b.stmts))
-                    .unwrap_or(false)
-        }
-        Stmt::Selama { badan, .. }
-        | Stmt::UntukRentang { badan, .. }
-        | Stmt::UntukIsi { badan, .. } => ada_kembali(&badan.stmts),
-        Stmt::Cocok { kasus, lainnya, .. } => {
-            kasus.iter().any(|k| ada_kembali(&k.badan.stmts))
-                || lainnya
-                    .as_ref()
-                    .map(|b| ada_kembali(&b.stmts))
-                    .unwrap_or(false)
-        }
-        Stmt::Blok(b) | Stmt::Takaman(b) => ada_kembali(&b.stmts),
-        _ => false,
-    })
+    ada_pernyataan(stmts, &|s| matches!(s, Stmt::Kembali(..)))
 }
 
 /// Benar bila `s` dimulai dengan kata `kata` (bukan sekadar awalan huruf),
@@ -465,6 +544,9 @@ fn ringkas_deklarasi(p: &Prog) -> String {
     for a in &p.alias {
         bagian.push(format!("jenis `{}`", a.nama));
     }
+    for i in &p.impor {
+        bagian.push(format!("modul `{}`", i.nama));
+    }
     bagian.join(", ")
 }
 
@@ -482,70 +564,25 @@ enum StatusKurung {
     TakSah,
 }
 
-/// Pindai `{ ( [` di luar teks, huruf, dan komentar. REPL meminta baris
+/// Hitung `{ ( [` di luar teks, huruf, dan komentar. REPL meminta baris
 /// lanjutan selama hasilnya `Lanjut` atau `LanjutKomentar`.
 fn status_kurung(s: &str) -> StatusKurung {
-    let mut d = 0i32;
-    let mut chars = s.chars().peekable();
-    let mut dalam_teks = false;
-    let mut dalam_huruf = false;
-    let mut dalam_komentar = false;
-    let mut kedalaman_komentar_blok = 0usize;
-    while let Some(c) = chars.next() {
-        if dalam_komentar {
-            if c == '\n' {
-                dalam_komentar = false;
-            }
-            continue;
-        }
-        if kedalaman_komentar_blok > 0 {
-            if c == '/' && chars.peek() == Some(&'*') {
-                chars.next();
-                kedalaman_komentar_blok += 1;
-            } else if c == '*' && chars.peek() == Some(&'/') {
-                chars.next();
-                kedalaman_komentar_blok -= 1;
-            }
-            continue;
-        }
-        if dalam_teks || dalam_huruf {
-            if c == '\n' {
-                return StatusKurung::TakSah;
-            }
-            if c == '\\' {
-                match chars.next() {
-                    None | Some('\n') => return StatusKurung::TakSah,
-                    Some(_) => {}
-                }
-            } else if dalam_teks && c == '"' {
-                dalam_teks = false;
-            } else if dalam_huruf && c == '\'' {
-                dalam_huruf = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => dalam_teks = true,
-            '\'' => dalam_huruf = true,
-            '#' => dalam_komentar = true,
-            '/' if chars.peek() == Some(&'/') => {
-                dalam_komentar = true;
-                chars.next();
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                kedalaman_komentar_blok = 1;
-                chars.next();
-            }
-            '{' | '(' | '[' => d += 1,
-            '}' | ')' | ']' => d -= 1,
-            _ => {}
-        }
-    }
-    if dalam_teks || dalam_huruf {
+    use crate::sintaks::lex::{lentik, Tok};
+    let h = lentik(s, "");
+    let ada = |kode: &[&str]| h.diag.iter().any(|d| kode.contains(&d.kode.as_str()));
+    if ada(&["E0007", "E0008"]) {
         return StatusKurung::TakSah;
     }
-    if kedalaman_komentar_blok > 0 {
+    if ada(&["E0002"]) {
         return StatusKurung::LanjutKomentar;
+    }
+    let mut d = 0i64;
+    for (t, _) in &h.token {
+        match t {
+            Tok::LBrace | Tok::LPar | Tok::LBracket => d += 1,
+            Tok::RBrace | Tok::RPar | Tok::RBracket => d -= 1,
+            _ => {}
+        }
     }
     if d > 0 {
         StatusKurung::Lanjut
@@ -564,6 +601,7 @@ mod tests {
         assert_eq!(status_kurung("jika x { }"), StatusKurung::Selesai);
         assert_eq!(status_kurung("cetak(\"{\")"), StatusKurung::Selesai);
         assert_eq!(status_kurung("cetak(\"a\") // {"), StatusKurung::Selesai);
+        assert_eq!(status_kurung(r#"cetak("{f("(")}")"#), StatusKurung::Selesai);
         assert_eq!(status_kurung("cetak('#')"), StatusKurung::Selesai);
         assert_eq!(status_kurung("untuk i dalam 0..3 {"), StatusKurung::Lanjut);
         assert_eq!(status_kurung("/* { */ 1"), StatusKurung::Selesai);
@@ -585,8 +623,8 @@ mod tests {
     #[test]
     fn kembali_bersarang_terdeteksi() {
         let src = "fungsi utama() { jika benar { kembali } }";
-        let h = crate::lex::lentik(src, "<uji>");
-        let u = crate::parse::urai_mulai(&h.token, "<uji>", 1);
+        let h = crate::sintaks::lex::lentik(src, "<uji>");
+        let u = crate::sintaks::urai::urai_mulai(&h.token, "<uji>", 1);
         assert!(ada_kembali(&u.prog.fungsi[0].badan.stmts));
     }
 }

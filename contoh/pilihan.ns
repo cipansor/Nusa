@@ -1,0 +1,60 @@
+// `jika` dan `cocok` sebagai nilai: hasil cabangnya langsung disimpan,
+// dikembalikan, atau dipakai di tengah ekspresi.
+//
+//   nusa contoh/pilihan.ns
+//   nusa bukti contoh/pilihan.ns     # `batasi` terbukti untuk semua masukan
+
+enumerasi Perintah { Tambah(bil), Kali(bil), Catat(teks), Selesai }
+
+fungsi batasi(n: bil, bawah: bil, atas: bil) -> bil
+    perlu bawah <= atas
+    jamin hasil >= bawah dan hasil <= atas
+{
+    kembali jika n < bawah { bawah } selain jika n > atas { atas } lain { n }
+}
+
+fungsi mutu(nilai: bil) -> teks {
+    kembali jika nilai >= 85 { "A" } selain jika nilai >= 70 { "B" } lain { "C" }
+}
+
+// "tambah 3" menjadi Perintah::Tambah(3); yang tidak dikenal hanya dicatat.
+fungsi baca(baris: teks) -> Perintah {
+    tetap kata = baris.pisah(" ");
+    tetap n = jika panjang(kata) == 2 dan kata[1].bisa_bil() { kata[1] sebagai bil } lain { 0 };
+    kembali jika kata[0] == "tambah" {
+        Perintah::Tambah(n)
+    } selain jika kata[0] == "kali" {
+        Perintah::Kali(n)
+    } selain jika baris == "selesai" {
+        Perintah::Selesai
+    } lain {
+        Perintah::Catat(baris)
+    }
+}
+
+fungsi hitung(program: teks) -> bil {
+    ubah total = 0;
+    untuk baris dalam program.pisah("; ") {
+        total = cocok baca(baris) {
+            kasus Tambah(n) -> total + n,
+            kasus Kali(n) -> total * n,
+            // Sebuah cabang juga boleh melompat, tanpa menghasilkan nilai.
+            kasus Selesai -> henti,
+            kasus Catat(isi) -> {
+                cetak("  catatan: {isi}")
+                lanjut
+            }
+        };
+        cetak("  {baris} -> {total}")
+    }
+    kembali total
+}
+
+fungsi utama() {
+    untuk n dalam [92, 71, 130, -5] {
+        tetap nilai = batasi(n, 0, 100);
+        cetak("{n}: {mutu(nilai)}{jika nilai != n { " (dibatasi menjadi {nilai})" } lain { "" }}")
+    }
+    tetap hasil = hitung("tambah 5; kali 4; diskon anggota; tambah -2; selesai; kali 1000");
+    cetak("hasil: {hasil}, ", jika hasil % 2 == 0 { "genap" } lain { "ganjil" })
+}

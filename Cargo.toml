@@ -17,3 +17,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Penafsir merekursi di tumpukan asli, jadi ukuran bingkai menentukan kedalaman
+# rekursi program Nusa. Tanpa optimasi sama sekali bingkainya ~15 KB per
+# panggilan; tingkat 1 mengecilkannya dan mempercepat suite uji.
+[profile.dev]
+opt-level = 1

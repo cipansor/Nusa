@@ -1,0 +1,52 @@
+// Menyusun teks: potong kalimat menjadi kata, hitung kemunculannya, lalu
+// gabungkan kembali. Semua memori dibebaskan otomatis.
+struk Hitungan { kata: teks, jumlah: bil }
+
+fungsi besar(c: huruf) -> huruf {
+    jika c >= 'a' dan c <= 'z' { kembali (c sebagai bil - 32) sebagai huruf }
+    kembali c
+}
+
+// Potongan `s[a..b]` memakai byte yang sama dengan `s`, tanpa menyalin.
+fungsi judul(s: teks) -> teks {
+    jika panjang(s) == 0 { kembali s }
+    kembali besar(s[0]) + s[1..]
+}
+
+// Isi teks belum tentu bilangan, jadi tanyakan dulu lewat `bisa_bil`.
+fungsi jumlahkan(daftar_angka: teks) -> bil {
+    ubah total = 0;
+    untuk a dalam daftar_angka.pisah(", ") {
+        jika a.bisa_bil() { total += a sebagai bil } lain { cetak("bukan angka: '{a}'") }
+    }
+    kembali total
+}
+
+fungsi utama() {
+    tetap kalimat = "padi menguning, padi merunduk, padi dipanen";
+    tetap kata = kalimat.ganti(",", "").pisah(" ");
+    cetak("{panjang(kata)} kata: {kata.gabung(" | ")}")
+
+    ubah tabel: Daftar<Hitungan> = daftar();
+    untuk k dalam kata {
+        ubah ada = salah;
+        untuk i dalam 0..panjang(tabel) {
+            jika tabel[i].kata == k {
+                tabel[i].jumlah += 1;
+                ada = benar
+            }
+        }
+        jika bukan ada { tabel.tambah(Hitungan { kata: k, jumlah: 1 }) }
+    }
+    untuk h dalam tabel { cetak("{judul(h.kata)}: {h.jumlah}") }
+
+    tetap koma = kalimat.cari(",");
+    cetak("sebelum koma: " + kalimat[..koma])
+
+    tetap panen = jumlahkan("12, 30, gagal, 8");
+    cetak("panen: {panen} karung")
+
+    ubah garis = "";
+    untuk i dalam 1..=5 { garis = "<{garis}{i}>" }
+    cetak(garis)
+}

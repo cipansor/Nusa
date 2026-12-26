@@ -1,0 +1,93 @@
+// Tipe rekursif: rumus hitung sebagai pohon, dan folder di dalam folder.
+// Pohonnya dilepas otomatis saat pemiliknya selesai, sedalam apa pun.
+//
+//   nusa contoh/pohon.ns
+
+// Sebuah rumus memuat rumus lain. `Angka` menjadi ujungnya.
+enumerasi Rumus {
+    Angka(bil),
+    Huruf(teks),
+    Tambah(Rumus, Rumus),
+    Kali(Rumus, Rumus),
+}
+
+fungsi hitung(r: &Rumus, x: bil) -> bil {
+    kembali cocok r {
+        kasus Angka(n) -> n,
+        kasus Huruf(_) -> x,
+        kasus Tambah(a, b) -> hitung(a, x) + hitung(b, x),
+        kasus Kali(a, b) -> hitung(a, x) * hitung(b, x),
+    }
+}
+
+fungsi tampil(r: &Rumus) -> teks {
+    kembali cocok r {
+        kasus Angka(n) -> "{n}",
+        kasus Huruf(s) -> s,
+        kasus Tambah(a, b) -> "({tampil(a)} + {tampil(b)})",
+        kasus Kali(a, b) -> "{tampil(a)} * {tampil(b)}",
+    }
+}
+
+// Buang tambahan nol dan perkalian satu. Bagian yang dipakai lagi dipindahkan
+// ke rumus baru, tidak disalin.
+fungsi sederhanakan(r: Rumus) -> Rumus {
+    tetap r = cocok r {
+        kasus Tambah(a, b) -> Rumus::Tambah(sederhanakan(a), sederhanakan(b)),
+        kasus Kali(a, b) -> Rumus::Kali(sederhanakan(a), sederhanakan(b)),
+        lainnya -> r,
+    }
+    kembali cocok r {
+        kasus Tambah(Angka(0), a) -> a,
+        kasus Tambah(a, Angka(0)) -> a,
+        kasus Kali(Angka(1), a) -> a,
+        kasus Kali(a, Angka(1)) -> a,
+        lainnya -> r,
+    }
+}
+
+struk Folder { nama: teks, ukuran: bil, isi: Daftar<Folder> }
+
+fungsi folder(nama: teks, ukuran: bil) -> Folder {
+    kembali Folder { nama: nama, ukuran: ukuran, isi: daftar() }
+}
+
+fungsi total(f: &Folder) -> bil {
+    ubah n = f.ukuran
+    untuk g dalam f.isi { n += total(g) }
+    kembali n
+}
+
+fungsi cetak_folder(f: &Folder, awalan: teks) {
+    cetak(awalan, f.nama, " (", total(f), ")")
+    untuk g dalam f.isi { cetak_folder(g, awalan + "  ") }
+}
+
+// Ganti ukuran folder bernama `nama`, di mana pun letaknya.
+fungsi atur(f: &ubah Folder, nama: teks, ukuran: bil) {
+    jika f.nama == nama { f.ukuran = ukuran }
+    untuk i dalam 0..f.isi.panjang() { atur(&ubah f.isi[i], nama, ukuran) }
+}
+
+fungsi utama() {
+    // 1 * x * x + (0 + 3)
+    tetap kuadrat = Rumus::Kali(Rumus::Kali(Rumus::Angka(1), Rumus::Huruf("x")), Rumus::Huruf("x"))
+    tetap rumus = Rumus::Tambah(kuadrat, Rumus::Tambah(Rumus::Angka(0), Rumus::Angka(3)))
+    cetak(tampil(&rumus), " = ", hitung(&rumus, 5), " untuk x = 5")
+    tetap ringkas = sederhanakan(rumus)
+    cetak(tampil(&ringkas), " = ", hitung(&ringkas, 5))
+
+    ubah foto = folder("foto", 0)
+    foto.isi.tambah(folder("liburan", 120))
+    foto.isi.tambah(folder("keluarga", 45))
+    ubah rumah = folder("rumah", 1)
+    rumah.isi.tambah(folder("unduhan", 300))
+    rumah.isi.tambah(foto)
+    atur(&ubah rumah, "keluarga", 50)
+    cetak_folder(&rumah, "")
+
+    // `keluarkan` mengambil elemen dari daftarnya, `tukar` menukar letaknya.
+    rumah.isi.tukar(0, 1)
+    tetap lama = rumah.isi.keluarkan()
+    cetak("dibuang: ", lama.nama, ", sisa ", total(&rumah))
+}

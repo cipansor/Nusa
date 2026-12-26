@@ -1,0 +1,82 @@
+// Generik: satu deklarasi untuk banyak tipe, tanpa menulis ulang fungsinya.
+// Kompiler membuat salinan khusus untuk setiap tipe yang dipakai, jadi
+// kecepatannya sama dengan fungsi yang ditulis tangan.
+//
+//   nusa contoh/wadah.ns
+
+enumerasi Mungkin<T> { Ada(T), Tidak }
+
+struk Antrean<T> { isi: Daftar<T>, kepala: bil }
+
+struk Pasangan<A, B> { kunci: A, nilai: B }
+
+fungsi antrean<T>() -> Antrean<T> {
+    kembali Antrean { isi: daftar(), kepala: 0 }
+}
+
+fungsi masuk<T>(a: &ubah Antrean<T>, x: T) {
+    a.isi.tambah(x)
+}
+
+fungsi keluar<T>(a: &ubah Antrean<T>) -> Mungkin<T> {
+    jika a.kepala == a.isi.panjang() { kembali Mungkin::Tidak }
+    a.kepala += 1
+    kembali Mungkin::Ada(a.isi[a.kepala - 1])
+}
+
+// Berlaku untuk tipe apa pun yang dapat dibandingkan dengan `<`.
+fungsi urutkan<T>(d: &ubah Daftar<T>) {
+    untuk i dalam 1..d.panjang() {
+        ubah j = i
+        selama j > 0 dan d[j] < d[j - 1] {
+            tetap t = d[j]
+            d[j] = d[j - 1]
+            d[j - 1] = t
+            j -= 1
+        }
+    }
+}
+
+fungsi jumlah<T>(d: [T]) -> T {
+    ubah total: T = 0
+    untuk x dalam d { total += x }
+    kembali total
+}
+
+fungsi cari<K, V>(peta: &Daftar<Pasangan<K, V>>, kunci: K) -> Mungkin<V> {
+    untuk p dalam peta {
+        jika p.kunci == kunci { kembali Mungkin::Ada(p.nilai) }
+    }
+    kembali Mungkin::Tidak
+}
+
+fungsi atau_bawaan<T>(m: Mungkin<T>, bawaan: T) -> T {
+    kembali cocok m { kasus Ada(x) -> x, kasus Tidak -> bawaan }
+}
+
+fungsi utama() {
+    ubah tugas: Antrean<teks> = antrean()
+    masuk(&ubah tugas, "cuci piring")
+    masuk(&ubah tugas, "siram tanaman")
+    selama benar {
+        cocok keluar(&ubah tugas) {
+            kasus Ada(t) { cetak("kerjakan: {t}") }
+            kasus Tidak { henti }
+        }
+    }
+
+    ubah nama = "dewi,adi,citra,budi".pisah(",")
+    urutkan(&ubah nama)
+    cetak(nama.gabung(" < "))
+    ubah suhu: Daftar<pecah> = daftar()
+    untuk s dalam [31.5, 28.25, 30.0] { suhu.tambah(s) }
+    urutkan(&ubah suhu)
+    cetak("terdingin {suhu[0]}, jumlah {jumlah(&suhu)}, dan {jumlah([1, 2, 3])}")
+
+    ubah harga: Daftar<Pasangan<teks, bil>> = daftar()
+    harga.tambah(Pasangan { kunci: "apel", nilai: 9000 })
+    harga.tambah(Pasangan { kunci: "jeruk", nilai: 7500 })
+    untuk buah dalam ["jeruk", "nanas"] {
+        cetak("{buah}: {atau_bawaan(cari(&harga, buah), 0)}")
+    }
+}

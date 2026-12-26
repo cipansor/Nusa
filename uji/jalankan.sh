@@ -26,13 +26,19 @@ harap_galat() { # nama, kode, perintah...
   fi
 }
 
+# masukan (stdin) sebuah contoh; kosong bila tidak ada berkasnya
+masukan() { # nama-contoh
+  if [ -f "uji/masukan/$1.txt" ]; then echo "uji/masukan/$1.txt"; else echo /dev/null; fi
+}
+
 # keluaran penafsir == keluaran biner == berkas harapan
 harap_sama() { # nama-contoh
   local nama=$1
   local harap="uji/harapan/$nama.txt"
-  "$NUSA" jalan "contoh/$nama.ns" >"$TMP/tafsir.out" 2>"$TMP/tafsir.err"
+  local masuk; masuk=$(masukan "$nama")
+  "$NUSA" jalan "contoh/$nama.ns" <"$masuk" >"$TMP/tafsir.out" 2>"$TMP/tafsir.err"
   local kode_tafsir=$?
-  "$TMP/biner-$nama" >"$TMP/biner.out" 2>&1
+  "$TMP/biner-$nama" <"$masuk" >"$TMP/biner.out" 2>&1
   local kode_biner=$?
   if [ $kode_tafsir -ne 0 ] || [ $kode_biner -ne 0 ]; then
     no "$nama: proses keluar bukan 0"; sed -n '1,4p' "$TMP/tafsir.err" | sed 's/^/        /'; return
@@ -51,12 +57,34 @@ for f in contoh/*.ns; do
   d=$(basename "$f" .ns)
   harap_sukses "periksa $(basename "$f")" "$NUSA" periksa "$f"
   harap_sukses "bangun  $(basename "$f")" "$NUSA" bangun "$f" -o "$TMP/biner-$d"
-  harap_sukses "periksa+tafsir $(basename "$f")" sh -c "'$NUSA' jalan '$f' >/dev/null 2>&1 || [ \$? -eq 1 ]"
+  harap_sukses "periksa+tafsir $(basename "$f")" sh -c "'$NUSA' jalan '$f' <'$(masukan "$d")' >/dev/null 2>&1 || [ \$? -eq 1 ]"
 done
 
 echo "== kesetaraan penafsir dengan hasil kompilasi =="
-for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan; do
+for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan pesanan pilihan wadah pohon robot kata kas lampu catatan toko; do
   harap_sama "$d"
+done
+
+echo "== argumen dan berkas: contoh/catatan.ns =="
+# Urutan perintah yang sama, masing-masing di direktorinya sendiri.
+catatan() { # direktori, perintah...
+  local d=$1; shift
+  mkdir "$TMP/$d"
+  (
+    cd "$TMP/$d" || exit 1
+    "$@" lihat; "$@" tambah "beli beras"; "$@" tambah "bayar listrik, air"
+    "$@" tambah ""; "$@" lihat; "$@" selesai 2; "$@" selesai 9; echo "kode $?"
+    "$@" selesai dua; "$@" lihat; "$@" selesai 1; "$@" selesai 1; "$@" lihat
+    echo "isi: $(wc -c <catatan.txt | tr -d ' ')"
+  ) >"$TMP/$d.out" 2>&1
+}
+AKAR=$PWD
+case $NUSA in /*) NUSA_PENUH=$NUSA ;; *) NUSA_PENUH=$AKAR/$NUSA ;; esac
+catatan catatan-tafsir "$NUSA_PENUH" jalan "$AKAR/contoh/catatan.ns"
+catatan catatan-biner "$TMP/biner-catatan"
+for d in catatan-tafsir catatan-biner; do
+  if diff "uji/harapan/catatan-sesi.txt" "$TMP/$d.out" >"$TMP/beda"; then ok "$d == harapan"
+  else no "$d ≠ harapan"; sed -n '1,8p' "$TMP/beda" | sed 's/^/        /'; fi
 done
 
 echo "== unit kecil: bilangan, tipe sempit, teks, kontrol =="
@@ -164,7 +192,7 @@ harap_galat "tipe tidak cocok"       E0327 "$NUSA" periksa uji/tolak/tipe.ns
 harap_galat "pinjaman keluar fungsi" E0371 "$NUSA" periksa uji/tolak/pinjaman_keluar.ns
 harap_galat "jalur tanpa kembali"    E0211 "$NUSA" periksa uji/tolak/tanpa_kembali.ns
 harap_galat "daftar tanpa tipe"      E0358 "$NUSA" periksa uji/tolak/kosong.ns
-harap_galat "Daftar bersarang"       E0203 "$NUSA" periksa uji/tolak/bersarang.ns
+harap_galat "elemen dipindah lewat []" E0377 "$NUSA" periksa uji/tolak/bersarang.ns
 harap_galat "penafsir pun menolak"   E0320 "$NUSA" jalan uji/tolak/pindah.ns
 
 echo

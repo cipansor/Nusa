@@ -1,0 +1,81 @@
+// Mengganti nilai utuh lewat pinjaman: di dalam fungsi, `x: &ubah T` dibaca
+// dan ditulis seperti variabel biasa bertipe `T`, dan pemanggilnya ikut
+// melihat perubahannya.
+//
+//   nusa contoh/lampu.ns
+
+enumerasi Lampu {
+    Hijau(bil),        // sisa detik
+    Kuning(bil),
+    Merah(bil),
+    Rusak(teks),
+}
+
+struk Simpang { utara: Lampu, timur: Lampu, catatan: Daftar<teks> }
+
+fungsi naikkan(x: &ubah bil) {
+    x = x + 1
+}
+
+fungsi tukar(a: &ubah Lampu, b: &ubah Lampu) {
+    tetap lama = a;
+    a = b;
+    b = lama
+}
+
+// Lampu berikutnya menggantikan yang lama, di tempat yang sama.
+fungsi detik(l: &ubah Lampu, ganti: &ubah bil) {
+    tetap lama = l;
+    l = cocok lama {
+        kasus Hijau(n) -> jika n > 1 { Lampu::Hijau(n - 1) } lain { Lampu::Kuning(1) },
+        kasus Kuning(_) -> Lampu::Merah(3),
+        kasus Merah(n) -> jika n > 1 { Lampu::Merah(n - 1) } lain { Lampu::Hijau(2) },
+        kasus Rusak(_) -> lama,
+    };
+    jika l sebagai teks != lama sebagai teks { naikkan(ganti) }
+}
+
+// Muatan juga dapat diganti di tempatnya, termasuk angka dan teks.
+fungsi tunda(l: &ubah Lampu, n: bil) {
+    cocok l {
+        kasus Hijau(sisa) { sisa += n }
+        kasus Merah(sisa) { sisa = sisa * 2 + n }
+        kasus Rusak(sebab) { sebab += ", masih diperbaiki" }
+        kasus Kuning { }
+    }
+}
+
+// `Daftar` tidak disalin: isinya keluar dulu, lalu yang baru dimasukkan.
+fungsi ambil_catatan(c: &ubah Daftar<teks>) -> Daftar<teks> {
+    tetap lama = c;
+    c = daftar();
+    kembali lama
+}
+
+fungsi tera(l: &Lampu) -> teks {
+    kembali cocok l {
+        kasus Hijau(n) -> "hijau {n}",
+        kasus Kuning(n) -> "kuning {n}",
+        kasus Merah(n) -> "merah {n}",
+        kasus Rusak(s) -> "rusak ({s})",
+    }
+}
+
+fungsi utama() {
+    ubah s = Simpang { utara: Lampu::Hijau(2), timur: Lampu::Merah(2), catatan: daftar() };
+    ubah ganti = 0;
+    untuk t dalam 1..=5 {
+        detik(&ubah s.utara, &ubah ganti);
+        detik(&ubah s.timur, &ubah ganti);
+        s.catatan.tambah("detik {t}: {tera(&s.utara)} | {tera(&s.timur)}");
+    }
+    untuk baris dalam ambil_catatan(&ubah s.catatan) { cetak(baris) }
+    cetak("berganti {ganti} kali, sisa catatan {panjang(s.catatan)}");
+
+    tukar(&ubah s.utara, &ubah s.timur);
+    tunda(&ubah s.utara, 5);
+    s.timur = Lampu::Rusak("kabel putus");
+    tunda(&ubah s.timur, 5);
+    detik(&ubah s.timur, &ubah ganti);
+    cetak("{tera(&s.utara)} | {tera(&s.timur)}")
+}

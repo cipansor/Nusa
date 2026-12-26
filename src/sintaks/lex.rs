@@ -1,7 +1,7 @@
 //! Pelentik (lexer) bahasa NUSA.
 
-use crate::ast::Span;
 use crate::diag::Diagnostik;
+use crate::sintaks::ast::Span;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -256,9 +256,121 @@ pub fn kata_kunci(kata: &str) -> Option<Tok> {
         .map(|(_, t)| t.clone())
 }
 
+/// Benar bila `s` dapat ditulis sebagai nama: bukan kata kunci.
+pub fn nama_sah(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.first()
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        && KATA_KUNCI.iter().all(|(k, _)| *k != s)
+}
+
+/// `tok` berasal dari sebuah kata kunci.
+pub fn dari_kata_kunci(tok: &Tok) -> bool {
+    KATA_KUNCI.iter().any(|(_, t)| t == tok)
+}
+
+/// Sebutan kata kunci `tok` seperti ditulis di sumber: `syarat` dan `perlu`
+/// adalah token yang sama, jadi panjangnya yang membedakan.
+pub fn ejaan(tok: &Tok, panjang: u32) -> String {
+    let baku = tok.sebutan();
+    let mut calon = KATA_KUNCI
+        .iter()
+        .filter(|(k, t)| t == tok && k.len() == panjang as usize);
+    match (calon.next(), calon.next()) {
+        (Some((k, _)), None) if format!("`{k}`") != baku => format!("`{k}` (sama dengan {baku})"),
+        (Some(_), Some(_)) => format!("singkatan {baku}"),
+        _ => baku,
+    }
+}
+
 pub struct HasilLentik {
     pub token: Vec<(Tok, Span)>,
     pub diag: Vec<Diagnostik>,
+}
+
+/// Interpolasi di dalam interpolasi, paling dalam sekian tingkat. Tiap tingkat
+/// membaca ulang isinya, jadi batas ini juga menjaga lexer tetap linear.
+pub(super) const SARANG_INTERPOLASI_MAKS: u32 = 8;
+
+/// Indeks `}` yang menutup `{` di `buka`, atau `None` bila tidak ada.
+///
+/// `sumber`: `k` adalah berkas sumber, bukan isi literal yang escape-nya sudah
+/// diuraikan. Di sana pencarian berhenti di akhir baris, dan `{` yang langsung
+/// diikuti `"` dianggap tidak ditutup: `"{" + x + "}"` adalah dua literal,
+/// bukan satu literal dengan interpolasi `" + x + "`.
+pub(super) fn tutup_interpolasi(
+    k: &[char],
+    buka: usize,
+    sumber: bool,
+    tingkat: u32,
+) -> Option<usize> {
+    let mut j = buka + 1;
+    if sumber && k[j..].iter().find(|c| **c != ' ') == Some(&'"') {
+        return None;
+    }
+    let mut dalam = 1u32;
+    loop {
+        match *k.get(j)? {
+            '\n' if sumber => return None,
+            '{' => dalam += 1,
+            '}' => {
+                dalam -= 1;
+                if dalam == 0 {
+                    return Some(j);
+                }
+            }
+            '"' => {
+                j = tutup_teks(k, j + 1, sumber, tingkat)?;
+                continue;
+            }
+            // Literal bersarang yang kutipnya ditulis `\"`.
+            '\\' if k.get(j + 1) == Some(&'"') => {
+                j += 2;
+                loop {
+                    match *k.get(j)? {
+                        '\\' if k.get(j + 1) == Some(&'"') => break,
+                        '\\' => j += 2,
+                        '"' | '\n' if sumber => return None,
+                        _ => j += 1,
+                    }
+                }
+                j += 2;
+                continue;
+            }
+            '\\' => {
+                j += 2;
+                continue;
+            }
+            '\'' => {
+                j += 1;
+                loop {
+                    match *k.get(j)? {
+                        '\\' => j += 2,
+                        '\n' if sumber => return None,
+                        '\'' => break,
+                        _ => j += 1,
+                    }
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+}
+
+/// Indeks sesudah `"` yang menutup literal bersarang yang isinya mulai di `j`.
+fn tutup_teks(k: &[char], mut j: usize, sumber: bool, tingkat: u32) -> Option<usize> {
+    loop {
+        match *k.get(j)? {
+            '\n' if sumber => return None,
+            '\\' => j += 2,
+            '"' => return Some(j + 1),
+            '{' if k.get(j + 1) == Some(&'{') => j += 2,
+            '{' => j = tutup_interpolasi(k, j, sumber, tingkat.checked_sub(1)?)? + 1,
+            _ => j += 1,
+        }
+    }
 }
 
 pub fn lentik(sumber: &str, nama_berkas: &str) -> HasilLentik {
@@ -268,6 +380,9 @@ pub fn lentik(sumber: &str, nama_berkas: &str) -> HasilLentik {
     let mut kol = 1u32;
     let mut token = Vec::new();
     let mut diag = Vec::new();
+    // Baris yang memuat `{` tanpa penutup: sisa barisnya tidak dicari lagi,
+    // supaya sebaris penuh `{` tidak dipindai berulang.
+    let mut baris_gagal = 0u32;
 
     macro_rules! maju {
         () => {{
@@ -516,8 +631,37 @@ pub fn lentik(sumber: &str, nama_berkas: &str) -> HasilLentik {
             let mut isi = String::new();
             let awal_kol = mulai.kol;
             let mut tutup = false;
+            // Indeks `}` penutup interpolasi yang sedang dibaca.
+            let mut ujung = 0;
             while i < karakter.len() {
                 let ch = karakter[i];
+                if i < ujung {
+                    // Di dalam `{...}` literal bersarang boleh memakai kutip
+                    // biasa; isinya disalin apa adanya untuk dibaca ulang
+                    // bersama ekspresinya.
+                    let akhir = match ch {
+                        '"' => tutup_teks(&karakter, i + 1, true, SARANG_INTERPOLASI_MAKS),
+                        '\'' if lihat!(1) == Some('"') && lihat!(2) == Some('\'') => Some(i + 3),
+                        _ => None,
+                    };
+                    if let Some(akhir) = akhir {
+                        while i < akhir {
+                            isi.push(maju!());
+                        }
+                        continue;
+                    }
+                } else if ch == '{' {
+                    if lihat!(1) == Some('{') {
+                        isi.push(maju!());
+                    } else if baris_gagal != baris {
+                        match tutup_interpolasi(&karakter, i, true, SARANG_INTERPOLASI_MAKS) {
+                            Some(u) => ujung = u,
+                            None => baris_gagal = baris,
+                        }
+                    }
+                    isi.push(maju!());
+                    continue;
+                }
                 if ch == '"' {
                     maju!();
                     tutup = true;
