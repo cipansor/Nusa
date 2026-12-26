@@ -176,6 +176,32 @@ impl<'a> Mesin<'a> {
                 isi.remove(i as usize);
                 Ok(Nilai::Kosong)
             }
+            Bawaan::Keluarkan { sel, indeks, baris } => {
+                let c = self.sel_argumen(sel)?;
+                let i = match indeks {
+                    Some(i) => Some(self.eks_i(i)?),
+                    None => None,
+                };
+                let d = self.sel_daftar(&c, "keluarkan")?;
+                let mut isi = self.isi_ubah(&d)?;
+                let i = i.unwrap_or(isi.len() as i64 - 1);
+                if i < 0 || i as u64 >= isi.len() as u64 {
+                    return Err(self.pelanggaran(2, *baris));
+                }
+                Ok(isi.remove(i as usize))
+            }
+            Bawaan::Tukar { sel, i, j, baris } => {
+                let c = self.sel_argumen(sel)?;
+                let (i, j) = (self.eks_i(i)?, self.eks_i(j)?);
+                let d = self.sel_daftar(&c, "tukar")?;
+                let mut isi = self.isi_ubah(&d)?;
+                let sah = |i: i64| i >= 0 && (i as u64) < isi.len() as u64;
+                if !sah(i) || !sah(j) {
+                    return Err(self.pelanggaran(2, *baris));
+                }
+                isi.swap(i as usize, j as usize);
+                Ok(Nilai::Kosong)
+            }
             Bawaan::Pustaka {
                 fungsi,
                 penerima,

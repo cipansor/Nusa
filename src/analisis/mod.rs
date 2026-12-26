@@ -21,6 +21,7 @@ mod panggilan;
 mod percabangan;
 mod pernyataan;
 pub mod pola;
+mod rekursif;
 
 use alur::{alur_blok, alur_stmt, selalu_kembali};
 use deklarasi::{mengandung_pinjaman, mengandung_ref_ubah, nama_tipe};
@@ -201,6 +202,8 @@ pub struct Sema {
     /// semua medannya, dan struk bersarang berbentuk DAG eksponensial.
     /// Dikosongkan setiap kali deklarasi tipe bertambah.
     memo_sifat: std::sync::Mutex<HashMap<String, [Option<bool>; 2]>>,
+    /// Tipe yang saling memuat, lihat [`Sema::dikotakkan`].
+    memo_komponen: std::sync::Mutex<rekursif::Komponen>,
     /// Memo (ukuran, perataan) struk dan enumerasi dalam byte.
     memo_ukuran: std::sync::Mutex<HashMap<String, (u64, u64)>>,
 }
@@ -248,8 +251,9 @@ impl Pinjaman {
     }
 }
 
-/// `akar` dengan jalurnya untuk pesan galat: `s.d`, `a[]`, `a[].x`.
+/// `akar` dengan jalurnya untuk pesan galat: `s.d`, `a[…]`, `a[…].x`.
 fn sebutan_tempat(akar: &str, jalur: &str) -> String {
+    let jalur = jalur.replace("[]", "[…]");
     if jalur.is_empty() || jalur.starts_with('[') {
         format!("{}{}", akar, jalur)
     } else {
@@ -471,6 +475,7 @@ pub fn periksa(
         sisa_pola: pola::ANGGARAN_PROGRAM,
         baca_lewat: HashSet::new(),
         memo_sifat: Default::default(),
+        memo_komponen: Default::default(),
         memo_ukuran: Default::default(),
     };
     s.daftar_deklarasi(prog, berkas);
@@ -681,7 +686,8 @@ impl Pemeriksa<'_> {
         if harap == dapat {
             return true;
         }
-        matches!((harap, dapat), (Ty::Irisan(a), Ty::Array(b, _)) if a == b)
+        // Larik yang isinya tidak dapat disalin harus dipinjam: `f(&a)`.
+        matches!((harap, dapat), (Ty::Irisan(a), Ty::Array(b, _)) if a == b && self.s.boleh_salin(a))
             || matches!((harap, dapat), (Ty::Irisan(a), Ty::Irisan(b)) if a == b)
     }
 

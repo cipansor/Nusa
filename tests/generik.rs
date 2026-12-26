@@ -493,17 +493,25 @@ fn galat_generik_jelas_dan_tunggal() {
         ),
         (
             "medan_salah",
-            "struk D<T> { d: Daftar<Daftar<T>> }\nstruk E<T> { d: D<T> }\nfungsi f<T>(x: E<T>, y: D<bil>) { }\nfungsi g(x: E<bil>, y: D<bil>) { f(x, y) }\nfungsi utama() { }",
-            "E0203",
+            "struk D<T> { d: Daftar<[T]> }\nstruk E<T> { d: D<T> }\nfungsi f<T>(x: E<T>, y: D<bil>) { }\nfungsi g(x: E<bil>, y: D<bil>) { f(x, y) }\nfungsi utama() { }",
+            "E0372",
             1,
-            &["daftar bersarang belum didukung"],
+            &["medan `d` tidak boleh menyimpan pinjaman atau irisan"],
         ),
         (
             "medan_untuk_isi",
-            "struk D<T> { d: Daftar<T> }\nfungsi f(x: Kotak<D<Kotak<D<bil>>>>) { }\nfungsi utama() { }",
+            "struk D<T> { d: [T; 900000] }\nfungsi f(x: Kotak<D<Kotak<teks>>>) { }\nfungsi utama() { }",
             "E0203",
             2,
-            &["medan `d` di `D`: `Daftar<T>` tidak boleh berisi `Kotak<D<bil>>`"],
+            &["medan `d` di `D`: ukurannya 21 MiB"],
+        ),
+        // Isi yang tidak dapat disalin: hanya badan yang menyalinnya ditolak.
+        (
+            "isi_elemen",
+            "fungsi awal<T>(d: &Daftar<T>) -> T { kembali d[0] }\nfungsi utama() {\n    ubah a: Daftar<bil> = daftar(); a.tambah(1); cetak(awal(&a));\n    ubah b: Daftar<Daftar<bil>> = daftar(); tetap c = awal(&b);\n}",
+            "E0412",
+            4,
+            &["`awal` tidak dapat dipakai untuk `T` = `Daftar<bil>`: elemen `d`"],
         ),
         (
             "besar",

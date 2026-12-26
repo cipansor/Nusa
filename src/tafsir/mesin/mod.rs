@@ -93,11 +93,6 @@ fn alamat_tumpukan() -> usize {
 
 const PESAN_PINJAM: &str = "nilai sedang dipakai di tempat lain (akses ganda)";
 
-struct Terurai {
-    akar: Sel,
-    proyeksi: Vec<Proyeksi>,
-}
-
 pub(crate) struct Mesin<'a> {
     kode: &'a Kode,
     sema: &'a Sema,
@@ -227,7 +222,7 @@ impl<'a> Mesin<'a> {
                 if let S::Ekspresi { e, ty } = st {
                     let v = self.eks(e)?;
                     if *ty != Ty::Kosong {
-                        let s = self.sajian_repl(&v, ty)?;
+                        let s = self.sajian_repl(&v, ty, 0)?;
                         self.keluar.tulis(s.as_bytes());
                         self.keluar.tulis(b"\n");
                         self.keluar.selesai_satu();
@@ -395,7 +390,7 @@ impl<'a> Mesin<'a> {
 
     fn ikut_satu(&self, v: Nilai) -> Hasil<Nilai> {
         Ok(match v {
-            Nilai::Ref(d) => self.pinjam(&d)?.clone(),
+            Nilai::Ref(d) | Nilai::Kotak(d) => self.pinjam(&d)?.clone(),
             Nilai::RefTempat(t) => self.baca_ref(&t, 0).unwrap_or(Nilai::Kosong),
             lain => lain,
         })
@@ -408,7 +403,7 @@ impl<'a> Mesin<'a> {
     fn ikut_ref(&self, mut v: Nilai) -> Hasil<Nilai> {
         for _ in 0..64 {
             match v {
-                Nilai::Ref(_) | Nilai::RefTempat(_) => v = self.ikut_satu(v)?,
+                Nilai::Ref(_) | Nilai::RefTempat(_) | Nilai::Kotak(_) => v = self.ikut_satu(v)?,
                 lain => return Ok(lain),
             }
         }
@@ -515,9 +510,14 @@ impl<'a> Mesin<'a> {
     // ---- aritmetika ------------------------------------------------------
 
     /// Seperti `cetak`, tetapi juga menampilkan larik, irisan, `Daftar<T>`,
-    /// dan struk; teks dan huruf diberi tanda kutip.
-    fn sajian_repl(&self, v: &Nilai, ty: &Ty) -> Hasil<String> {
+    /// dan struk; teks dan huruf diberi tanda kutip. Isi yang bersarang terlalu
+    /// dalam (senarai panjang) disingkat menjadi `…`.
+    fn sajian_repl(&self, v: &Nilai, ty: &Ty, sarang: u32) -> Hasil<String> {
         let v = self.baca(v)?;
+        if sarang > 32 && bertingkat(&v) {
+            return Ok("…".into());
+        }
+        let sarang = sarang + 1;
         let ty = match ty {
             Ty::Ref { dalam, .. } => dalam,
             t => t,
@@ -536,8 +536,10 @@ impl<'a> Mesin<'a> {
             }
             (Nilai::Daftar(d), Ty::Daftar(elem)) | (Nilai::Larik(d), Ty::Array(elem, _)) => {
                 let isi = self.isi(d)?.clone();
-                let bagian: Hasil<Vec<String>> =
-                    isi.iter().map(|x| self.sajian_repl(x, elem)).collect();
+                let bagian: Hasil<Vec<String>> = isi
+                    .iter()
+                    .map(|x| self.sajian_repl(x, elem, sarang))
+                    .collect();
                 format!("[{}]", bagian?.join(", "))
             }
             (
@@ -553,7 +555,7 @@ impl<'a> Mesin<'a> {
                     .iter()
                     .skip(*mulai)
                     .take(*panjang)
-                    .map(|x| self.sajian_repl(x, elem))
+                    .map(|x| self.sajian_repl(x, elem, sarang))
                     .collect();
                 format!("[{}]", bagian?.join(", "))
             }
@@ -576,7 +578,7 @@ impl<'a> Mesin<'a> {
                         let bagian: Hasil<Vec<String>> = m
                             .iter()
                             .zip(tipe)
-                            .map(|(x, t)| self.sajian_repl(x, t))
+                            .map(|(x, t)| self.sajian_repl(x, t, sarang))
                             .collect();
                         format!("{}({})", vn, bagian?.join(", "))
                     }
@@ -588,7 +590,7 @@ impl<'a> Mesin<'a> {
                     let mut bagian = Vec::with_capacity(info.medan.len());
                     for (i, (n, t)) in info.medan.iter().enumerate() {
                         let x = medan.get(i).cloned().unwrap_or(Nilai::Kosong);
-                        bagian.push(format!("{}: {}", n, self.sajian_repl(&x, t)?));
+                        bagian.push(format!("{}: {}", n, self.sajian_repl(&x, t, sarang)?));
                     }
                     format!("{} {{ {} }}", nama, bagian.join(", "))
                 }
@@ -598,5 +600,15 @@ impl<'a> Mesin<'a> {
             (Nilai::Bulat(n), _) => n.to_string(),
             _ => String::new(),
         })
+    }
+}
+
+/// Nilai yang tersusun dari nilai lain.
+fn bertingkat(v: &Nilai) -> bool {
+    match v {
+        Nilai::Varian { muatan, .. } => muatan.is_some(),
+        Nilai::Struk { .. } => true,
+        Nilai::Larik(d) | Nilai::Daftar(d) => d.try_borrow().is_ok_and(|d| !d.is_empty()),
+        _ => false,
     }
 }

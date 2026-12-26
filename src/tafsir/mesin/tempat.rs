@@ -3,6 +3,11 @@
 
 use super::*;
 
+/// Jalur yang lebih panjang dari ini dimulai lagi dari `Daftar` yang
+/// dilewatinya, supaya rujukan ke simpul yang dalam di sebuah pohon tidak
+/// menyimpan jalur dari akarnya.
+const JALUR_PANJANG: usize = 4;
+
 impl<'a> Mesin<'a> {
     pub(super) fn medan_idx(&self, struk: &str, medan: &str) -> Option<usize> {
         self.sema
@@ -14,7 +19,9 @@ impl<'a> Mesin<'a> {
     pub(super) fn nilai_p(&mut self, p: &P) -> Hasil<Nilai> {
         match &p.jenis {
             JenisP::Var(s) => self.baca_var(*s),
-            JenisP::Medan { dasar, idx, nama } => {
+            JenisP::Medan {
+                dasar, idx, nama, ..
+            } => {
                 // Jalur cepat: medan langsung dari variabel struk.
                 if let (JenisP::Var(s), Some(i)) = (&dasar.jenis, idx) {
                     match self.slot(*s)? {
@@ -54,14 +61,7 @@ impl<'a> Mesin<'a> {
                 // Elemen `Daftar` pun aman dirujuk: daftarnya terkunci
                 // selama dipinjam, jadi elemennya tidak berpindah.
                 if let Some(t) = self.urai_tulis(dasar)? {
-                    return Ok(if t.proyeksi.is_empty() {
-                        Nilai::Ref(t.akar)
-                    } else {
-                        Nilai::RefTempat(TempatRef {
-                            akar: t.akar,
-                            proyeksi: t.proyeksi,
-                        })
-                    });
+                    return Ok(t.rujukan());
                 }
                 let s = self.sel_argumen(dasar)?;
                 Ok(Nilai::Ref(s))
@@ -107,7 +107,7 @@ impl<'a> Mesin<'a> {
         let i = self.eks_i(indeks)?;
         // Baca ulang setelah indeks dievaluasi: indeks boleh memutasi wadah.
         let w = match (tempat, w) {
-            (Some(t), _) => self.baca_terurai(&t, baris)?,
+            (Some(t), _) => self.baca_ref(&t, baris)?,
             (None, Some(Nilai::RefTempat(t))) => self.baca_ref(&t, baris)?,
             (None, Some(w)) => w,
             (None, None) => Nilai::Kosong,
@@ -125,7 +125,7 @@ impl<'a> Mesin<'a> {
                     let idx = self.batas(i, isi.len(), baris)?;
                     return Ok(isi.get(idx).cloned().unwrap_or(Nilai::Kosong));
                 }
-                Nilai::Ref(_) | Nilai::RefTempat(_) => {}
+                Nilai::Ref(_) | Nilai::RefTempat(_) | Nilai::Kotak(_) => {}
                 lain => return self.unsur(lain, i, baris),
             }
         }
@@ -194,33 +194,41 @@ impl<'a> Mesin<'a> {
 
     /// Uraikan tempat stabil menjadi akar dan proyeksi yang sudah
     /// dievaluasi, sehingga pembacaan ulang tidak menjalankan indeks lagi.
-    pub(super) fn urai_tempat(&mut self, p: &P) -> Hasil<Option<Terurai>> {
+    pub(super) fn urai_tempat(&mut self, p: &P) -> Hasil<Option<TempatRef>> {
         self.urai(p, false)
     }
 
     /// Seperti `urai_tempat`, tetapi juga untuk tempat tak stabil (elemen
     /// `Daftar`): aman untuk penulisan seketika dan untuk peminjaman, karena
     /// daftarnya tidak dapat berubah panjang sementara itu.
-    pub(super) fn urai_tulis(&mut self, p: &P) -> Hasil<Option<Terurai>> {
+    pub(super) fn urai_tulis(&mut self, p: &P) -> Hasil<Option<TempatRef>> {
         self.urai(p, true)
     }
 
-    pub(super) fn urai(&mut self, p: &P, tulis: bool) -> Hasil<Option<Terurai>> {
+    pub(super) fn urai(&mut self, p: &P, tulis: bool) -> Hasil<Option<TempatRef>> {
         if !p.stabil && !tulis {
             return Ok(None);
         }
         match &p.jenis {
-            JenisP::Var(s) => Ok(Some(Terurai {
+            JenisP::Var(s) => Ok(Some(TempatRef {
                 akar: self.sel_var(*s)?,
                 proyeksi: Vec::new(),
             })),
-            JenisP::Medan { dasar, idx, .. } => {
+            JenisP::Medan {
+                dasar,
+                idx,
+                rujukan,
+                ..
+            } => {
                 let Some(mut t) = self.urai(dasar, tulis)? else {
                     return Ok(None);
                 };
                 let Some(i) = idx else {
                     return Ok(None);
                 };
+                if *rujukan {
+                    self.tembus(&mut t)?;
+                }
                 t.proyeksi.push(Proyeksi::Medan(*i));
                 Ok(Some(t))
             }
@@ -229,15 +237,26 @@ impl<'a> Mesin<'a> {
                 dasar,
                 indeks,
                 baris_indeks,
+                rujukan,
                 ..
             } => {
                 let Some(mut t) = self.urai(dasar, tulis)? else {
                     return Ok(None);
                 };
                 let i = self.eks_i(indeks)?;
-                let wadah = self.baca_terurai(&t, *baris_indeks)?;
+                if *rujukan {
+                    self.tembus(&mut t)?;
+                }
+                let wadah = self.baca_ref(&t, *baris_indeks)?;
                 let n = self.panjang(&wadah)?.max(0) as usize;
                 self.batas(i, n, *baris_indeks)?;
+                if t.proyeksi.len() >= JALUR_PANJANG && matches!(wadah, Nilai::Daftar(_)) {
+                    // Pegangan daftarnya cukup: isinya dipakai bersama.
+                    t = TempatRef {
+                        akar: sel(wadah),
+                        proyeksi: Vec::with_capacity(1),
+                    };
+                }
                 t.proyeksi.push(Proyeksi::Indeks(i));
                 Ok(Some(t))
             }
@@ -245,10 +264,34 @@ impl<'a> Mesin<'a> {
         }
     }
 
-    pub(super) fn baca_terurai(&self, t: &Terurai, baris: u32) -> Hasil<Nilai> {
-        let v = self.baca_sel(&t.akar)?;
-        let v = self.baca_proyeksi_dalam(v, &t.proyeksi, baris)?;
-        self.ikut_ref(v)
+    /// Bila tempat `t` berisi rujukan, lanjutkan ke tujuannya. Tanpa ini
+    /// rujukan menunjuk rujukan lain, dan fungsi rekursif yang meminjam bagian
+    /// dari parameternya membentuk rantai sepanjang kedalamannya.
+    fn tembus(&self, t: &mut TempatRef) -> Hasil<()> {
+        let mut v = match t.proyeksi.is_empty() {
+            true => self.pinjam(&t.akar)?.clone(),
+            false => {
+                let akar = self.baca_sel(&t.akar)?;
+                self.baca_proyeksi_dalam(akar, &t.proyeksi, 0)?
+            }
+        };
+        loop {
+            v = match v {
+                Nilai::Ref(d) => {
+                    let isi = self.pinjam(&d)?.clone();
+                    *t = TempatRef {
+                        akar: d,
+                        proyeksi: Vec::new(),
+                    };
+                    isi
+                }
+                Nilai::RefTempat(r) => {
+                    *t = r;
+                    return Ok(());
+                }
+                _ => return Ok(()),
+            }
+        }
     }
 
     pub(super) fn baca_ref(&self, t: &TempatRef, baris: u32) -> Hasil<Nilai> {
@@ -302,10 +345,7 @@ impl<'a> Mesin<'a> {
                         let v = self.baca_proyeksi_dalam(akar, &t.proyeksi, 0)?;
                         Ok(match v {
                             Nilai::Ref(_) | Nilai::RefTempat(_) => v,
-                            _ => Nilai::RefTempat(TempatRef {
-                                akar: t.akar,
-                                proyeksi: t.proyeksi,
-                            }),
+                            _ => Nilai::RefTempat(t),
                         })
                     }
                     None => self.nilai_p(p),
@@ -321,13 +361,10 @@ impl<'a> Mesin<'a> {
         match &p.jenis {
             JenisP::Alamat(dasar) => {
                 if let Some(t) = self.urai_tulis(dasar)? {
-                    if !t.proyeksi.is_empty() {
-                        return Ok(sel(Nilai::RefTempat(TempatRef {
-                            akar: t.akar,
-                            proyeksi: t.proyeksi,
-                        })));
-                    }
-                    return Ok(t.akar);
+                    return Ok(match t.proyeksi.is_empty() {
+                        true => t.akar,
+                        false => sel(Nilai::RefTempat(t)),
+                    });
                 }
                 match &dasar.jenis {
                     JenisP::Var(s) => self.sel_var(*s),
@@ -359,7 +396,7 @@ impl<'a> Mesin<'a> {
         let Some((p, sisa)) = proyeksi.split_first() else {
             return match t {
                 // Rujukan tidak pernah diganti: yang ditulis isinya.
-                Nilai::Ref(s) => {
+                Nilai::Ref(s) | Nilai::Kotak(s) => {
                     let s = s.clone();
                     let mut dalam = self.pinjam_ubah(&s)?;
                     self.tulis_di(&mut dalam, proyeksi, v, baris)
@@ -372,7 +409,7 @@ impl<'a> Mesin<'a> {
             };
         };
         let (data, mulai, i, panjang) = match (&mut *t, p) {
-            (Nilai::Ref(s), _) => {
+            (Nilai::Ref(s) | Nilai::Kotak(s), _) => {
                 let s = s.clone();
                 let mut dalam = self.pinjam_ubah(&s)?;
                 return self.tulis_di(&mut dalam, proyeksi, v, baris);

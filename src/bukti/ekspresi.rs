@@ -833,7 +833,7 @@ impl Vc<'_> {
                     for a in args {
                         self.eks(a, j);
                     }
-                    if matches!(kanonik, "sisip" | "hapus") {
+                    if matches!(kanonik, "sisip" | "hapus" | "keluarkan" | "tukar") {
                         self.lewat.get_or_insert_with(|| {
                             format!("`{}` pada `Daftar` belum dimodelkan oleh verifier", kanonik)
                         });

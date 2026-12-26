@@ -1332,7 +1332,7 @@ fn rantai_generik_panjang_tetap_linear() {
         .map(|i| format!("struk S{i}<T> {{ a: S{}<T> }}\n", i + 1))
         .collect();
     let s = format!(
-        "{rantai}struk S{n}<T> {{ a: T, b: Daftar<T> }}\nfungsi f(x: S0<Daftar<bil>>) {{ }}\nfungsi utama() {{ }}\n"
+        "{rantai}struk S{n}<T> {{ a: T, b: [T; 700000] }}\nfungsi f(x: S0<teks>) {{ }}\nfungsi utama() {{ }}\n"
     );
     let f = tulis("rantai_generik.ns", &s);
     let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
@@ -1357,4 +1357,106 @@ fn rantai_generik_panjang_tetap_linear() {
         galat(&o)
     );
     assert!(t < BATAS, "{t:?}");
+}
+
+/// Ribuan tipe yang saling memuat dalam satu lingkaran, dan satu enumerasi
+/// yang memuat dirinya di setiap variannya.
+#[test]
+fn tipe_rekursif_besar_linear() {
+    let n = 15_000;
+    let mut s: String = (0..n)
+        .map(|i| {
+            let (a, b) = ((i + 1) % n, (i + 7) % n);
+            format!("enumerasi E{i} {{ N{i}, A{i}(E{a}, bil), B{i}(S{i}) }}\nstruk S{i} {{ e: E{b}, d: Daftar<S{i}> }}\n")
+        })
+        .collect();
+    s += "fungsi utama() { tetap e = E0::A0(E1::N1, 1); cetak(e == E0::N0) }\n";
+    let lingkaran = tulis("tipe_lingkaran.ns", &s);
+
+    let varian: Vec<String> = (0..n).map(|i| format!("V{i}(E, bil)")).collect();
+    let bangun: Vec<String> = (0..n / 4)
+        .map(|i| format!("e = E::V{i}(e, {i});\n"))
+        .collect();
+    let s = format!(
+        "enumerasi E {{ N, {} }}\nfungsi utama() {{ ubah e = E::N;\n{}cetak(e == E::N) }}\n",
+        varian.join(", "),
+        bangun.concat()
+    );
+    let varian = tulis("tipe_varian_rekursif.ns", &s);
+    for f in [&lingkaran, &varian] {
+        for perintah in ["periksa", "ir", "jalan"] {
+            let (o, t) = jalankan_terukur(&[perintah, f.to_str().unwrap()]);
+            assert!(o.status.success(), "{perintah}: {}", galat(&o));
+            assert!(t < BATAS, "{perintah} {}: {t:?}", f.display());
+        }
+    }
+
+    // Tanpa varian penutup: satu galat untuk seluruh lingkaran.
+    let s: String = (0..n)
+        .map(|i| format!("enumerasi E{i} {{ A{i}(E{}) }}\n", (i + 1) % n))
+        .collect();
+    let f = tulis("tipe_buntu.ns", &format!("{s}fungsi utama() {{ }}\n"));
+    let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    let g = galat(&o);
+    assert_eq!(g.matches("galat[").count(), 1, "{g}");
+    assert!(t < BATAS, "{t:?}");
+}
+
+/// Membuat, membalik, membandingkan, dan membuang struktur dalam sebanding
+/// dengan jumlah simpulnya; menyentuh simpul yang dalam tidak menelusuri
+/// ulang jalurnya dari akar.
+#[test]
+fn struktur_dalam_linear_saat_jalan() {
+    let isi = r#"
+enumerasi S { K, X(bil, S) }
+struk R { d: Daftar<R>, n: bil }
+fungsi balik(s: S) -> S {
+    ubah s = s
+    ubah h = S::K
+    selama s != S::K { cocok s { kasus X(v, e) { h = S::X(v, h); s = e } kasus K { } } }
+    kembali h
+}
+fungsi naik(s: &ubah S) {
+    cocok s { kasus K { } kasus X(v, e) { v += 1; naik(e); v += 1 } }
+}
+fungsi turun(r: &ubah R, k: bil) {
+    r.n += 1
+    jika k > 0 {
+        jika r.d.panjang() == 0 { r.d.tambah(R { d: daftar(), n: 0 }) }
+        r.d[0].n += 1
+        turun(&ubah r.d[0], k - 1)
+        r.d[0].n -= 1
+    }
+}
+fungsi utama() {
+    ubah a = S::K
+    ubah b = S::K
+    untuk i dalam 0..200000 { a = S::X(i, a); b = S::X(199999 - i, b) }
+    a = balik(a)
+    cetak(a == b)
+    untuk i dalam 0..1000 { ubah c = S::K; untuk j dalam 0..100 { c = S::X(j, c) } a = S::X(i, a) }
+    ubah p = S::K
+    untuk i dalam 0..2000 { p = S::X(0, p) }
+    untuk i dalam 0..40 { naik(&ubah p) }
+    cocok p { kasus X(v, _) { cetak(v) } kasus K { } }
+    ubah r = R { d: daftar(), n: 0 }
+    untuk i dalam 0..40 { turun(&ubah r, 2000) }
+    cetak(r.n, r.d[0].n)
+    ubah d: Daftar<S> = daftar()
+    d.tambah(b)
+    untuk i dalam 0..100000 { d.tambah(S::K); d.tukar(0, d.panjang() - 1); tetap x = d.keluarkan(); d.tambah(x); d.tukar(0, d.panjang() - 1) }
+    cetak(d.panjang())
+}
+"#;
+    let f = tulis("struktur_dalam.ns", isi);
+    for perintah in ["jalan", "jalankan"] {
+        let (o, t) = jalankan_terukur(&[perintah, f.to_str().unwrap()]);
+        if perintah == "jalankan" && galat(&o).contains("butuh `llc` atau `clang`") {
+            eprintln!("biner dilewati: {}", galat(&o));
+            continue;
+        }
+        let keluar = String::from_utf8_lossy(&o.stdout);
+        assert_eq!(keluar, "benar\n80\n4040\n100001\n", "{}", galat(&o));
+        assert!(t < BATAS, "{perintah}: {t:?}");
+    }
 }

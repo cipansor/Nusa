@@ -1,17 +1,17 @@
 //! Algoritme graf bersama (siklus tipe, rekursi fungsi).
 
-/// Simpul yang ikut dalam siklus, termasuk yang menunjuk dirinya sendiri.
-/// Komponen terhubung kuat dicari dengan algoritme Tarjan iteratif: linear
-/// terhadap simpul dan sisi, dan tidak bergantung tumpukan panggilan.
-pub(crate) fn dalam_siklus(graf: &[Vec<usize>]) -> Vec<bool> {
+/// Nomor komponen terhubung kuat tiap simpul: dua simpul bernomor sama bila
+/// masing-masing dapat dicapai dari yang lain. Algoritme Tarjan iteratif:
+/// linear terhadap simpul dan sisi, dan tidak bergantung tumpukan panggilan.
+pub(crate) fn komponen(graf: &[Vec<usize>]) -> Vec<usize> {
     let n = graf.len();
     const BELUM: usize = usize::MAX;
     let mut indeks = vec![BELUM; n];
     let mut rendah = vec![0usize; n];
     let mut di_tumpukan = vec![false; n];
     let mut tumpukan: Vec<usize> = Vec::new();
-    let mut dalam_siklus = vec![false; n];
-    let mut nomor = 0usize;
+    let mut hasil = vec![0usize; n];
+    let (mut nomor, mut banyak) = (0usize, 0usize);
     for akar in 0..n {
         if indeks[akar] != BELUM {
             continue;
@@ -45,23 +45,32 @@ pub(crate) fn dalam_siklus(graf: &[Vec<usize>]) -> Vec<bool> {
                 rendah[u] = rendah[u].min(rendah[v]);
             }
             if rendah[v] == indeks[v] {
-                let mut anggota = Vec::new();
                 while let Some(w) = tumpukan.pop() {
                     di_tumpukan[w] = false;
-                    anggota.push(w);
+                    hasil[w] = banyak;
                     if w == v {
                         break;
                     }
                 }
-                if anggota.len() > 1 || graf[v].contains(&v) {
-                    for w in anggota {
-                        dalam_siklus[w] = true;
-                    }
-                }
+                banyak += 1;
             }
         }
     }
-    dalam_siklus
+    hasil
+}
+
+/// Simpul yang ikut dalam siklus, termasuk yang menunjuk dirinya sendiri.
+pub(crate) fn dalam_siklus(graf: &[Vec<usize>]) -> Vec<bool> {
+    let nomor = komponen(graf);
+    let mut anggota = vec![0usize; graf.len()];
+    for n in &nomor {
+        anggota[*n] += 1;
+    }
+    let sendiri = graf.iter().enumerate().map(|(v, isi)| isi.contains(&v));
+    sendiri
+        .zip(&nomor)
+        .map(|(diri, n)| diri || anggota[*n] > 1)
+        .collect()
 }
 
 #[cfg(test)]

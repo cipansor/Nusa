@@ -304,7 +304,8 @@ impl<'a> Codegen<'a> {
         self.ctx.scope.push(HashMap::new());
     }
 
-    /// Tipe yang memuat `Daftar`: nilainya berpindah, tidak disalin.
+    /// Tipe yang memiliki memori heap (`Daftar`, muatan berkotak): nilainya
+    /// berpindah, tidak disalin.
     fn perlu_bebas(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Daftar(_) => true,
@@ -313,8 +314,7 @@ impl<'a> Codegen<'a> {
                 if let Some(&b) = self.perlu_bebas_memo.borrow().get(n) {
                     return b;
                 }
-                // Sema menolak siklus tipe, jadi rekursi ini berhenti.
-                let b = self.sema.isi_tipe(n).iter().any(|t| self.perlu_bebas(t));
+                let b = self.sema.memuat_heap(ty);
                 self.perlu_bebas_memo.borrow_mut().insert(n.clone(), b);
                 b
             }
@@ -874,24 +874,7 @@ impl<'a> Codegen<'a> {
                 medan.join(", ")
             ));
         }
-        let daftar: Vec<(String, Ty)> = self
-            .daftar
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        for (k, t) in daftar {
-            let e = self.llty(&t);
-            m.push_str(&format!("%daftar.{} = type {{ {}*, i64, i64 }}\n", k, e));
-        }
-        let irisan: Vec<(String, Ty)> = self
-            .irisan
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        for (k, t) in irisan {
-            let e = self.llty(&t);
-            m.push_str(&format!("%irisan.{} = type {{ {}*, i64 }}\n", k, e));
-        }
+        self.tipe_wadah(&mut m);
         let mut enum_urut: Vec<(String, String, Vec<String>)> = self
             .sema
             .enumerasi
@@ -967,6 +950,32 @@ impl<'a> Codegen<'a> {
         m
     }
 
+    /// Definisi semua tipe `Daftar` dan irisan. Elemennya boleh menyebut wadah
+    /// lain yang baru ketahuan di sini (`Daftar<Daftar<T>>`).
+    fn tipe_wadah(&mut self, m: &mut String) {
+        let mut ada: HashSet<String> = HashSet::new();
+        loop {
+            let daftar = self
+                .daftar
+                .iter()
+                .map(|(k, t)| (k, t, "daftar", ", i64, i64"));
+            let irisan = self.irisan.iter().map(|(k, t)| (k, t, "irisan", ", i64"));
+            let baru: Vec<_> = daftar
+                .chain(irisan)
+                .filter(|(k, ..)| !ada.contains(*k))
+                .map(|(k, t, jenis, sisa)| (k.clone(), t.clone(), jenis, sisa))
+                .collect();
+            if baru.is_empty() {
+                return;
+            }
+            for (k, t, jenis, sisa) in baru {
+                let e = self.llty(&t);
+                m.push_str(&format!("%{jenis}.{k} = type {{ {e}*{sisa} }}\n"));
+                ada.insert(k);
+            }
+        }
+    }
+
     /// Fungsi yang ikut dalam siklus graf panggilan, seurut `fns`.
     fn rekursif(&self) -> Vec<bool> {
         let idx: HashMap<&str, usize> = self
@@ -1016,7 +1025,11 @@ impl<'a> Codegen<'a> {
         s.push_str("declare void @nusa_daftar_tambah(i8**, i64*, i64*, i8*, i64)\n");
         s.push_str("declare void @nusa_daftar_sisip(i8**, i64*, i64*, i64, i8*, i64)\n");
         s.push_str("declare void @nusa_daftar_hapus(i8**, i64*, i64, i8*, i64)\n");
+        s.push_str("declare void @nusa_daftar_tukar(i8**, i64, i64, i64, i64)\n");
         s.push_str("declare void @nusa_daftar_bebas(i8*)\n");
+        s.push_str("declare i8* @nusa_kotak(i64)\n");
+        s.push_str("declare void @nusa_lepas_isi(i8*, i64, i64, void (i8*)*)\n");
+        s.push_str("declare i32 @nusa_sama_isi(i8*, i64, i8*, i64, i64, i32 (i8*, i8*)*)\n");
         s.push_str("declare void @llvm.memcpy.p0i8.p0i8.i64(i8*, i8*, i64, i1)\n");
         s.push_str("declare void @llvm.memset.p0i8.i64(i8*, i8, i64, i1)\n");
         s.push_str("declare i128 @llvm.fptosi.sat.i128.f64(double)\n");

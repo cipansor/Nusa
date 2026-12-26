@@ -74,7 +74,7 @@ pub(super) struct Pabrik {
     /// Galat pertama yang dilewati karena hanya akibat galat lain. Ditampilkan
     /// bila ternyata tidak ada galat lain.
     pub(super) akibat: Option<Diagnostik>,
-    /// Ada siklus tipe (sudah dilaporkan).
+    /// Ada struk yang memuat dirinya sendiri (sudah dilaporkan).
     pub(super) bersiklus: bool,
 }
 
@@ -302,7 +302,7 @@ impl Sema {
         let alasan = isi.iter().find_map(|t| self.alasan_isi(t)).or_else(|| {
             let alasan = self.alasan_medan(nama, dasar)?;
             // Bila definisinya sendiri sudah salah, itu dilaporkan di sana.
-            let sendiri = self.nama_sendiri(dasar)?;
+            let sendiri = self.nama_sendiri(dasar);
             let definisi = nama == sendiri || self.alasan_terapan(&sendiri).is_some();
             Some(if definisi {
                 SEBUTAN_GALAT.into()
@@ -342,11 +342,15 @@ impl Sema {
         alasan.or_else(|| self.alasan_ukuran(&Ty::Nama(nama.to_string())))
     }
 
-    /// Nama tipe generik `dasar` dengan parameternya sendiri sebagai isi.
-    pub(super) fn nama_sendiri(&self, dasar: &str) -> Option<String> {
+    /// Nama tipe generik `dasar` dengan parameternya sendiri sebagai isi, atau
+    /// `dasar` sendiri bila tidak generik.
+    pub(super) fn nama_sendiri(&self, dasar: &str) -> String {
         let struk = self.struk.get(dasar).map(|s| &s.generik);
-        let param = struk.or_else(|| self.enumerasi.get(dasar).map(|e| &e.generik))?;
-        Some(Ty::nama_terap(dasar, &isi_sendiri(param)))
+        let param = struk.or_else(|| self.enumerasi.get(dasar).map(|e| &e.generik));
+        match param {
+            Some(p) if !p.is_empty() => Ty::nama_terap(dasar, &isi_sendiri(p)),
+            _ => dasar.to_string(),
+        }
     }
 
     /// Mengapa parameter tipe tidak dapat diisi `t`.

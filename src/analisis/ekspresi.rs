@@ -596,7 +596,7 @@ impl Pemeriksa<'_> {
                         );
                     }
                 }
-                match td.clone() {
+                let elemen = match td.clone() {
                     Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t) => *t,
                     Ty::Teks => Ty::Huruf,
                     Ty::Ref { dalam, .. } => match (*dalam).clone() {
@@ -618,7 +618,9 @@ impl Pemeriksa<'_> {
                         );
                         Ty::Galat
                     }
-                }
+                };
+                self.larang_pindah_elemen(e.span, dasar, &elemen);
+                elemen
             }
             ExprKind::Potong {
                 dasar,
@@ -741,9 +743,10 @@ impl Pemeriksa<'_> {
                         (_, Some(t)) if t.lewat_ref => Some(t.ubah),
                         _ => None,
                     };
-                    let lacak = jalur_medan.as_ref().is_some_and(|j| !j.contains('['));
-                    if lewat.is_some() && (lewat == Some(false) || !lacak) {
-                        self.tolak_pindah_isi(e, &ty_medan, lewat == Some(true));
+                    let elemen = lewat_elemen(dasar);
+                    if elemen || lewat.is_some() && (lewat == Some(false) || jalur_medan.is_none())
+                    {
+                        self.tolak_pindah_isi(e, &ty_medan, lewat != Some(false));
                     } else if let (Some(t), Some(jalur)) = (&tempat_dasar, &jalur_medan) {
                         if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, jalur, false) {
                             self.galat(
@@ -979,6 +982,17 @@ impl Pemeriksa<'_> {
                         "pinjaman `&ubah` tidak dapat digandakan dengan `[nilai; N]`".into(),
                         "E0370",
                     );
+                } else if *n != 1 && !self.s.boleh_salin(&t0) {
+                    self.galat_saran(
+                        e.span,
+                        format!(
+                            "`[nilai; N]` menyalin nilainya, sedangkan `{}` tidak dapat disalin",
+                            t0.sebutan()
+                        ),
+                        "E0373",
+                        "tulis elemennya satu per satu, atau isi sebuah `Daftar<…>` di dalam loop"
+                            .into(),
+                    );
                 }
                 self.larik_literal(e, t0, *n, harap_elemen)
             }
@@ -992,16 +1006,6 @@ impl Pemeriksa<'_> {
     /// Tipe literal larik berisi `n` elemen `t0`, setelah aturan elemen dan
     /// ukurannya diperiksa.
     fn larik_literal(&mut self, e: &Expr, t0: Ty, n: usize, harap_elemen: Option<Ty>) -> Ty {
-        if self.s.memuat_heap(&t0) || !self.s.boleh_salin(&t0) {
-            self.galat(
-                e.span,
-                format!(
-                    "larik tidak boleh berisi tipe `{}` yang memiliki memori heap atau tidak dapat disalin",
-                    t0.sebutan()
-                ),
-                "E0203",
-            );
-        }
         if let Some(h) = harap_elemen {
             if !self.cocok(&h, &t0) {
                 self.galat(
@@ -1023,7 +1027,7 @@ impl Pemeriksa<'_> {
             );
         }
         let t = Ty::Array(Box::new(t0), n);
-        if let Some(a) = self.s.alasan_ukuran(&t) {
+        if let Some(a) = self.s.alasan_tipe(&t) {
             self.galat(
                 e.span,
                 format!("larik `{}` tidak dapat dibuat: {}", t.sebutan(), a),
@@ -1031,6 +1035,17 @@ impl Pemeriksa<'_> {
             );
         }
         t
+    }
+}
+
+/// Tempat `e` berada di dalam elemen sebuah wadah.
+fn lewat_elemen(e: &Expr) -> bool {
+    let mut e = e;
+    loop {
+        match &e.kind {
+            ExprKind::Medan { dasar, .. } => e = dasar,
+            k => return matches!(k, ExprKind::Indeks { .. }),
+        }
     }
 }
 

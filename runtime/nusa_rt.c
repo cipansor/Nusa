@@ -233,7 +233,117 @@ void nusa_daftar_hapus(void **data, int64_t *len, int64_t idx, void *buang, int6
     (*len)--;
 }
 
+void nusa_daftar_tukar(void **data, int64_t len, int64_t i, int64_t j, int64_t ukuran) {
+    if (i < 0 || i >= len || j < 0 || j >= len) nusa_gagal(2, 0);
+    if (i == j) return;
+    char *a = (char *)(*data) + i * ukuran, *b = (char *)(*data) + j * ukuran, t[256];
+    for (int64_t sisa = ukuran; sisa > 0;) {
+        size_t n = sisa < (int64_t)sizeof t ? (size_t)sisa : sizeof t;
+        memcpy(t, a, n);
+        memcpy(a, b, n);
+        memcpy(b, t, n);
+        a += n, b += n, sisa -= (int64_t)n;
+    }
+}
+
 void nusa_daftar_bebas(void *p) { free(p); }
+
+/* Struktur bersarang (`Daftar<Daftar<T>>`, pohon, senarai berantai) dilepas
+ * dan dibandingkan lewat antrean, bukan rekursi: senarai sejuta simpul tidak
+ * menghabiskan tumpukan. Antreannya paling banyak sepanjang jalur dari akar ke
+ * daun, bukan sebanyak simpulnya, dan dipakai ulang selama program. */
+
+/* Kotak untuk muatan varian yang memuat enumerasinya sendiri. */
+void *nusa_kotak(int64_t ukuran) {
+    void *p = malloc(ukuran > 0 ? (size_t)ukuran : 1);
+    if (!p) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    return p;
+}
+
+/* Pastikan `antre` muat satu butir lagi sesudah `n`. */
+static void *nusa_antre_ruang(void *antre, int64_t n, int64_t *kap, size_t butir) {
+    if (n < *kap) return antre;
+    int64_t baru = *kap ? *kap * 2 : 64;
+    void *p = (uint64_t)baru > SIZE_MAX / butir ? NULL : realloc(antre, (size_t)baru * butir);
+    if (!p) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    *kap = baru;
+    return p;
+}
+
+typedef struct {
+    void *blok; /* dibebaskan sesudah isinya */
+    char *isi;
+    int64_t sisa, ukuran;
+    void (*lepas)(void *);
+} nusa_lepasan;
+
+/* Lepas `n` nilai berukuran `ukuran` di `blok` dengan `lepas`, lalu bloknya. */
+void nusa_lepas_isi(void *blok, int64_t n, int64_t ukuran, void (*lepas)(void *)) {
+    static nusa_lepasan *antre;
+    static int64_t banyak, kap;
+    static int berjalan;
+    if (!blok || n <= 0) {
+        free(blok);
+        return;
+    }
+    antre = nusa_antre_ruang(antre, banyak, &kap, sizeof *antre);
+    antre[banyak++] = (nusa_lepasan){blok, blok, n, ukuran, lepas};
+    /* Dipanggil dari `lepas` di bawah: dikerjakan loop itu. */
+    if (berjalan) return;
+    berjalan = 1;
+    while (banyak > 0) {
+        nusa_lepasan *k = &antre[banyak - 1], ini = *k;
+        /* Butir terakhir dikeluarkan lebih dulu: senarai tidak menumpuk. */
+        if (ini.sisa == 1) {
+            banyak--;
+        } else {
+            k->isi += ini.ukuran;
+            k->sisa--;
+        }
+        ini.lepas(ini.isi);
+        if (ini.sisa == 1) free(ini.blok);
+    }
+    berjalan = 0;
+}
+
+typedef struct {
+    char *a, *b;
+    int64_t sisa, ukuran;
+    int32_t (*sama)(void *, void *);
+} nusa_pasangan;
+
+/* Apakah `na` nilai di `a` sama dengan `nb` nilai di `b` menurut `sama`? Yang
+ * dipanggil dari dalam `sama` hanya diantrekan dan dijawab 1; jawaban
+ * sebenarnya dikembalikan panggilan terluar. */
+int32_t nusa_sama_isi(void *a, int64_t na, void *b, int64_t nb, int64_t ukuran,
+                      int32_t (*sama)(void *, void *)) {
+    static nusa_pasangan *antre;
+    static int64_t banyak, kap;
+    static int berjalan;
+    if (na != nb) return 0;
+    if (na <= 0) return 1;
+    antre = nusa_antre_ruang(antre, banyak, &kap, sizeof *antre);
+    antre[banyak++] = (nusa_pasangan){a, b, na, ukuran, sama};
+    if (berjalan) return 1;
+    berjalan = 1;
+    int32_t hasil = 1;
+    while (banyak > 0) {
+        nusa_pasangan *k = &antre[banyak - 1], ini = *k;
+        if (ini.sisa == 1) {
+            banyak--;
+        } else {
+            k->a += ini.ukuran;
+            k->b += ini.ukuran;
+            k->sisa--;
+        }
+        if (!ini.sama(ini.a, ini.b)) {
+            hasil = 0;
+            banyak = 0;
+        }
+    }
+    berjalan = 0;
+    return hasil;
+}
 
 int32_t nusa_banding_memori(const void *a, const void *b, int64_t n) {
     int r = memcmp(a, b, (size_t)n);
@@ -802,17 +912,31 @@ static int nusa_jalur(char *ke, const char *p, int64_t n) {
     return 0;
 }
 
+#ifdef NUSA_POSIX
+/* Tutup `fd`; 1 bila ia terbuka dan berupa berkas biasa. */
+static int32_t nusa_berkas_biasa(int fd) {
+    struct stat st;
+    if (fd < 0) return 0;
+    int32_t biasa = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+    close(fd);
+    return biasa;
+}
+#endif
+
 int32_t nusa_bisa_baca(const char *p, int64_t n) {
     char jalur[NUSA_JALUR_MAKS + 1];
     if (nusa_jalur(jalur, p, n)) return 0;
 #ifdef NUSA_POSIX
-    struct stat st;
-    if (stat(jalur, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
-#endif
+    /* Dibuka dulu, baru diperiksa: berkasnya tidak dapat ditukar di antara
+     * keduanya. Tanpa menunggu, supaya pipa bernama tidak menggantung. */
+    int fd = open(jalur, O_RDONLY | O_NONBLOCK | O_NOCTTY);
+    return nusa_berkas_biasa(fd);
+#else
     FILE *f = fopen(jalur, "rb");
     if (!f) return 0;
     fclose(f);
     return 1;
+#endif
 }
 
 void nusa_baca_berkas(nusa_teks *hasil, const char *p, int64_t n, int32_t baris) {
@@ -876,14 +1000,8 @@ int32_t nusa_bisa_tulis(const char *p, int64_t n) {
     char jalur[NUSA_JALUR_MAKS + 64];
     if (nusa_jalur(jalur, p, n)) return 0;
 #ifdef NUSA_POSIX
-    struct stat st;
-    if (stat(jalur, &st) == 0) {
-        if (!S_ISREG(st.st_mode)) return 0;
-        int fd = open(jalur, O_WRONLY);
-        if (fd < 0) return 0;
-        close(fd);
-        return 1;
-    }
+    int fd = open(jalur, O_WRONLY | O_NONBLOCK | O_NOCTTY);
+    if (fd >= 0) return nusa_berkas_biasa(fd);
     if (errno != ENOENT) return 0;
     long nomor = (long)getpid();
 #else

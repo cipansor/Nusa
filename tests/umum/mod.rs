@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 pub mod generik;
+mod rekursif;
 
 /// xorshift64*: deterministik dan cukup untuk pengujian.
 pub struct Acak(pub u64);
@@ -414,6 +415,7 @@ fn berpenanda(r: &mut Acak, generik: bool) -> String {
     );
     g.keluar.push_str(PEMBANTU_TEKS);
     g.keluar.push_str(PEMBANTU_HARTA);
+    g.pembantu_rekursif();
     g.keluar.push_str(
         "fungsi tumbuh(l: &ubah Daftar<Titik>) -> bil {\n    untuk i dalam 0..9 { tambah(l, l[0]) }\n    kembali 1\n}\n\n",
     );
@@ -2101,8 +2103,10 @@ impl Generator<'_> {
         if self.generik && self.r.peluang(12) {
             return self.stmt_generik(d);
         }
-        match self.r.bawah(45) {
+        match self.r.bawah(50) {
             41..=43 if d < 3 => self.nilai_dipinjam(d),
+            45 | 46 => self.pohon(),
+            47 | 48 => self.dahan(),
             35 | 36 if d < 3 => self.cocok_rupa(d),
             37 => self.daftar_rupa(),
             38 | 39 if d < 3 => self.harta(d),

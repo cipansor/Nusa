@@ -262,6 +262,8 @@ pub(crate) enum E {
         indeks: usize,
         muatan: Box<[E]>,
     },
+    /// Muatan varian yang disimpan di kotaknya sendiri.
+    Kotak(Box<E>),
     Larik(Box<[E]>),
     /// `[nilai; n]`.
     Ulang(Box<E>, usize),
@@ -320,6 +322,8 @@ pub(crate) enum JenisP {
         /// Indeks medan menurut tipe statis dasar.
         idx: Option<usize>,
         nama: Rc<str>,
+        /// Dasar bertipe rujukan.
+        rujukan: bool,
     },
     Indeks {
         dasar: Box<P>,
@@ -330,6 +334,8 @@ pub(crate) enum JenisP {
         baris_indeks: u32,
         /// Dasar bertipe `Daftar`/larik tetap (atau rujukan ke keduanya).
         ulang: bool,
+        /// Dasar bertipe rujukan.
+        rujukan: bool,
     },
     Alamat(Box<P>),
     Lain(Box<E>),
@@ -370,6 +376,18 @@ pub(crate) enum Bawaan {
     Hapus {
         sel: P,
         indeks: E,
+        baris: u32,
+    },
+    /// Tanpa indeks: elemen terakhir.
+    Keluarkan {
+        sel: P,
+        indeks: Option<E>,
+        baris: u32,
+    },
+    Tukar {
+        sel: P,
+        i: E,
+        j: E,
         baris: u32,
     },
     Gagal(E),

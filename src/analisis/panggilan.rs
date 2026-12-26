@@ -3,20 +3,33 @@
 
 use super::*;
 
+/// Metode yang mengubah `Daftar<T>` penerimanya.
+const METODE_UBAH: &[&str] = &["tambah", "sisip", "hapus", "keluarkan", "tukar"];
+
 impl Pemeriksa<'_> {
     pub(super) fn metode_ubah(&mut self, e: &Expr, args: &[Expr], nama: &str) -> Ty {
-        let butuh = match nama {
-            "tambah" | "hapus" => 2,
-            _ => 3,
+        // Banyak argumen selain penerimanya.
+        let (sedikit, banyak) = match nama {
+            "tambah" | "hapus" => (1, 1),
+            "keluarkan" => (0, 1),
+            _ => (2, 2),
         };
-        if args.len() != butuh {
+        let dapat = args.len().saturating_sub(1);
+        if !(sedikit..=banyak).contains(&dapat) {
+            let butuh = match sedikit == banyak {
+                true => format!("{banyak}"),
+                false => format!("paling banyak {banyak}"),
+            };
             self.galat(
                 e.span,
-                format!("metode `{}` memerlukan {} argumen", nama, butuh),
+                format!("metode `{nama}` memerlukan {butuh} argumen, tetapi diberi {dapat}"),
                 "E0359",
             );
             self.buang(args);
-            return Ty::Kosong;
+            return match nama {
+                "keluarkan" => Ty::Galat,
+                _ => Ty::Kosong,
+            };
         }
         let tempat = match self.perlu_tempat(&args[0], "penerima metode") {
             Some(t) => t,
@@ -111,17 +124,23 @@ impl Pemeriksa<'_> {
                 );
             }
         } else {
-            let ti = self.eks(&args[1], Some(&Ty::Bil));
-            if !self.bulat(&ti) {
-                self.galat(
-                    args[1].span,
-                    format!(
-                        "indeks `{}` harus bilangan bulat, bukan `{}`",
-                        nama,
-                        ti.sebutan()
-                    ),
-                    "E0365",
-                );
+            let indeks = match nama {
+                "tukar" => &args[1..],
+                _ => args.get(1..2).unwrap_or(&[]),
+            };
+            for i in indeks {
+                let ti = self.eks(i, Some(&Ty::Bil));
+                if !self.bulat(&ti) {
+                    self.galat(
+                        i.span,
+                        format!(
+                            "indeks `{}` harus bilangan bulat, bukan `{}`",
+                            nama,
+                            ti.sebutan()
+                        ),
+                        "E0365",
+                    );
+                }
             }
             if nama == "sisip" {
                 let tv = self.elemen_masuk(&args[2], &elemen, wadah);
@@ -144,7 +163,10 @@ impl Pemeriksa<'_> {
         self.s
             .panggil
             .insert(e.id, Panggilan::Bawaan(nama.to_string()));
-        Ty::Kosong
+        match nama {
+            "keluarkan" => elemen,
+            _ => Ty::Kosong,
+        }
     }
 
     /// Tempat wadah pada argumen pertama `tambah(&ubah d, x)`.
@@ -569,6 +591,12 @@ impl Pemeriksa<'_> {
                 "E0355",
                 "pinjam daftarnya sebagai irisan dengan `&`, mis. `f(&d)`; tanpa `&` daftar akan dipindahkan".into(),
             ),
+            (Ty::Irisan(x), Ty::Array(y, _)) if x == y => self.galat_saran(
+                a.span,
+                pesan,
+                "E0355",
+                "pinjam lariknya sebagai irisan dengan `&`, mis. `f(&a)`: isinya tidak dapat disalin".into(),
+            ),
             _ => self.galat(a.span, pesan, "E0355"),
         }
     }
@@ -591,6 +619,9 @@ impl Pemeriksa<'_> {
                 return self.pustaka(e, p, args);
             }
         }
+        if metode && METODE_UBAH.contains(&nama.as_str()) {
+            return self.metode_ubah(e, args, &nama);
+        }
         if metode && !nama_bawaan(&nama) {
             // `geometri.luas(x)`: titik hanya untuk metode sebuah nilai.
             if let Some(ExprKind::Var(m)) = args.first().map(|a| &a.kind) {
@@ -604,8 +635,9 @@ impl Pemeriksa<'_> {
                 }
             }
             let semua = || {
-                ["panjang", "ambil", "tambah", "sisip", "hapus"]
+                ["panjang", "ambil"]
                     .into_iter()
+                    .chain(METODE_UBAH.iter().copied())
                     .chain(Pustaka::SEMUA.into_iter().map(Pustaka::nama))
             };
             let pesan = format!("tipe tidak punya metode `{}`", nama);
@@ -628,8 +660,14 @@ impl Pemeriksa<'_> {
             let sig = match self.s.sig.get(&nama).cloned() {
                 Some(s) => s,
                 None => {
-                    let pustaka = Pustaka::dari_nama(&nama)
-                        .map(|p| format!("ini metode: tulis `{}`", p.contoh()));
+                    let pustaka = Pustaka::dari_nama(&nama).map(Pustaka::contoh);
+                    let daftar = match nama.as_str() {
+                        "keluarkan" => Some("d.keluarkan(i)"),
+                        "tukar" => Some("d.tukar(i, j)"),
+                        _ => None,
+                    };
+                    let contoh = pustaka.or(daftar.map(String::from));
+                    let pustaka = contoh.map(|c| format!("ini metode: tulis `{c}`"));
                     let saran = if pustaka.is_none() && self.boleh_saran() {
                         let terlihat = self.s.ruang.fungsi_terlihat(self.berkas);
                         saran_terdekat(&nama, terlihat.chain(BAWAAN.iter().copied()))
@@ -701,9 +739,6 @@ impl Pemeriksa<'_> {
                 self.s.panggil.insert(e.id, Panggilan::Fungsi(nama));
             }
             return sig.hasil;
-        }
-        if metode && (nama == "tambah" || nama == "sisip" || nama == "hapus") {
-            return self.metode_ubah(e, args, &nama);
         }
         if !self.probe_pindah {
             self.s.panggil.insert(e.id, Panggilan::Bawaan(nama.clone()));
@@ -968,7 +1003,10 @@ impl Pemeriksa<'_> {
                     );
                 }
                 match &t {
-                    Ty::Array(e2, _) | Ty::Irisan(e2) | Ty::Daftar(e2) => (**e2).clone(),
+                    Ty::Array(e2, _) | Ty::Irisan(e2) | Ty::Daftar(e2) => {
+                        self.larang_pindah_elemen(e.span, &args[0], e2);
+                        (**e2).clone()
+                    }
                     Ty::Teks => Ty::Huruf,
                     _ => {
                         self.galat(

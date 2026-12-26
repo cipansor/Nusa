@@ -1232,7 +1232,7 @@ fungsi utama() -> bil {
 }
 
 #[test]
-fn larik_tersimpul_berisi_daftar_ditolak() {
+fn elemen_larik_berisi_daftar_tidak_disalin() {
     periksa(
         "larik-tersimpul-daftar",
         r#"
@@ -1244,7 +1244,7 @@ fungsi utama() -> bil {
     kembali e.panjang()
 }
 "#,
-        "E0203",
+        "E0377",
     );
 }
 
@@ -5148,7 +5148,7 @@ fn larik_ulang_yang_tidak_sah_ditolak() {
         ("[0; 100000000000]", "melebihi batas 8 MiB"),
         ("[[0; 3000]; 3000]", "melebihi batas 8 MiB"),
         ("[cetak(1); 3]", "larik tidak boleh berisi nilai `kosong`"),
-        ("[l; 3]", "E0203"),
+        ("[l; 3]", "E0373"),
         ("[&ubah n; 2]", "E0370"),
     ] {
         let isi = format!(

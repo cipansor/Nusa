@@ -182,6 +182,36 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Alamat data, panjang, dan kapasitas daftar yang diubah metode `e`,
+    /// beserta tipe elemennya.
+    fn daftar_penerima(&mut self, e: &Expr, penerima: &Expr) -> ([String; 3], Ty) {
+        let t0 = self.sema.tipe.get(&penerima.id).cloned();
+        let t0 = t0.unwrap_or(Ty::Bil);
+        let elemen = match &t0 {
+            Ty::Ref { dalam, .. } => match &**dalam {
+                Ty::Daftar(t) => (**t).clone(),
+                _ => Ty::Bil,
+            },
+            Ty::Daftar(t) => (**t).clone(),
+            _ => Ty::Bil,
+        };
+        let d = if self.sema.metode.contains(&e.id) && !matches!(&t0, Ty::Ref { .. }) {
+            self.tempat_ptr(penerima)
+        } else {
+            self.ekspresi(penerima).reg
+        };
+        let dt = self.llty(&Ty::Daftar(Box::new(elemen.clone())));
+        let bagian = [0, 1, 2].map(|i| {
+            let p = self.tmp();
+            self.emit(&format!(
+                "{} = getelementptr {}, {}* {}, i32 0, i32 {}",
+                p, dt, dt, d, i
+            ));
+            p
+        });
+        (bagian, elemen)
+    }
+
     pub(super) fn bawaan(&mut self, e: &Expr, nama: &str, args: &[Expr]) -> Val {
         if let Some(apa) = crate::sistem::Sistem::dari_nama(nama) {
             return self.sistem(apa, args, self.letak(e.span));
@@ -220,39 +250,7 @@ impl<'a> Codegen<'a> {
                 Val { reg: r3, ty: t }
             }
             "tambah" | "sisip" => {
-                let t0 = self.sema.tipe.get(&args[0].id).cloned().unwrap_or(Ty::Bil);
-                let elemen = match &t0 {
-                    Ty::Ref { dalam, .. } => match &**dalam {
-                        Ty::Daftar(t) => (**t).clone(),
-                        _ => Ty::Bil,
-                    },
-                    Ty::Daftar(t) => (**t).clone(),
-                    _ => Ty::Bil,
-                };
-                let d = if self.sema.metode.contains(&e.id) && !matches!(&t0, Ty::Ref { .. }) {
-                    Val {
-                        reg: self.tempat_ptr(&args[0]),
-                        ty: t0.clone(),
-                    }
-                } else {
-                    self.ekspresi(&args[0])
-                };
-                let dt = self.llty(&Ty::Daftar(Box::new(elemen.clone())));
-                let dp = self.tmp();
-                let lp = self.tmp();
-                let cp = self.tmp();
-                self.emit(&format!(
-                    "{} = getelementptr {}, {}* {}, i32 0, i32 0",
-                    dp, dt, dt, d.reg
-                ));
-                self.emit(&format!(
-                    "{} = getelementptr {}, {}* {}, i32 0, i32 1",
-                    lp, dt, dt, d.reg
-                ));
-                self.emit(&format!(
-                    "{} = getelementptr {}, {}* {}, i32 0, i32 2",
-                    cp, dt, dt, d.reg
-                ));
+                let ([dp, lp, cp], elemen) = self.daftar_penerima(e, &args[0]);
                 let idx = if nama == "sisip" {
                     Some(self.ekspresi(&args[1]))
                 } else {
@@ -300,58 +298,68 @@ impl<'a> Codegen<'a> {
                     ty: Ty::Kosong,
                 }
             }
-            "hapus" => {
-                let t0 = self.sema.tipe.get(&args[0].id).cloned().unwrap_or(Ty::Bil);
-                let elemen = match &t0 {
-                    Ty::Ref { dalam, .. } => match &**dalam {
-                        Ty::Daftar(t) => (**t).clone(),
-                        _ => Ty::Bil,
-                    },
-                    Ty::Daftar(t) => (**t).clone(),
-                    _ => Ty::Bil,
-                };
-                let d = if self.sema.metode.contains(&e.id) && !matches!(&t0, Ty::Ref { .. }) {
-                    Val {
-                        reg: self.tempat_ptr(&args[0]),
-                        ty: t0.clone(),
-                    }
-                } else {
-                    self.ekspresi(&args[0])
-                };
-                let dt = self.llty(&Ty::Daftar(Box::new(elemen.clone())));
-                let dp = self.tmp();
-                let lp = self.tmp();
-                self.emit(&format!(
-                    "{} = getelementptr {}, {}* {}, i32 0, i32 0",
-                    dp, dt, dt, d.reg
-                ));
-                self.emit(&format!(
-                    "{} = getelementptr {}, {}* {}, i32 0, i32 1",
-                    lp, dt, dt, d.reg
-                ));
-                let idx = self.ekspresi(&args[1]);
-                let idx64 = self.ke_i64(&idx);
+            "hapus" | "keluarkan" => {
+                let ([dp, lp, _], elemen) = self.daftar_penerima(e, &args[0]);
+                let idx = args.get(1).map(|i| {
+                    let v = self.ekspresi(i);
+                    self.ke_i64(&v)
+                });
                 let lv = self.muat(&lp, &Ty::Bil);
-                self.jaga_batas(&idx64, &lv, self.letak(e.span));
+                // Tanpa indeks: elemen terakhir. Di daftar kosong -1, yang
+                // tertolak penjaga batas.
+                let idx = idx.unwrap_or_else(|| {
+                    let r = self.tmp();
+                    self.emit(&format!("{} = sub i64 {}, 1", r, lv));
+                    r
+                });
+                self.jaga_batas(&idx, &lv, self.letak(e.span));
                 let uk = self.ukuran(&elemen);
-                // Elemen berteks disalin keluar oleh runtime (setelah batasnya
-                // diperiksa) lalu dilepas di sini.
-                let buang = self.berteks(&elemen).then(|| {
+                // Elemennya disalin keluar oleh runtime (setelah batasnya
+                // diperiksa), lalu menjadi nilai baru atau dilepas di sini.
+                let ambil = nama == "keluarkan";
+                let keluar = (ambil || self.perlu_rawat(&elemen)).then(|| {
                     let et = self.llty(&elemen);
-                    let p = self.alloca(&et);
+                    let p = match ambil && self.besar(&elemen) {
+                        true => self.sementara(&elemen),
+                        false => self.alloca(&et),
+                    };
                     let b = self.tmp();
                     self.emit(&format!("{} = bitcast {}* {} to i8*", b, et, p));
                     (p, b)
                 });
-                let tujuan = buang.as_ref().map_or("null", |(_, b)| b.as_str());
+                let tujuan = keluar.as_ref().map_or("null", |(_, b)| b.as_str());
                 self.emit(&format!(
                     "call void @nusa_daftar_hapus(i8** {}, i64* {}, i64 {}, i8* {}, i64 {})",
-                    dp, lp, idx64, tujuan, uk
+                    dp, lp, idx, tujuan, uk
                 ));
-                if let Some((p, _)) = buang {
-                    let v = self.lihat(&p, &elemen);
-                    self.lepas_nilai(&v, &elemen);
+                if let Some((p, _)) = keluar {
+                    let reg = self.lihat(&p, &elemen);
+                    if ambil {
+                        let v = Val { reg, ty: elemen };
+                        self.hasil_baru(&v);
+                        return v;
+                    }
+                    self.lepas_nilai(&reg, &elemen);
                 }
+                Val {
+                    reg: "0".into(),
+                    ty: Ty::Kosong,
+                }
+            }
+            "tukar" => {
+                let ([dp, lp, _], elemen) = self.daftar_penerima(e, &args[0]);
+                let [i, j] = [&args[1], &args[2]].map(|x| {
+                    let v = self.ekspresi(x);
+                    self.ke_i64(&v)
+                });
+                let lv = self.muat(&lp, &Ty::Bil);
+                self.jaga_batas(&i, &lv, self.letak(e.span));
+                self.jaga_batas(&j, &lv, self.letak(e.span));
+                let uk = self.ukuran(&elemen);
+                self.emit(&format!(
+                    "call void @nusa_daftar_tukar(i8** {}, i64 {}, i64 {}, i64 {}, i64 {})",
+                    dp, lv, i, j, uk
+                ));
                 Val {
                     reg: "0".into(),
                     ty: Ty::Kosong,

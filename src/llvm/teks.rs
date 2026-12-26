@@ -91,7 +91,15 @@ impl<'a> Codegen<'a> {
                 if let Some(&b) = self.berteks_memo.borrow().get(n) {
                     return b;
                 }
-                let b = self.sema.isi_tipe(n).iter().any(|t| self.berteks(t));
+                // Muatan di kotaknya sendiri tidak dihitung, jadi rekursi ini
+                // berhenti.
+                let b = match self.sema.enumerasi.get(n) {
+                    Some(e) => {
+                        let mut muatan = e.muatan.iter().flatten();
+                        muatan.any(|t| !self.sema.dikotakkan(n, t) && self.berteks(t))
+                    }
+                    None => self.sema.isi_tipe(n).iter().any(|t| self.berteks(t)),
+                };
                 self.berteks_memo.borrow_mut().insert(n.clone(), b);
                 b
             }
@@ -137,9 +145,13 @@ impl<'a> Codegen<'a> {
                 let t = self.llty(ty);
                 let p = self.tmp();
                 self.emit(&format!("{} = extractvalue {} {}, 0", p, t, reg));
-                if self.berteks(d) {
+                if self.perlu_rawat(d) {
                     let n = self.tmp();
                     self.emit(&format!("{} = extractvalue {} {}, 1", n, t, reg));
+                    if self.perlu_bebas(d) {
+                        self.lepas_isi(&p, &n, d);
+                        return;
+                    }
                     self.rawat_urutan(op, &p, &n, d);
                 }
                 self.emit(&format!("call void @nusa_daftar_bebas(i8* {})", p));
@@ -171,6 +183,28 @@ impl<'a> Codegen<'a> {
             }
             _ => {}
         }
+    }
+
+    /// Lepas `n` nilai bertipe `d` di blok heap `p`, lalu bloknya. Nilainya
+    /// memiliki blok lain, jadi runtime mengantrekannya: strukturnya boleh
+    /// sedalam apa pun.
+    pub(super) fn lepas_isi(&mut self, p: &str, n: &str, d: &Ty) {
+        let nama = format!("@nusa.lepas_isi.{}", Self::mangle(d));
+        let et = self.llty(d);
+        self.fungsi_bantu(&nama, &format!("void {}(i8* %p)", nama), |g| {
+            let a = g.tmp();
+            g.emit(&format!("{} = bitcast i8* %p to {}*", a, et));
+            let v = g.lihat(&a, d);
+            g.lepas_nilai(&v, d);
+            g.emit("ret void");
+        });
+        let ukuran = self.ukuran_konst(d);
+        let b = self.tmp();
+        self.emit(&format!("{} = bitcast {}* {} to i8*", b, et, p));
+        self.emit(&format!(
+            "call void @nusa_lepas_isi(i8* {}, i64 {}, i64 {}, void (i8*)* {})",
+            b, n, ukuran, nama
+        ));
     }
 
     /// `@nusa.tahan.<Struk>` / `@nusa.lepas.<Struk>`: satu fungsi per struk.

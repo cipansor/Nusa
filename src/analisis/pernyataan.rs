@@ -352,23 +352,21 @@ impl Pemeriksa<'_> {
                         Ty::Galat
                     }
                 };
-                if !self.s.boleh_salin(&elemen) {
-                    self.galat(
-                        wadah.span,
-                        format!(
-                            "elemen `{}` tidak dapat disalin; iterasi dengan indeks lalu `ambil`",
-                            elemen.sebutan()
-                        ),
-                        "E0313",
-                    );
-                }
-                let elemen_probe = elemen.clone();
                 let loan = wadah_tempat
                     .as_ref()
                     .map(|t| (t.id, t.jalur.clone(), format!("iterasi `{}`", nama)));
                 if !self.probe_pindah {
                     self.s.elemen_untuk.insert(wadah.id, elemen.clone());
                 }
+                // Elemen yang memiliki isinya dibaca di tempatnya.
+                let elemen = match self.s.boleh_salin(&elemen) {
+                    true => elemen,
+                    false => Ty::Ref {
+                        ubah: false,
+                        dalam: Box::new(elemen),
+                    },
+                };
+                let elemen_probe = elemen.clone();
                 self.mulai_loop();
                 self.masuk();
                 self.ctx.dalam_selama += 1;
@@ -490,14 +488,17 @@ impl Pemeriksa<'_> {
                     let lewati =
                         matches!(&e.kind, ExprKind::Panggil { nama, .. } if nama == "baca_baris");
                     if t != Ty::Kosong && !lewati {
-                        self.galat(
-                            e.span,
-                            format!(
-                                "ekspresi bertipe `{}` tidak dipakai; buang atau simpan ke variabel",
-                                t.sebutan()
-                            ),
-                            "E0317",
+                        let pesan = format!(
+                            "ekspresi bertipe `{}` tidak dipakai; buang atau simpan ke variabel",
+                            t.sebutan()
                         );
+                        let bawaan = self.s.panggil.get(&e.id);
+                        if matches!(bawaan, Some(Panggilan::Bawaan(n)) if n == "keluarkan") {
+                            let saran = "untuk membuang elemennya, pakai `d.hapus(i)`".into();
+                            self.galat_saran(e.span, pesan, "E0317", saran);
+                        } else {
+                            self.galat(e.span, pesan, "E0317");
+                        }
                     }
                 }
             }

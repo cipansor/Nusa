@@ -505,8 +505,8 @@ fn kesalahan_ditunjuk_dengan_satu_galat_yang_jelas() {
         ("E0387", "tetap e = E::A;"),
         ("E0388", "tetap e = E::N(1);"),
         ("E0303", "tetap e = E::T(Titik { x: 1, y: 2 }, 3);"),
-        // Yang memiliki heap belum boleh menjadi elemen.
-        ("E0203", "ubah d: Daftar<E> = daftar();"),
+        // Yang memiliki heap tidak dapat disalin keluar dari wadahnya.
+        ("E0377", "ubah d: Daftar<E> = daftar(); tetap e = d[0];"),
     ];
     // Program utuh: deklarasi yang salah.
     const DEKLARASI: &[(&str, &str)] = &[
@@ -516,8 +516,8 @@ fn kesalahan_ditunjuk_dengan_satu_galat_yang_jelas() {
         ("E0203", "enumerasi E { A(Hantu) }"),
         ("E0203", "enumerasi E { A([bil; 900000000]) }"),
         ("E0203", "enumerasi E { A([bil; 1000000], [bil; 1000000]) }"),
-        ("E0204", "enumerasi E { N, A(E) }"),
-        ("E0204", "enumerasi E { N, A([E; 2]) }"),
+        ("E0204", "enumerasi E { A(E) }"),
+        ("E0204", "enumerasi E { A([E; 2]), B(E) }"),
         ("E0206", "enumerasi E { A, A(bil) }"),
         // Hanya meminjam `s`, jadi muatannya tidak dapat berpindah.
         (
@@ -544,14 +544,17 @@ fungsi f(s: &S) { cocok s.e { kasus A(d) { cetak(panjang(d)) } lainnya { } } }",
 }
 
 #[test]
-fn siklus_lewat_struk_dan_enumerasi_ditolak() {
-    let (lolos, g) = periksa_utuh(
-        "siklus",
-        "enumerasi E { N, A(S) }\nstruk S { e: [E; 2] }\nstruk Luar { s: S }\nfungsi utama() { }\n",
-    );
+fn siklus_lewat_struk_dan_enumerasi() {
+    // Tanpa varian penutup: enumerasinya ditunjuk sekali, pemakainya tidak.
+    let isi = |varian: &str| {
+        format!("enumerasi E {{ {varian} }}\nstruk S {{ e: [E; 2] }}\nstruk Luar {{ s: S }}\nfungsi utama() {{ }}\n")
+    };
+    let (lolos, g) = periksa_utuh("siklus", &isi("A(S)"));
     assert!(!lolos);
-    assert_eq!(g.matches("galat[E0204]").count(), 2, "{g}");
-    assert_eq!(g.matches("galat[").count(), 2, "{g}");
+    assert_eq!(g.matches("galat[E0204]").count(), 1, "{g}");
+    assert_eq!(g.matches("galat[").count(), 1, "{g}");
+    let (lolos, g) = periksa_utuh("siklus_sah", &isi("N, A(S)"));
+    assert!(lolos, "{g}");
 }
 
 #[test]

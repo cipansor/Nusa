@@ -268,6 +268,7 @@ impl<'a> Mesin<'a> {
                 indeks: *indeks,
                 muatan: self.muatan_baru(muatan)?,
             },
+            E::Kotak(isi) => Nilai::Kotak(sel(self.eks_milik(isi)?)),
             E::Larik(isi) => self.larik_baru(isi)?,
             E::Ulang(nilai, n) => self.larik_ulang(nilai, *n)?,
             E::Panggil {
@@ -325,13 +326,88 @@ impl<'a> Mesin<'a> {
         })
     }
 
+    /// Kesetaraan struktural. Pasangan nilai bertingkat diantrekan, bukan
+    /// dibandingkan dengan rekursi: struktur sedalam apa pun aman.
     pub(super) fn sama(&self, a: &Nilai, b: &Nilai) -> Hasil<bool> {
-        let (a, b) = (self.baca(a)?, self.baca(b)?);
-        Ok(match (&a, &b) {
+        let mut antre = Vec::new();
+        if !self.sama_satu(a, b, &mut antre)? {
+            return Ok(false);
+        }
+        while let Some((a, b)) = antre.pop() {
+            let sama = match (&a, &b) {
+                (Nilai::Struk { medan: x, .. }, Nilai::Struk { medan: y, .. })
+                | (
+                    Nilai::Varian {
+                        muatan: Some(x), ..
+                    },
+                    Nilai::Varian {
+                        muatan: Some(y), ..
+                    },
+                ) => self.sama_urutan(x, y, &mut antre)?,
+                (Nilai::Larik(x), Nilai::Larik(y)) | (Nilai::Daftar(x), Nilai::Daftar(y)) => {
+                    self.sama_urutan(&self.isi(x)?, &self.isi(y)?, &mut antre)?
+                }
+                (
+                    Nilai::Irisan {
+                        data: d1,
+                        mulai: m1,
+                        panjang: p1,
+                    },
+                    Nilai::Irisan {
+                        data: d2,
+                        mulai: m2,
+                        panjang: p2,
+                    },
+                ) => {
+                    let (x, y) = (self.isi(d1)?, self.isi(d2)?);
+                    let x = x.get(*m1..m1 + p1).unwrap_or(&[]);
+                    let y = y.get(*m2..m2 + p2).unwrap_or(&[]);
+                    self.sama_urutan(x, y, &mut antre)?
+                }
+                _ => false,
+            };
+            if !sama {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn sama_urutan(
+        &self,
+        x: &[Nilai],
+        y: &[Nilai],
+        antre: &mut Vec<(Nilai, Nilai)>,
+    ) -> Hasil<bool> {
+        if x.len() != y.len() {
+            return Ok(false);
+        }
+        for (p, q) in x.iter().zip(y) {
+            if !self.sama_satu(p, q, antre)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Bandingkan bagian terluar `a` dan `b`. Isi yang masih harus
+    /// dibandingkan masuk ke `antre`.
+    fn sama_satu(&self, a: &Nilai, b: &Nilai, antre: &mut Vec<(Nilai, Nilai)>) -> Hasil<bool> {
+        Ok(match (a, b) {
             (Nilai::Bulat(x), Nilai::Bulat(y)) => x == y,
             (Nilai::Pecah(x), Nilai::Pecah(y)) => x == y,
             (Nilai::Log(x), Nilai::Log(y)) => x == y,
             (Nilai::Teks(x), Nilai::Teks(y)) => x == y,
+            (Nilai::Kosong, Nilai::Kosong) => true,
+            (Nilai::Ref(_) | Nilai::RefTempat(_) | Nilai::Kotak(_), _)
+            | (_, Nilai::Ref(_) | Nilai::RefTempat(_) | Nilai::Kotak(_)) => {
+                let (a, b) = (self.ikut_ref(a.clone())?, self.ikut_ref(b.clone())?);
+                return match (&a, &b) {
+                    (Nilai::Ref(_) | Nilai::RefTempat(_) | Nilai::Kotak(_), _)
+                    | (_, Nilai::Ref(_) | Nilai::RefTempat(_) | Nilai::Kotak(_)) => Ok(false),
+                    _ => self.sama_satu(&a, &b, antre),
+                };
+            }
             (
                 Nilai::Varian {
                     nama: n1,
@@ -344,76 +420,24 @@ impl<'a> Mesin<'a> {
                     muatan: m2,
                 },
             ) => {
+                let sama = n1 == n2 && i1 == i2 && m1.is_some() == m2.is_some();
+                if sama && m1.is_some() {
+                    antre.push((a.clone(), b.clone()));
+                }
+                sama
+            }
+            (Nilai::Struk { nama: n1, .. }, Nilai::Struk { nama: n2, .. }) => {
+                antre.push((a.clone(), b.clone()));
                 n1 == n2
-                    && i1 == i2
-                    && match (m1, m2) {
-                        (None, None) => true,
-                        (Some(x), Some(y)) => self.sama_semua(x, y)?,
-                        _ => false,
-                    }
             }
-            (
-                Nilai::Struk {
-                    nama: n1,
-                    medan: m1,
-                },
-                Nilai::Struk {
-                    nama: n2,
-                    medan: m2,
-                },
-            ) => n1 == n2 && self.sama_semua(m1, m2)?,
-            (Nilai::Larik(x), Nilai::Larik(y)) | (Nilai::Daftar(x), Nilai::Daftar(y)) => {
-                let (x, y) = (self.isi(x)?.clone(), self.isi(y)?.clone());
-                self.sama_urutan(x.iter(), y.iter(), x.len(), y.len())?
+            (Nilai::Larik(_), Nilai::Larik(_))
+            | (Nilai::Daftar(_), Nilai::Daftar(_))
+            | (Nilai::Irisan { .. }, Nilai::Irisan { .. }) => {
+                antre.push((a.clone(), b.clone()));
+                true
             }
-            (
-                Nilai::Irisan {
-                    data: d1,
-                    mulai: m1,
-                    panjang: p1,
-                },
-                Nilai::Irisan {
-                    data: d2,
-                    mulai: m2,
-                    panjang: p2,
-                },
-            ) => {
-                let (a, b) = (self.isi(d1)?.clone(), self.isi(d2)?.clone());
-                let x = a.iter().skip(*m1).take(*p1);
-                let y = b.iter().skip(*m2).take(*p2);
-                self.sama_urutan(x, y, *p1, *p2)?
-            }
-            (Nilai::Kosong, Nilai::Kosong) => true,
             _ => false,
         })
-    }
-
-    fn sama_semua(&self, x: &[Nilai], y: &[Nilai]) -> Hasil<bool> {
-        self.sama_urutan(x.iter(), y.iter(), x.len(), y.len())
-    }
-
-    pub(super) fn sama_urutan<'x>(
-        &self,
-        x: impl Iterator<Item = &'x Nilai>,
-        y: impl Iterator<Item = &'x Nilai>,
-        nx: usize,
-        ny: usize,
-    ) -> Hasil<bool> {
-        if nx != ny {
-            return Ok(false);
-        }
-        let (mut x, mut y) = (x, y);
-        loop {
-            match (x.next(), y.next()) {
-                (Some(p), Some(q)) => {
-                    if !self.sama(p, q)? {
-                        return Ok(false);
-                    }
-                }
-                (None, None) => return Ok(true),
-                _ => return Ok(false),
-            }
-        }
     }
 
     // ---- tempat ----------------------------------------------------------

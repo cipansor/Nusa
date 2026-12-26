@@ -218,20 +218,30 @@ impl<'a> Codegen<'a> {
                 ));
                 // Wadahnya terkunci selama loop dan variabel loop tidak dapat
                 // diubah, jadi elemen besar dibaca langsung di tempatnya.
-                let lp = if self.besar(&elemen) {
-                    ep
+                let (lp, ty) = if self.perlu_bebas(&elemen) {
+                    // Elemennya tetap milik wadah: `nama` merujuknya.
+                    let ty = Ty::Ref {
+                        ubah: false,
+                        dalam: Box::new(elemen),
+                    };
+                    let rt = self.llty(&ty);
+                    let lp = self.alloca(&rt);
+                    self.simpan(&lp, &ty, &ep);
+                    (lp, ty)
+                } else if self.besar(&elemen) {
+                    (ep, elemen)
                 } else {
                     let el = self.muat(&ep, &elemen);
                     let lp = self.alloca(&et);
                     self.simpan(&lp, &elemen, &el);
-                    lp
+                    (lp, elemen)
                 };
                 self.masuk();
                 self.ikat(
                     nama,
                     Lokal {
                         ptr: lp,
-                        ty: elemen,
+                        ty,
                         pemilik: false,
                         daur: false,
                     },

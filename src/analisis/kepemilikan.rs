@@ -55,15 +55,18 @@ impl Pemeriksa<'_> {
             return;
         };
         let sebutan = sebutan_tempat(&t.akar, &t.jalur);
-        if t.lewat_ref && (!t.ubah || t.jalur.contains('[')) {
+        let elemen = t.jalur.contains('[');
+        if elemen || t.lewat_ref && !t.ubah {
+            let dari = if elemen {
+                "elemen wadahnya"
+            } else {
+                "pinjaman"
+            };
             self.galat_saran(
                 e.span,
-                format!(
-                    "muatan `{}` tidak dapat dipindahkan keluar dari pinjaman",
-                    sebutan
-                ),
+                format!("muatan `{sebutan}` tidak dapat dipindahkan keluar dari {dari}"),
                 "E0377",
-                format!("cocokkan rujukannya: `cocok &{} {{ … }}`", sebutan),
+                format!("cocokkan rujukannya: `cocok &{sebutan} {{ … }}`"),
             );
             return;
         }
@@ -109,6 +112,35 @@ impl Pemeriksa<'_> {
         if !self.probe_pindah {
             self.s.pindah.insert(e.id);
         }
+    }
+
+    /// Elemen bertipe `t` di `wadah` dipakai sebagai nilai: hanya boleh bila
+    /// dapat disalin. Wadahnya tidak boleh berlubang, dan elemen mana yang
+    /// berpindah baru diketahui saat program berjalan.
+    pub(super) fn larang_pindah_elemen(&mut self, span: Span, wadah: &Expr, t: &Ty) {
+        if self.ctx.jangan_pindah > 0 || self.s.boleh_salin(t) {
+            return;
+        }
+        let tempat = self.tempat(wadah);
+        let nama = tempat.as_ref().map(|t| sebutan_tempat(&t.akar, &t.jalur));
+        let nama = nama.unwrap_or_else(|| "…".into());
+        let daftar = tempat.is_some_and(|t| match &t.ty {
+            Ty::Ref { dalam, .. } => matches!(**dalam, Ty::Daftar(_)),
+            t => matches!(t, Ty::Daftar(_)),
+        });
+        let pinjam = format!("pinjam dengan `&{nama}[i]`");
+        self.galat_saran(
+            span,
+            format!(
+                "elemen `{nama}` bertipe `{}` tidak dapat disalin, jadi tidak dapat dipindahkan keluar lewat indeks",
+                t.sebutan()
+            ),
+            "E0377",
+            match daftar {
+                true => format!("{pinjam}, atau keluarkan dari daftarnya dengan `{nama}.keluarkan(i)`"),
+                false => pinjam,
+            },
+        );
     }
 
     pub(super) fn tolak_pindah_isi(&mut self, e: &Expr, isi: &Ty, ubah: bool) {

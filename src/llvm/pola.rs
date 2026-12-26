@@ -251,7 +251,7 @@ impl<'a> Codegen<'a> {
         };
         for (t, a) in naik.into_iter().rev() {
             if let Ty::Nama(e) = &c.pohon.tempat[a.tempat as usize].ty {
-                p = self.ptr_muatan(&p, e, a.varian as usize, a.muatan as usize);
+                p = self.alamat_muatan(&p, e, a.varian as usize, a.muatan as usize);
             }
             alamat.ada.insert(t, p.clone());
             alamat.urutan.push(t);

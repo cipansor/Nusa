@@ -78,7 +78,10 @@ impl<'a> Codegen<'a> {
                 self.emit(&format!("{} = extractvalue {} {}, 1", lx, wt, x));
                 self.emit(&format!("{} = extractvalue {} {}, 0", py, wt, y));
                 self.emit(&format!("{} = extractvalue {} {}, 1", ly, wt, y));
-                self.sama_urutan(&px, &lx, &py, &ly, d)
+                match self.perlu_bebas(d) {
+                    true => self.sama_isi(&px, &lx, &py, &ly, d),
+                    false => self.sama_urutan(&px, &lx, &py, &ly, d),
+                }
             }
             _ => {
                 let t = if *ty == Ty::Log {
@@ -91,6 +94,39 @@ impl<'a> Codegen<'a> {
                 r
             }
         }
+    }
+
+    /// Bandingkan isi dua wadah di heap yang elemennya dapat memuat wadah
+    /// lain. Runtime mengantrekannya, jadi kedalamannya tidak memakai tumpukan.
+    /// Di dalam perbandingan lain hasilnya baru diketahui kemudian; `true`
+    /// berarti belum ada yang berbeda.
+    pub(super) fn sama_isi(&mut self, px: &str, lx: &str, py: &str, ly: &str, el: &Ty) -> String {
+        let nama = format!("@nusa.sama_isi.{}", Self::mangle(el));
+        let et = self.llty(el);
+        self.fungsi_bantu(&nama, &format!("i32 {}(i8* %x, i8* %y)", nama), |g| {
+            let [x, y] = ["%x", "%y"].map(|p| {
+                let a = g.tmp();
+                g.emit(&format!("{} = bitcast i8* {} to {}*", a, p, et));
+                g.lihat(&a, el)
+            });
+            let sama = g.sama_nilai(&x, &y, el);
+            let r = g.tmp();
+            g.emit(&format!("{} = zext i1 {} to i32", r, sama));
+            g.emit(&format!("ret i32 {}", r));
+        });
+        let n = self.ukuran_konst(el);
+        let [x, y] = [px, py].map(|p| {
+            let a = self.tmp();
+            self.emit(&format!("{} = bitcast {}* {} to i8*", a, et, p));
+            a
+        });
+        let (r, c) = (self.tmp(), self.tmp());
+        self.emit(&format!(
+            "{} = call i32 @nusa_sama_isi(i8* {}, i64 {}, i8* {}, i64 {}, i64 {}, i32 (i8*, i8*)* {})",
+            r, x, lx, y, ly, n, nama
+        ));
+        self.emit(&format!("{} = icmp ne i32 {}, 0", c, r));
+        c
     }
 
     /// `@nusa.sama.<Struk>`: kesetaraan per medan, satu fungsi per struk.

@@ -61,7 +61,7 @@ for f in contoh/*.ns; do
 done
 
 echo "== kesetaraan penafsir dengan hasil kompilasi =="
-for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan pesanan pilihan wadah robot kata kas lampu catatan toko; do
+for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan pesanan pilihan wadah pohon robot kata kas lampu catatan toko; do
   harap_sama "$d"
 done
 
@@ -192,7 +192,7 @@ harap_galat "tipe tidak cocok"       E0327 "$NUSA" periksa uji/tolak/tipe.ns
 harap_galat "pinjaman keluar fungsi" E0371 "$NUSA" periksa uji/tolak/pinjaman_keluar.ns
 harap_galat "jalur tanpa kembali"    E0211 "$NUSA" periksa uji/tolak/tanpa_kembali.ns
 harap_galat "daftar tanpa tipe"      E0358 "$NUSA" periksa uji/tolak/kosong.ns
-harap_galat "Daftar bersarang"       E0203 "$NUSA" periksa uji/tolak/bersarang.ns
+harap_galat "elemen dipindah lewat []" E0377 "$NUSA" periksa uji/tolak/bersarang.ns
 harap_galat "penafsir pun menolak"   E0320 "$NUSA" jalan uji/tolak/pindah.ns
 
 echo

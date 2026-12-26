@@ -16,9 +16,8 @@ impl Sema {
 
     /// (ukuran, perataan) nilai-nilai yang disusun berurutan, sebelum
     /// dibulatkan ke perataannya.
-    fn susun<'t>(&self, isi: impl Iterator<Item = &'t Ty>) -> (u64, u64) {
-        isi.fold((0, 1), |(u, r), t| {
-            let (mu, mr) = self.ukuran(t);
+    fn susun(isi: impl Iterator<Item = (u64, u64)>) -> (u64, u64) {
+        isi.fold((0, 1), |(u, r), (mu, mr)| {
             let awal = u.div_ceil(mr).saturating_mul(mr);
             (awal.saturating_add(mu), r.max(mr))
         })
@@ -47,19 +46,24 @@ impl Sema {
                 if let Some(&u) = memo.get(n) {
                     return u;
                 }
-                // Tipe yang memuat dirinya sendiri ditolak terpisah (E0204);
+                // Struk yang memuat dirinya sendiri ditolak terpisah (E0204);
                 // di sini cukup dipastikan penelusurannya berhenti.
                 memo.insert(n.clone(), (0, 1));
                 drop(memo);
                 let hasil = if let Some(e) = self.enumerasi.get(n) {
-                    // Nomor varian, lalu ruang untuk varian terbesar.
-                    let muatan = e.muatan.iter().map(|m| self.susun(m.iter()).0);
+                    // Nomor varian, lalu ruang untuk varian terbesar. Muatan
+                    // yang dikotakkan hanya berupa penunjuk.
+                    let satu = |t: &Ty| match self.dikotakkan(n, t) {
+                        true => (8, 8),
+                        false => self.ukuran(t),
+                    };
+                    let muatan = e.muatan.iter().map(|m| Self::susun(m.iter().map(satu)).0);
                     let kata = muatan.max().unwrap_or(0).div_ceil(8);
                     (kata.saturating_add(1).saturating_mul(8), 8)
                 } else {
                     let medan = self.struk.get(n).map(|s| s.medan.as_slice());
-                    let isi = medan.unwrap_or_default().iter().map(|(_, t)| t);
-                    let (u, r) = self.susun(isi);
+                    let isi = medan.unwrap_or_default().iter();
+                    let (u, r) = Self::susun(isi.map(|(_, t)| self.ukuran(t)));
                     (u.div_ceil(r).saturating_mul(r), r)
                 };
                 self.memo_ukuran
@@ -198,9 +202,8 @@ impl Sema {
                 }),
             );
         }
-        let siklus = siklus_tipe(prog);
-        self.pabrik.bersiklus = !siklus.is_empty();
         self.siapkan_generik(prog, berkas);
+        self.periksa_rekursif(prog, berkas);
         // Semua struk dan enumerasi kini dikenal, jadi rujukan maju dan
         // kepemilikan medan dapat diperiksa dengan informasi lengkap.
         for st in &prog.struk {
@@ -229,23 +232,14 @@ impl Sema {
                 }
             }
             for m in &st.medan {
-                if !self.tipe_sah(&m.ty) {
+                // Yang berisi pinjaman sudah ditolak di atas.
+                if !mengandung_pinjaman(&m.ty) && !self.tipe_sah(&m.ty) {
                     self.galat(
                         berkas,
                         m.span,
                         self.pesan_tipe(&format!("medan `{}`", m.nama), &m.ty),
                         "E0203",
                     );
-                }
-                if let Ty::Array(d, _) = &m.ty {
-                    if !self.boleh_salin(d) {
-                        self.galat(
-                            berkas,
-                            m.span,
-                            format!("elemen larik `{}` harus bertipe yang dapat disalin", m.nama),
-                            "E0373",
-                        );
-                    }
                 }
             }
         }
@@ -264,21 +258,6 @@ impl Sema {
                 &e.generik,
                 "muatan varian",
                 &muatan,
-            );
-        }
-        let mut dilapor: HashSet<&str> = HashSet::new();
-        for t in siklus {
-            if !dilapor.insert(t.nama) {
-                continue;
-            }
-            self.galat(
-                asal(t.berkas, berkas),
-                t.span,
-                format!(
-                    "{} `{}` ikut dalam siklus tipe (rekursi tak berujung)",
-                    t.jenis, t.nama
-                ),
-                "E0204",
             );
         }
         for f in &prog.fungsi {
@@ -422,14 +401,16 @@ impl Sema {
             return;
         }
         let ukuran = tipe.iter().all(|t| self.tipe_sah(t));
-        let sendiri = self.nama_sendiri(nama).filter(|_| ukuran);
-        if let Some(a) = sendiri.and_then(|n| self.alasan_ukuran(&Ty::Nama(n))) {
+        let sendiri = Ty::Nama(self.nama_sendiri(nama));
+        if let Some(a) = self.alasan_ukuran(&sendiri).filter(|_| ukuran) {
             let pesan = format!("`{nama}` tidak dapat dipakai: {a}");
             self.galat(berkas, span, pesan, "E0203");
         }
-        for ((span, n, _), t) in isi.iter().zip(&tipe) {
+        for ((span, n, asal), t) in isi.iter().zip(&tipe) {
             let untuk = format!("{apa} `{n}`");
-            if !self.tipe_sah(t) {
+            if apa == "medan" && mengandung_pinjaman(asal) {
+                // Sudah ditolak saat struknya didaftarkan (E0372).
+            } else if !self.tipe_sah(t) {
                 self.galat(berkas, *span, self.pesan_tipe(&untuk, t), "E0203");
             } else if apa != "medan" && (mengandung_pinjaman(t) || *t == Ty::Kosong) {
                 let pesan = format!(
@@ -502,42 +483,35 @@ impl Sema {
     /// Mengapa sebuah tipe tidak dapat dipakai (`None` = sah). Satu sumber
     /// kebenaran untuk `tipe_sah` dan pesan galat E0203.
     pub(super) fn alasan_tipe(&self, t: &Ty) -> Option<String> {
+        // Pinjaman hanya dilacak di wadah yang memuatnya langsung.
+        let pinjaman = |d: &Ty| {
+            (mengandung_pinjaman(d) && !self.boleh_salin(d)).then(|| {
+                format!(
+                    "`{}` memuat pinjaman, jadi tidak dapat disimpan di wadah lain",
+                    d.sebutan()
+                )
+            })
+        };
         match t {
-            Ty::Array(d, _) => self.alasan_tipe(d).or_else(|| {
-                (!self.boleh_salin(d) || self.memuat_heap(d)).then(|| {
-                    format!(
-                        "larik tidak boleh berisi `{}` yang memiliki memori heap atau tidak dapat disalin",
-                        d.sebutan()
-                    )
-                })
-            }).or_else(|| self.alasan_ukuran(t)),
-            Ty::Irisan(d) => self.alasan_tipe(d).or_else(|| {
-                self.memuat_heap(d).then(|| {
-                    format!(
-                        "irisan tidak boleh berisi `{}` yang memiliki memori heap",
-                        d.sebutan()
-                    )
-                })
-            }),
+            Ty::Array(d, _) => self
+                .alasan_tipe(d)
+                .or_else(|| pinjaman(d))
+                .or_else(|| self.alasan_ukuran(t)),
+            Ty::Irisan(d) => self.alasan_tipe(d).or_else(|| pinjaman(d)),
             Ty::Ref { dalam, .. } if matches!(**dalam, Ty::Ref { .. }) => Some(
                 "pinjaman atas pinjaman tidak diperlukan: `&` pada sebuah pinjaman meminjam isinya"
                     .into(),
             ),
             Ty::Ref { dalam, .. } => self.alasan_tipe(dalam),
             Ty::Daftar(d) => self.alasan_tipe(d).or_else(|| {
-                if self.memuat_heap(d) {
-                    Some(format!(
-                        "`Daftar<T>` tidak boleh berisi `{}` yang memiliki memori heap (daftar bersarang belum didukung)",
-                        d.sebutan()
-                    ))
-                } else if mengandung_irisan(d) {
+                if mengandung_irisan(d) {
                     Some("`Daftar<T>` tidak boleh berisi irisan: irisan tidak boleh hidup lebih lama dari pemiliknya".into())
                 } else if mengandung_ref_ubah(d) {
                     // Isi daftar tidak punya nama tempat, jadi pinjaman
                     // `&ubah` di dalamnya tidak dapat dilacak keeksklusifannya.
                     Some("`Daftar<T>` tidak boleh berisi pinjaman `&ubah`: keeksklusifannya tidak dapat dilacak".into())
                 } else {
-                    None
+                    pinjaman(d)
                 }
             }),
             Ty::Nama(n) => {
@@ -567,14 +541,16 @@ impl Sema {
         }
     }
 
-    /// Tipe yang memiliki memori heap di dalamnya (butuh pembebasan).
-    pub(super) fn memuat_heap(&self, t: &Ty) -> bool {
+    /// Tipe yang memiliki memori heap di dalamnya (butuh pembebasan). Teks
+    /// tidak dihitung: ia berhitungan rujukan dan dapat disalin.
+    pub fn memuat_heap(&self, t: &Ty) -> bool {
         self.memuat_heap_dalam(t, &mut HashSet::new())
     }
 
     pub(super) fn memuat_heap_dalam(&self, t: &Ty, dilihat: &mut HashSet<String>) -> bool {
         match t {
             Ty::Daftar(_) => true,
+            Ty::Array(d, _) => self.memuat_heap_dalam(d, dilihat),
             Ty::Nama(n) => {
                 if let Some(h) = self.sifat_tercatat(Sifat::Heap, n) {
                     return h;
@@ -583,7 +559,8 @@ impl Sema {
                     return false;
                 }
                 let isi = self.isi_tipe(n);
-                let hasil = isi.iter().any(|t| self.memuat_heap_dalam(t, dilihat));
+                let hasil =
+                    self.berkotak(n) || isi.iter().any(|t| self.memuat_heap_dalam(t, dilihat));
                 dilihat.remove(n);
                 self.catat_sifat(Sifat::Heap, n, hasil);
                 hasil
@@ -606,7 +583,8 @@ impl Sema {
                     return true;
                 }
                 let isi = self.isi_tipe(n);
-                let hasil = isi.iter().all(|t| self.boleh_salin_dalam(t, dilihat));
+                let hasil =
+                    !self.berkotak(n) && isi.iter().all(|t| self.boleh_salin_dalam(t, dilihat));
                 dilihat.remove(n);
                 self.catat_sifat(Sifat::Salin, n, hasil);
                 hasil
@@ -713,93 +691,6 @@ pub(super) fn nama_tipe(t: &Ty) -> Option<&str> {
         Ty::Nama(n) => Some(n),
         _ => None,
     }
-}
-
-/// Nama tipe yang tersusun langsung (bukan lewat `Daftar`, `Irisan`, atau
-/// referensi) di dalam sebuah tipe. Hanya tipe langsung yang membuat siklus
-/// tata letak tak berujung.
-///
-/// Isi tipe generik dianggap langsung: `Kotak<A>` di dalam `A` hanya aman bila
-/// `Kotak` menyimpannya di `Daftar`, dan itu pun ditolak karena `A` lalu
-/// memiliki memori heap.
-pub(super) fn kumpul_nama_langsung<'a>(
-    t: &'a Ty,
-    terapan: &HashMap<&str, &'a Terapan>,
-    keluar: &mut Vec<&'a str>,
-) {
-    match t {
-        Ty::Nama(n) => match terapan.get(n.as_str()) {
-            Some(t) => {
-                keluar.push(&t.dasar);
-                for t in &t.isi {
-                    kumpul_nama_langsung(t, terapan, keluar);
-                }
-            }
-            None => keluar.push(n),
-        },
-        Ty::Terap(n, isi) => {
-            keluar.push(n);
-            for t in isi {
-                kumpul_nama_langsung(t, terapan, keluar);
-            }
-        }
-        Ty::Array(d, _) => kumpul_nama_langsung(d, terapan, keluar),
-        _ => {}
-    }
-}
-
-/// Struk atau enumerasi, untuk mencari siklus tipe.
-#[derive(Clone, Copy)]
-pub(super) struct TipeBernama<'a> {
-    jenis: &'static str,
-    nama: &'a str,
-    berkas: &'a str,
-    span: Span,
-}
-
-/// Struk dan enumerasi yang ikut dalam siklus tipe, sesuai urutan deklarasi.
-pub(super) fn siklus_tipe(prog: &Prog) -> Vec<TipeBernama<'_>> {
-    let mut tipe: Vec<TipeBernama> = Vec::with_capacity(prog.struk.len() + prog.enumerasi.len());
-    let mut isi: Vec<Vec<&str>> = Vec::with_capacity(tipe.capacity());
-    let terapan = prog.terapan.iter().map(|t| (t.nama.as_str(), t)).collect();
-    for s in &prog.struk {
-        tipe.push(TipeBernama {
-            jenis: "struk",
-            nama: &s.nama,
-            berkas: &s.berkas,
-            span: s.span,
-        });
-        let mut keluar = Vec::new();
-        for m in &s.medan {
-            kumpul_nama_langsung(&m.ty, &terapan, &mut keluar);
-        }
-        isi.push(keluar);
-    }
-    for e in &prog.enumerasi {
-        tipe.push(TipeBernama {
-            jenis: "enumerasi",
-            nama: &e.nama,
-            berkas: &e.berkas,
-            span: e.span,
-        });
-        let mut keluar = Vec::new();
-        for t in e.varian.iter().flat_map(|v| &v.muatan) {
-            kumpul_nama_langsung(t, &terapan, &mut keluar);
-        }
-        isi.push(keluar);
-    }
-    let mut idx: HashMap<&str, usize> = HashMap::new();
-    for (i, t) in tipe.iter().enumerate() {
-        idx.insert(t.nama, i);
-    }
-    let graf: Vec<Vec<usize>> = isi
-        .iter()
-        .map(|k| k.iter().filter_map(|n| idx.get(n).copied()).collect())
-        .collect();
-    let dalam_siklus = crate::graf::dalam_siklus(&graf);
-    let mut ikut = dalam_siklus.into_iter();
-    tipe.retain(|_| ikut.next().unwrap_or(false));
-    tipe
 }
 
 pub(super) fn mengandung_ref_ubah(t: &Ty) -> bool {

@@ -4,6 +4,11 @@
 //! terbesar yang ditafsirkan sebagai `%muatan.E.<nomor>`, struk berisi muatan
 //! varian itu. Nilai yang seluruh bitnya nol adalah varian pertama dengan
 //! muatan kosong, sehingga tempat yang dinolkan aman dilepas.
+//!
+//! Muatan yang memuat enumerasinya sendiri ([`Sema::dikotakkan`]) disimpan
+//! sebagai penunjuk ke kotak di heap yang dimiliki varian itu. Kotak dilepas
+//! dan dibandingkan lewat antrean di runtime, bukan rekursi, jadi senarai
+//! sejuta simpul tidak menghabiskan tumpukan.
 
 use super::teks::Rawat;
 use super::*;
@@ -24,13 +29,19 @@ impl<'a> Codegen<'a> {
             .collect();
         semua.sort_by_key(|(n, _)| *n);
         let mut m = String::new();
-        for (n, e) in semua {
-            let kata = self.sema.kata_muatan(n);
-            let n = nama_aman(n);
+        for (asli, e) in semua {
+            let kata = self.sema.kata_muatan(asli);
+            let n = nama_aman(asli);
             m.push_str(&format!("%enum.{} = type {{ i32, [{} x i64] }}\n", n, kata));
             for (i, muatan) in e.muatan.iter().enumerate() {
                 if !muatan.is_empty() {
-                    let isi: Vec<String> = muatan.iter().map(|t| self.llty(t)).collect();
+                    let isi: Vec<String> = muatan
+                        .iter()
+                        .map(|t| match self.sema.dikotakkan(asli, t) {
+                            true => format!("{}*", self.llty(t)),
+                            false => self.llty(t),
+                        })
+                        .collect();
                     let isi = isi.join(", ");
                     m.push_str(&format!("%muatan.{}.{} = type {{ {} }}\n", n, i, isi));
                 }
@@ -69,8 +80,46 @@ impl<'a> Codegen<'a> {
         r
     }
 
-    /// Alamat muatan ke-`i` varian nomor `varian` dari enumerasi di `p`.
-    pub(super) fn ptr_muatan(&mut self, p: &str, nama: &str, varian: usize, i: usize) -> String {
+    /// Alamat isi muatan ke-`i`, di dalam kotaknya bila dikotakkan.
+    pub(super) fn alamat_muatan(&mut self, p: &str, nama: &str, varian: usize, i: usize) -> String {
+        let m = self.ptr_muatan(p, nama, varian, i);
+        let info = self.sema.enumerasi.get(nama);
+        let ty = info.and_then(|e| e.muatan.get(varian)?.get(i)).cloned();
+        match ty.filter(|t| self.sema.dikotakkan(nama, t)) {
+            Some(t) => self.muat_penunjuk(&m, &t),
+            None => m,
+        }
+    }
+
+    /// Penunjuk ke nilai bertipe `ty` yang tersimpan di alamat `p`.
+    fn muat_penunjuk(&mut self, p: &str, ty: &Ty) -> String {
+        let t = self.llty(ty);
+        let r = self.tmp();
+        self.emit(&format!("{} = load {}*, {}** {}", r, t, t, p));
+        r
+    }
+
+    /// Simpan `v` di sebuah kotak dan penunjuknya di `p`. `milik`: kotaknya
+    /// ikut dilepas bersama varian ini; bila tidak, varian itu hanya dilihat
+    /// selama pernyataan ini dan kotaknya cukup di tumpukan.
+    fn kotakkan(&mut self, p: &str, ty: &Ty, v: &str, milik: bool) {
+        let t = self.llty(ty);
+        let kotak = if milik {
+            let n = self.ukuran_konst(ty);
+            let (b, k) = (self.tmp(), self.tmp());
+            self.emit(&format!("{} = call i8* @nusa_kotak(i64 {})", b, n));
+            self.emit(&format!("{} = bitcast i8* {} to {}*", k, b, t));
+            k
+        } else {
+            self.alloca(&t)
+        };
+        self.simpan(&kotak, ty, v);
+        self.emit(&format!("store {}* {}, {}** {}", t, kotak, t, p));
+    }
+
+    /// Alamat muatan ke-`i` varian nomor `varian` dari enumerasi di `p`. Yang
+    /// dikotakkan berupa penunjuk ke isinya, lihat [`Self::alamat_muatan`].
+    fn ptr_muatan(&mut self, p: &str, nama: &str, varian: usize, i: usize) -> String {
         let kata = self.sema.kata_muatan(nama);
         let nama = nama_aman(nama);
         let (g, b, r) = (self.tmp(), self.tmp(), self.tmp());
@@ -114,7 +163,11 @@ impl<'a> Codegen<'a> {
                 self.miliki(&v);
             }
             let mp = self.ptr_muatan(&p, nama, nomor, i);
-            self.simpan(&mp, t, &v.reg);
+            if self.sema.dikotakkan(nama, t) {
+                self.kotakkan(&mp, t, &v.reg, pindah);
+            } else {
+                self.simpan(&mp, t, &v.reg);
+            }
         }
         let tag = self.tmp();
         let nama = nama_aman(nama);
@@ -190,9 +243,13 @@ impl<'a> Codegen<'a> {
             g.per_varian(n, &tag, perlu, |g, i, muatan| {
                 for (j, t) in muatan.iter().enumerate() {
                     if g.perlu_rawat(t) {
-                        let mp = g.ptr_muatan(&p, n, i, j);
-                        let v = g.lihat(&mp, t);
-                        g.rawat(op, &v, t);
+                        let mp = g.alamat_muatan(&p, n, i, j);
+                        if g.sema.dikotakkan(n, t) {
+                            g.lepas_isi(&mp, "1", t);
+                        } else {
+                            let v = g.lihat(&mp, t);
+                            g.rawat(op, &v, t);
+                        }
                     }
                 }
                 g.emit("ret void");
@@ -223,10 +280,14 @@ impl<'a> Codegen<'a> {
             g.per_varian(n, &tx, ada, |g, i, muatan| {
                 let mut hasil = "true".to_string();
                 for (j, t) in muatan.iter().enumerate() {
-                    let mx = g.ptr_muatan(&px, n, i, j);
-                    let my = g.ptr_muatan(&py, n, i, j);
-                    let (vx, vy) = (g.lihat(&mx, t), g.lihat(&my, t));
-                    let r = g.sama_nilai(&vx, &vy, t);
+                    let mx = g.alamat_muatan(&px, n, i, j);
+                    let my = g.alamat_muatan(&py, n, i, j);
+                    let r = if g.sema.dikotakkan(n, t) {
+                        g.sama_isi(&mx, "1", &my, "1", t)
+                    } else {
+                        let (vx, vy) = (g.lihat(&mx, t), g.lihat(&my, t));
+                        g.sama_nilai(&vx, &vy, t)
+                    };
                     let gabung = g.tmp();
                     g.emit(&format!("{} = and i1 {}, {}", gabung, hasil, r));
                     hasil = gabung;

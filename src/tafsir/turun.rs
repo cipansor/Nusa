@@ -540,7 +540,8 @@ impl<'a> Penurun<'a> {
                 },
             },
             ExprKind::Medan { dasar, nama } => {
-                let idx = self.medan_indeks(&self.tipe(dasar), nama);
+                let td = self.tipe(dasar);
+                let idx = self.medan_indeks(&td, nama);
                 let d = self.tempat(dasar);
                 let stabil = d.stabil;
                 P {
@@ -548,6 +549,7 @@ impl<'a> Penurun<'a> {
                         dasar: Box::new(d),
                         idx,
                         nama: self.rc(nama),
+                        rujukan: matches!(td, Ty::Ref { .. }),
                     },
                     stabil,
                 }
@@ -573,6 +575,7 @@ impl<'a> Penurun<'a> {
                         baris: letak(self.modul, e.span),
                         baris_indeks: letak(self.modul, indeks.span),
                         ulang: wadah_ulang(&td),
+                        rujukan: matches!(td, Ty::Ref { .. }),
                     },
                     stabil,
                 }
@@ -719,10 +722,22 @@ impl<'a> Penurun<'a> {
                     .get(enumerasi)
                     .and_then(|e| e.posisi(varian))
                     .unwrap_or(0);
+                let sema = self.sema;
+                let info = sema.enumerasi.get(enumerasi);
+                let tipe = info.map_or(&[][..], |e| e.muatan_varian(varian));
+                let mut isi = Vec::with_capacity(muatan.len());
+                for (i, m) in muatan.iter().enumerate() {
+                    let nilai = self.simpan(m);
+                    let kotak = tipe.get(i).is_some_and(|t| sema.dikotakkan(enumerasi, t));
+                    isi.push(match kotak {
+                        true => E::Kotak(Box::new(nilai)),
+                        false => nilai,
+                    });
+                }
                 E::Varian {
                     nama: self.rc(enumerasi),
                     indeks,
-                    muatan: muatan.iter().map(|m| self.simpan(m)).collect(),
+                    muatan: isi.into(),
                 }
             }
             ExprKind::Ulang { nilai, n } => E::Ulang(Box::new(self.simpan(nilai)), *n),
@@ -918,9 +933,9 @@ impl<'a> Penurun<'a> {
         }
         let butuh = match nama {
             "cetak" | "tulis" | "daftar" => 0,
-            "panjang" | "gagal" => 1,
+            "panjang" | "gagal" | "keluarkan" => 1,
             "ambil" | "tambah" | "hapus" => 2,
-            "sisip" => 3,
+            "sisip" | "tukar" => 3,
             lain => return galat(format!("bawaan `{}` belum dikenal penafsir", lain)),
         };
         if args.len() < butuh {
@@ -961,6 +976,17 @@ impl<'a> Penurun<'a> {
             "hapus" => Bawaan::Hapus {
                 sel: self.tempat(&args[0]),
                 indeks: self.eks(&args[1]),
+                baris,
+            },
+            "keluarkan" => Bawaan::Keluarkan {
+                sel: self.tempat(&args[0]),
+                indeks: args.get(1).map(|i| self.eks(i)),
+                baris,
+            },
+            "tukar" => Bawaan::Tukar {
+                sel: self.tempat(&args[0]),
+                i: self.eks(&args[1]),
+                j: self.eks(&args[2]),
                 baris,
             },
             _ => Bawaan::Gagal(self.eks(&args[0])),

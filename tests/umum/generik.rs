@@ -28,7 +28,40 @@ enumerasi Mungkin@!{T} { Ada(T), Tidak }
 
 enumerasi Hasil@!{T;G} { Oke(T), Gagal(G, bil) }
 
+enumerasi Senarai@!{T} { Ujung, Sambung(T, Senarai@{T}) }
+
 fungsi kenal@!{T}(x: T) -> T { kembali x }
+
+fungsi dorong@!{T}(s: &ubah Senarai@{T}, x: T) {
+    tetap lama = s;
+    s = Senarai@.{T}::Sambung(x, lama);
+}
+
+fungsi cabut@!{T}(s: &ubah Senarai@{T}, lain_: T) -> T {
+    ubah h = lain_;
+    tetap lama = s;
+    s = cocok lama {
+        kasus Sambung(x, ekor) -> { h = x; ekor }
+        kasus Ujung -> Senarai@.{T}::Ujung,
+    };
+    kembali h
+}
+
+fungsi balikkan@!{T}(s: Senarai@{T}) -> Senarai@{T} {
+    ubah sisa = s;
+    ubah h: Senarai@{T} = Senarai@.{T}::Ujung;
+    selama sisa != Senarai@.{T}::Ujung {
+        sisa = cocok sisa {
+            kasus Sambung(x, ekor) -> { dorong@.{T}(&ubah h, x); ekor }
+            kasus Ujung -> Senarai@.{T}::Ujung,
+        }
+    }
+    kembali h
+}
+
+fungsi banyak_simpul@!{T}(s: &Senarai@{T}) -> bil {
+    kembali cocok s { kasus Ujung -> 0, kasus Sambung(_, ekor) -> 1 + banyak_simpul@.{T}(ekor) }
+}
 
 fungsi pilih@!{T}(c: log, a: T, b: T) -> T {
     jika c { kembali a }
@@ -424,7 +457,24 @@ impl Generator<'_> {
         let ty = self.isi_acak();
         let t = ty.nama();
         let k = self.baru("g");
-        match self.r.bawah(4) {
+        match self.r.bawah(5) {
+            4 => {
+                self.baris(&format!(
+                    "ubah {k}: Senarai@{{{t}}} = Senarai@.{{{t}}}::Ujung;"
+                ));
+                for _ in 0..1 + self.r.bawah(4) {
+                    let e = self.eks(ty, 1);
+                    self.baris(&format!("dorong@.{{{t}}}(&ubah {k}, {e});"));
+                }
+                if self.r.peluang(50) {
+                    self.baris(&format!("{k} = balikkan@.{{{t}}}({k});"));
+                }
+                let l = self.baru("v");
+                let e = self.eks(ty, 1);
+                self.baris(&format!("ubah {l}: {t} = cabut@.{{{t}}}(&ubah {k}, {e});"));
+                self.ikat(l, ty, true);
+                self.baris(&format!("cetak(banyak_simpul@.{{{t}}}(&{k}))"));
+            }
             0 => {
                 let e = self.eks(ty, 1);
                 let nilai = match self.r.peluang(50) {
