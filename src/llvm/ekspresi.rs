@@ -142,13 +142,21 @@ impl<'a> Codegen<'a> {
                 }
                 self.konversi(v, ty, self.letak(e.span))
             }
-            ExprKind::StrukLit { nama, medan } => {
-                let ty = Ty::Nama(nama.clone());
+            ExprKind::StrukLit { medan, .. } => {
+                // Nama lengkapnya bila generik (`Kotak<bil>`) hanya ada di
+                // hasil analisis.
+                let Ty::Nama(nama) = &t else {
+                    return Val {
+                        reg: "0".into(),
+                        ty: t,
+                    };
+                };
+                let ty = t.clone();
                 if self.besar(&ty) {
                     return self.struk_besar(e, nama, medan, ty);
                 }
                 let info = self.sema.struk.get(nama).cloned();
-                let st = format!("%struk.{}", nama_ir(nama));
+                let st = format!("%struk.{}", nama_aman(nama));
                 let mut reg = "undef".to_string();
                 let pindah = self.ctx.jangan_pindah == 0 && self.perlu_bebas(&ty);
                 if let Some(info) = info {
@@ -181,7 +189,10 @@ impl<'a> Codegen<'a> {
                 enumerasi,
                 varian,
                 muatan,
-            } => self.varian_baru(enumerasi, varian, muatan),
+            } => match &t {
+                Ty::Nama(nama) => self.varian_baru(nama, varian, muatan),
+                _ => self.varian_baru(enumerasi, varian, muatan),
+            },
             ExprKind::Ulang { nilai, n } => self.larik_ulang(nilai, *n, t),
             ExprKind::ArrayLit(isi) => {
                 if let Some(v) = self.literal_global(e, &t) {

@@ -154,6 +154,12 @@ impl Pengurai<'_> {
     pub(super) fn alias(&mut self) -> Option<Alias> {
         let mulai = self.maju().1;
         let (nama, _) = self.harap_ident("nama jenis")?;
+        if self.intip() == &Tok::Kecil {
+            let pesan = format!("`jenis {nama}` tidak dapat menerima parameter tipe");
+            let saran = "buat `struk` atau `enumerasi` generik, atau sebut isinya, mis. `jenis K = Kotak<bil>`";
+            self.galat_param(self.intip_span(), pesan, saran);
+            return None;
+        }
         self.harap(Tok::Sama, "deklarasi `jenis`")?;
         let ty = self.tipe();
         self.makan(&Tok::TitikKoma);
@@ -168,6 +174,7 @@ impl Pengurai<'_> {
     pub(super) fn struk(&mut self) -> Option<Struk> {
         let mulai = self.maju().1;
         let (nama, _) = self.harap_ident("`struk`")?;
+        let generik = self.parameter_tipe()?;
         self.harap(Tok::LBrace, "badan struk")?;
         let mut medan = Vec::new();
         loop {
@@ -210,6 +217,7 @@ impl Pengurai<'_> {
         Some(Struk {
             berkas: self.berkas.to_string(),
             nama,
+            generik,
             medan,
             span: mulai,
         })
@@ -218,6 +226,7 @@ impl Pengurai<'_> {
     pub(super) fn enumerasi(&mut self) -> Option<Enumerasi> {
         let mulai = self.maju().1;
         let (nama, _) = self.harap_ident("`enumerasi`")?;
+        let generik = self.parameter_tipe()?;
         self.harap(Tok::LBrace, "badan enumerasi")?;
         let mut varian = Vec::new();
         loop {
@@ -262,6 +271,7 @@ impl Pengurai<'_> {
         Some(Enumerasi {
             berkas: self.berkas.to_string(),
             nama,
+            generik,
             varian,
             span: mulai,
         })
@@ -272,6 +282,12 @@ impl Pengurai<'_> {
         let luar = self.makan(&Tok::Luar);
         self.harap(Tok::Fungsi, "awal fungsi")?;
         let (nama, _) = self.harap_ident("nama fungsi")?;
+        let awal = self.id;
+        let generik = self.parameter_tipe()?;
+        if luar && !generik.is_empty() {
+            let pesan = "`luar fungsi` tidak dapat menerima parameter tipe".to_string();
+            self.galat_param(generik[0].span, pesan, "sebut tipe yang sebenarnya");
+        }
         self.harap(Tok::LPar, "daftar parameter")?;
         let mut params = Vec::new();
         if !self.makan(&Tok::RPar) {
@@ -350,6 +366,8 @@ impl Pengurai<'_> {
             modul: 0,
             berkas: self.berkas.to_string(),
             nama,
+            generik,
+            nomor: (awal, self.id),
             params,
             hasil,
             perlu,
@@ -358,6 +376,73 @@ impl Pengurai<'_> {
             span: mulai,
             luar,
         })
+    }
+
+    pub(super) fn galat_param(&mut self, span: Span, pesan: String, saran: &str) {
+        self.diag
+            .push(Diagnostik::galat(self.berkas, span, pesan, "E0128").saran(saran));
+    }
+
+    /// `<T, U>` setelah nama deklarasi; kosong bila tidak ada.
+    fn parameter_tipe(&mut self) -> Option<Vec<ParamTipe>> {
+        let mut daftar: Vec<ParamTipe> = Vec::new();
+        if !self.makan(&Tok::Kecil) {
+            return Some(daftar);
+        }
+        loop {
+            let (nama, span) = self.harap_ident("parameter tipe")?;
+            if tipe_bawaan(&nama).is_some() {
+                let pesan = format!("`{nama}` adalah tipe bawaan, bukan nama parameter tipe");
+                self.galat_param(span, pesan, "pakai nama lain, mis. `T`");
+            } else if daftar.iter().any(|p| p.nama == nama) {
+                let pesan = format!("parameter tipe `{nama}` ganda");
+                self.galat_param(span, pesan, "beri setiap parameter nama sendiri");
+            } else if daftar.len() == PARAM_TIPE_MAKS {
+                let pesan = format!("paling banyak {PARAM_TIPE_MAKS} parameter tipe");
+                self.galat_param(span, pesan, "gabungkan beberapa tipe dalam satu `struk`");
+                return None;
+            }
+            daftar.push(ParamTipe { nama, span });
+            if self.intip() == &Tok::TitikDua {
+                let pesan = "syarat parameter tipe tidak perlu ditulis".to_string();
+                let saran = "cukup `<T>`: yang dilakukan badannya pada `T` diperiksa untuk setiap tipe yang dipakai";
+                self.galat_param(self.intip_span(), pesan, saran);
+                return None;
+            }
+            if !self.makan(&Tok::Koma) || self.intip() == &Tok::Besar {
+                break;
+            }
+        }
+        self.harap(Tok::Besar, "akhir parameter tipe")?;
+        Some(daftar)
+    }
+
+    /// `<A, B>` setelah nama tipe.
+    fn isian_tipe(&mut self) -> Vec<Ty> {
+        let mut isi = Vec::new();
+        while self.intip() != &Tok::Besar {
+            // Nomor menandai panjangnya, lihat `Fungsi::nomor`.
+            self.id_baru();
+            isi.push(self.tipe());
+            if !self.makan(&Tok::Koma) {
+                break;
+            }
+        }
+        self.harap(Tok::Besar, "akhir isi parameter tipe");
+        isi
+    }
+
+    /// Tipe tujuan `sebagai`. `<` sesudah nama adalah perbandingan:
+    /// `x sebagai Umur < 17`.
+    pub(super) fn tipe_konversi(&mut self) -> Ty {
+        match self.intip() {
+            Tok::Ident(n) if self.intip_n(1) == &Tok::Kecil && !tipe_wadah(n) => {
+                let n = n.clone();
+                self.maju();
+                tipe_bawaan(&n).unwrap_or(Ty::Nama(n))
+            }
+            _ => self.tipe(),
+        }
     }
 
     pub(super) fn tipe(&mut self) -> Ty {
@@ -492,7 +577,12 @@ impl Pengurai<'_> {
                                     nama = format!("{nama}::{t}");
                                 }
                             }
-                            Ty::Nama(nama)
+                            if self.makan(&Tok::Kecil) {
+                                let isi = self.isian_tipe();
+                                Ty::Terap(nama, isi)
+                            } else {
+                                Ty::Nama(nama)
+                            }
                         }
                     },
                 };
@@ -510,6 +600,14 @@ impl Pengurai<'_> {
             }
         }
     }
+}
+
+/// Tipe bawaan yang ditulis dengan isinya: `Daftar<T>`.
+fn tipe_wadah(nama: &str) -> bool {
+    matches!(
+        nama,
+        "Daftar" | "Dft" | "daftar" | "dft" | "irisan" | "Irisan" | "deret" | "Deret"
+    )
 }
 
 /// Tipe dasar menurut namanya, termasuk singkatannya.

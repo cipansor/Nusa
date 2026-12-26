@@ -3,6 +3,7 @@
 //! luber bilangan, bagi nol), lalu memeriksanya dengan Z3 melalui SMT-LIB2.
 
 use crate::analisis::{Panggilan, Sema};
+use crate::ruang::nama_aman;
 use crate::sintaks::ast::*;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -491,6 +492,17 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
         }
         lap.fungsi.push(hasil);
     }
+    for nama in &sema.generik_menganggur {
+        lap.fungsi.push(HasilFungsi {
+            nama: nama.clone(),
+            tugas: vec![],
+            dilewati: Some(
+                "fungsi generik dibuktikan per tipe, dan belum ada yang memanggilnya".into(),
+            ),
+            catatan: vec![],
+        });
+        lap.dilewati += 1;
+    }
     lap
 }
 
@@ -560,6 +572,22 @@ fn panjang_tipe(t: &Ty) -> Option<String> {
     }
 }
 
+/// `nama` tanpa huruf yang tidak boleh ada di simbol SMT. Nama berbeda dapat
+/// menjadi sama, jadi nomor versinya dihitung menurut hasilnya.
+fn nama_simbol(nama: &str) -> String {
+    let sah = |c: char| c.is_alphanumeric() || c == '_';
+    nama.chars().map(|c| if sah(c) { c } else { '_' }).collect()
+}
+
+/// Nama tipe `t` sebuah nilai; `tertulis` hanya bila analisis tidak
+/// mencatatnya.
+fn nama_lengkap<'a>(t: &'a Ty, tertulis: &'a str) -> &'a str {
+    match t {
+        Ty::Nama(n) => n,
+        _ => tertulis,
+    }
+}
+
 fn bool_ty(t: &Ty) -> bool {
     matches!(t, Ty::Log)
 }
@@ -576,18 +604,9 @@ impl Vc<'_> {
     }
 
     fn segar(&mut self, nama: &str, ty: &Ty) -> String {
-        let v = self.versi.entry(nama.to_string()).or_insert(0);
+        let bersih = nama_simbol(nama);
+        let v = self.versi.entry(bersih.clone()).or_insert(0);
         *v += 1;
-        let bersih: String = nama
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
         let s = format!("{}_{}", bersih, *v);
         let srt = sort(ty);
         self.deklarasi(&s, &srt);
@@ -644,18 +663,9 @@ impl Vc<'_> {
             t if yg_bulat(t) || bool_ty(t) || larik_skalar(t) || *t == Ty::Teks => sort(t),
             _ => return suku,
         };
-        let v = self.versi.entry(format!("{}__d", dasar)).or_insert(0);
+        let bersih = nama_simbol(dasar);
+        let v = self.versi.entry(format!("{}__d", bersih)).or_insert(0);
         *v += 1;
-        let bersih: String = dasar
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
         let c = format!("{}__d{}", bersih, *v);
         self.deklarasi(&c, &srt);
         if hanya_identitas(ty) {

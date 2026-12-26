@@ -335,7 +335,8 @@ impl<'a> Codegen<'a> {
                 s.push(']');
                 Some(s)
             }
-            ExprKind::StrukLit { nama, medan } => {
+            ExprKind::StrukLit { medan, .. } => {
+                let Ty::Nama(nama) = ty else { return None };
                 let info = self.sema.struk.get(nama).cloned()?;
                 let nilai: HashMap<&str, &Expr> =
                     medan.iter().map(|(n, v)| (n.as_str(), v)).collect();

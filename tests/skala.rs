@@ -1226,3 +1226,135 @@ fn banyak_impor_selektif_dan_rantai_alias_tetap_linear() {
     assert!(galat(&o).contains("E0115"), "{}", galat(&o));
     assert!(t < BATAS, "{t:?}");
 }
+
+/// Setiap susunan tipe mendapat salinannya sendiri. Banyaknya salinan boleh
+/// sebanding dengan programnya, dan tahap sesudahnya tetap linear.
+#[test]
+fn ribuan_salinan_generik_tetap_linear() {
+    let n = 5_000;
+    let mut s = String::from(
+        "struk Kotak<T> { isi: T }\nfungsi id<T>(x: T) -> T { kembali x }\n\
+         fungsi bungkus<T>(x: T) -> Kotak<T> { kembali Kotak { isi: id(x) } }\n",
+    );
+    let mut badan = String::new();
+    for i in 0..n {
+        // Rantai fungsi generik, dan satu tipe baru untuk setiap baris.
+        s += &format!(
+            "fungsi f{i}<T>(x: T) -> T {{ kembali f{}(x) }}\nstruk S{i} {{ x: bil }}\n",
+            i + 1
+        );
+        badan += &format!("    s += bungkus(S{i} {{ x: {i} }}).isi.x;\n");
+        badan += "    s += id(1);\n";
+    }
+    s += &format!("fungsi f{n}<T>(x: T) -> T {{ kembali x }}\n");
+    s += &format!("fungsi utama() {{\n    ubah s = f0(0);\n{badan}    cetak(s)\n}}\n");
+    let f = tulis("salinan.ns", &s);
+    let f = f.to_str().unwrap();
+    for perintah in ["periksa", "ir"] {
+        let (o, t) = jalankan_terukur(&[perintah, f]);
+        assert!(o.status.success(), "{}", galat(&o));
+        assert!(t < BATAS, "{perintah}: {t:?}");
+    }
+    let (o, t) = jalankan_terukur(&["jalan", f]);
+    assert!(o.status.success(), "{}", galat(&o));
+    let harap = format!("{}\n", n * (n - 1) / 2 + n);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), harap);
+    assert!(t < BATAS, "{t:?}");
+}
+
+/// Program pendek dapat meminta salinan yang berlipat ganda atau tidak
+/// berujung. Semuanya ditolak dengan satu galat sebelum sempat membesar.
+#[test]
+fn salinan_generik_yang_meledak_ditolak_dengan_cepat() {
+    let awal = "struk K<T> { isi: T }\nstruk P<A, B> { a: A, b: B }\n";
+    let ujung = "fungsi utama() { }\n";
+    let rantai: String = (0..60)
+        .map(|i| {
+            format!(
+                "struk S{i}<T> {{ a: S{0}<K<T>>, b: S{0}<P<T, bil>> }}\n",
+                i + 1
+            )
+        })
+        .collect();
+    let alias: String = (0..60)
+        .map(|i| format!("jenis A{i} = P<A{0}, A{0}>\n", i + 1))
+        .collect();
+    let besar: String = (0..2_000)
+        .map(|i| format!("    tetap v{i} = x;\n"))
+        .collect();
+    let banyak: String = (0..2_000)
+        .map(|i| format!("struk S{i} {{ x: bil }}\nfungsi g{i}() {{ b(S{i} {{ x: {i} }}) }}\n"))
+        .collect();
+    let kasus = [
+        (
+            "berlipat",
+            "fungsi f<T>(x: T, n: bil) {\n    jika n > 0 { f(P { a: x, b: 1 }, n - 1); f(P { a: 1, b: x }, n - 1) }\n}\nfungsi g() { f(1, 3) }\n".to_string(),
+            "E0409",
+        ),
+        (
+            "membesar",
+            "fungsi f<T>(x: T, n: bil) {\n    jika n > 0 { f(P { a: x, b: x }, n - 1) }\n}\nfungsi g() { f(1, 3) }\n".to_string(),
+            "E0412",
+        ),
+        (
+            "struk",
+            format!("{rantai}struk S60<T> {{ a: T }}\nfungsi f(x: S0<bil>) {{ }}\n"),
+            "E0409",
+        ),
+        (
+            "alias",
+            format!("{alias}jenis A60 = bil\nfungsi f(x: A0) {{ }}\n"),
+            "E0408",
+        ),
+        // Badan panjang kali banyak tipe: kuadratik terhadap programnya.
+        (
+            "hasil_kali",
+            format!("fungsi b<T>(x: T) {{\n{besar}}}\n{banyak}"),
+            "E0409",
+        ),
+    ];
+    for (nama, isi, kode) in kasus {
+        let f = tulis(&format!("ledak_{nama}.ns"), &format!("{awal}{isi}{ujung}"));
+        let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+        let g = galat(&o);
+        assert!(g.contains(kode), "{nama}: {g}");
+        assert_eq!(g.matches("galat[").count(), 1, "{nama}: {g}");
+        assert!(t < BATAS, "{nama}: {t:?}");
+    }
+}
+
+/// Rantai struk generik: alasan penolakannya tidak boleh menyebut seluruh
+/// jalurnya, dan `f(f(f(…)))` tidak menyimpulkan ulang isinya.
+#[test]
+fn rantai_generik_panjang_tetap_linear() {
+    let n = 30_000;
+    let rantai: String = (0..n)
+        .map(|i| format!("struk S{i}<T> {{ a: S{}<T> }}\n", i + 1))
+        .collect();
+    let s = format!(
+        "{rantai}struk S{n}<T> {{ a: T, b: Daftar<T> }}\nfungsi f(x: S0<Daftar<bil>>) {{ }}\nfungsi utama() {{ }}\n"
+    );
+    let f = tulis("rantai_generik.ns", &s);
+    let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    let g = galat(&o);
+    assert!(
+        g.contains(&format!("medan `b` di `S{n}`")) && g.len() < 2_000,
+        "{g}"
+    );
+    assert!(t < BATAS, "{t:?}");
+
+    let sarang = format!("{}x{}", "id(".repeat(30), ")".repeat(30));
+    let baris = format!("    s += {sarang} % 7;\n").repeat(2_000);
+    let s = format!(
+        "fungsi id<T>(x: T) -> T {{ kembali x }}\nfungsi utama() {{\n    ubah s = 0; tetap x = 9;\n{baris}    cetak(s)\n}}\n"
+    );
+    let f = tulis("sarang_generik.ns", &s);
+    let (o, t) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "4000\n",
+        "{}",
+        galat(&o)
+    );
+    assert!(t < BATAS, "{t:?}");
+}

@@ -331,7 +331,9 @@ impl Pemeriksa<'_> {
             );
             return None;
         };
-        if let Some(e) = enumerasi.filter(|e| *ty != Ty::Nama(e.to_string())) {
+        // `Mungkin::Ada(x)` cocok dengan `Mungkin<bil>`.
+        let sama = |e: &&str| matches!(ty, Ty::Nama(n) if n == e || self.s.dasar_tipe(n) == *e);
+        if let Some(e) = enumerasi.filter(|e| !sama(e)) {
             self.galat(
                 p.span,
                 format!(

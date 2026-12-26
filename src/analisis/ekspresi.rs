@@ -1,5 +1,6 @@
 //! Pemeriksaan ekspresi: tipe, operator, literal, proyeksi, dan pinjaman.
 
+use super::generik::urutan;
 use super::*;
 
 impl Pemeriksa<'_> {
@@ -19,7 +20,13 @@ impl Pemeriksa<'_> {
             let ta = self.eks(a, Some(&tb));
             (ta, tb)
         } else {
-            let ta = self.eks_nilai(a, harap);
+            // Cabang-cabang `a` hanya literal, tetapi berisi pernyataan, jadi
+            // urutannya tetap: cukup lihat tipe `b`.
+            let cabang = matches!(a.kind, ExprKind::Jika(_) | ExprKind::Cocok(_));
+            let bebas = harap.is_none() && cabang && a.tipe_bebas();
+            let lihat = bebas.then(|| self.sekilas(b)).flatten();
+            let lihat = lihat.map(|t| self.s.terapkan(&t, &[], &[]));
+            let ta = self.eks_nilai(a, harap.or(lihat.as_ref()));
             let tb = self.eks(b, Some(&ta));
             (ta, tb)
         }
@@ -128,7 +135,14 @@ impl Pemeriksa<'_> {
     }
 
     /// `Enumerasi::Varian(muatan, …)`.
-    fn varian(&mut self, span: Span, enumerasi: &str, varian: &str, muatan: &[Expr]) -> Ty {
+    fn varian(
+        &mut self,
+        span: Span,
+        enumerasi: &str,
+        varian: &str,
+        muatan: &[Expr],
+        harap: Option<&Ty>,
+    ) -> Ty {
         let info = self.s.enumerasi.get(enumerasi).cloned();
         let posisi = info.as_ref().and_then(|e| e.posisi(varian));
         let tipe: &[Ty] = match &info {
@@ -178,10 +192,23 @@ impl Pemeriksa<'_> {
             ),
             _ => {}
         }
-        for (i, m) in muatan.iter().enumerate() {
-            let harap = tipe.get(i);
-            let t = self.eks(m, harap);
-            if let Some(h) = harap.filter(|h| **h != t) {
+        let nilai = || muatan.iter().enumerate().map(|(i, m)| (m, tipe.get(i)));
+        let mut tk = info.as_ref().and_then(|e| {
+            let sendiri = self.s.tipe_sendiri(enumerasi, &e.generik)?;
+            Some(self.taksiran(&e.generik, &sendiri, harap, nilai()))
+        });
+        let mut pas = posisi.is_some() && tipe.len() == muatan.len();
+        for i in urutan(nilai()) {
+            let (m, pola) = (&muatan[i], tipe.get(i));
+            let (t, harap) = match (&mut tk, pola) {
+                (Some(tk), Some(p)) => {
+                    let (t, h) = self.taksir(m, p, tk);
+                    (t, Some(h))
+                }
+                _ => (self.eks(m, pola), pola.cloned()),
+            };
+            if let Some(h) = harap.filter(|h| *h != t) {
+                pas &= t == Ty::Galat;
                 self.galat(
                     m.span,
                     format!(
@@ -194,9 +221,18 @@ impl Pemeriksa<'_> {
                 );
             }
         }
-        match info {
-            Some(_) => Ty::Nama(enumerasi.to_string()),
-            None => Ty::Galat,
+        match (info, tk) {
+            (None, _) => Ty::Galat,
+            (Some(_), None) => Ty::Nama(enumerasi.to_string()),
+            (Some(_), Some(_)) if !pas => Ty::Galat,
+            (Some(e), Some(tk)) => {
+                let apa = format!("{enumerasi}::{varian}");
+                let sendiri = self.s.tipe_sendiri(enumerasi, &e.generik);
+                match self.simpulkan(span, &apa, (&sendiri.unwrap_or(Ty::Galat), &[]), tk) {
+                    Some(isi) => self.tipe_terapan(span, enumerasi, &e.generik, &isi),
+                    None => Ty::Galat,
+                }
+            }
         }
     }
 
@@ -221,9 +257,15 @@ impl Pemeriksa<'_> {
         match &e.kind {
             ExprKind::Bil(v) => {
                 let t = match harap {
-                    Some(t @ (Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Nat | Ty::Nat8 | Ty::Huruf)) => {
-                        t.clone()
-                    }
+                    Some(
+                        t @ (Ty::Bil
+                        | Ty::Bil32
+                        | Ty::Bil8
+                        | Ty::Nat
+                        | Ty::Nat8
+                        | Ty::Huruf
+                        | Ty::Param(_)),
+                    ) => t.clone(),
                     _ => Ty::Bil,
                 };
                 if !nilai_muat(&t, *v) {
@@ -439,7 +481,7 @@ impl Pemeriksa<'_> {
             ExprKind::Uner(op, a) => match op {
                 UnOp::Neg => {
                     let t = self.eks_nilai(a, harap);
-                    if !matches!(t, Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Pecah) {
+                    if !matches!(t, Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Pecah | Ty::Param(_)) {
                         self.galat(
                             a.span,
                             format!("`-` hanya untuk bilangan bertanda, bukan `{}`", t.sebutan()),
@@ -783,7 +825,12 @@ impl Pemeriksa<'_> {
                 // sebanding dengan isinya, bukan dengan ukuran struknya.
                 let mut dilihat: HashSet<usize> = HashSet::new();
                 let mut salah_tulis = false;
-                for (mn, mv) in medan {
+                let tipe_medan = |mn: &String| info.indeks.get(mn).map(|i| &info.medan[*i].1);
+                let nilai = || medan.iter().map(|(mn, mv)| (mv, tipe_medan(mn)));
+                let sendiri = self.s.tipe_sendiri(nama, &info.generik);
+                let mut tk = sendiri.map(|t| self.taksiran(&info.generik, &t, harap, nilai()));
+                for i in urutan(nilai()) {
+                    let (mn, mv) = &medan[i];
                     match info.indeks.get(mn) {
                         Some(i) => {
                             if !dilihat.insert(*i) {
@@ -793,8 +840,11 @@ impl Pemeriksa<'_> {
                                     "E0343",
                                 );
                             }
-                            let harap_m = info.medan[*i].1.clone();
-                            let tm = self.eks(mv, Some(&harap_m));
+                            let pola = &info.medan[*i].1;
+                            let (tm, harap_m) = match &mut tk {
+                                Some(tk) => self.taksir(mv, pola, tk),
+                                None => (self.eks(mv, Some(pola)), pola.clone()),
+                            };
                             if !self.cocok(&harap_m, &tm) {
                                 self.galat(
                                     mv.span,
@@ -845,13 +895,24 @@ impl Pemeriksa<'_> {
                     let pesan = format!("medan {kurang}{lain} belum diisi pada literal `{nama}`");
                     self.galat(e.span, pesan, "E0346");
                 }
-                Ty::Nama(nama.clone())
+                let Some(tk) = tk else {
+                    return Ty::Nama(nama.clone());
+                };
+                if kurang_total > 0 {
+                    return Ty::Galat;
+                }
+                let sendiri = self.s.tipe_sendiri(nama, &info.generik);
+                let sendiri = sendiri.unwrap_or(Ty::Galat);
+                match self.simpulkan(e.span, &format!("{nama} {{ … }}"), (&sendiri, &[]), tk) {
+                    Some(isi) => self.tipe_terapan(e.span, nama, &info.generik, &isi),
+                    None => Ty::Galat,
+                }
             }
             ExprKind::Varian {
                 enumerasi,
                 varian,
                 muatan,
-            } => self.varian(e.span, enumerasi, varian, muatan),
+            } => self.varian(e.span, enumerasi, varian, muatan, harap),
             ExprKind::ArrayLit(isi) => {
                 let harap_elemen = match harap {
                     Some(Ty::Array(t, _)) => Some((**t).clone()),
@@ -975,7 +1036,7 @@ impl Pemeriksa<'_> {
 
 pub(super) fn nilai_muat(t: &Ty, v: i64) -> bool {
     match t {
-        Ty::Bil => true,
+        Ty::Bil | Ty::Param(_) => true,
         Ty::Bil32 => v >= i32::MIN as i64 && v <= i32::MAX as i64,
         Ty::Bil8 => v >= i8::MIN as i64 && v <= i8::MAX as i64,
         Ty::Nat => v >= 0,

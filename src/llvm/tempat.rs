@@ -240,8 +240,8 @@ impl<'a> Codegen<'a> {
         self.emit(&format!(
             "{} = getelementptr %struk.{}, %struk.{}* {}, i32 0, i32 {}",
             p,
-            nama_ir(struk),
-            nama_ir(struk),
+            nama_aman(struk),
+            nama_aman(struk),
             bp,
             idx
         ));

@@ -690,6 +690,7 @@ impl<'a> Penurun<'a> {
                 }
             }
             ExprKind::StrukLit { nama, medan } => {
+                let nama = &self.nama_lengkap(e, nama);
                 let Some(info) = self.sema.struk.get(nama) else {
                     return galat(format!("struk `{}` tidak dikenal", nama));
                 };
@@ -711,6 +712,7 @@ impl<'a> Penurun<'a> {
                 varian,
                 muatan,
             } => {
+                let enumerasi = &self.nama_lengkap(e, enumerasi);
                 let indeks = self
                     .sema
                     .enumerasi
@@ -745,6 +747,15 @@ impl<'a> Penurun<'a> {
                 let kasus = self.kasus(&p.nilai, &p.kasus, p.lainnya.as_ref(), Self::cabang);
                 E::Cocok(Box::new(PilihCocok { nilai, kasus }))
             }
+        }
+    }
+
+    /// Nama struk atau enumerasi yang dibuat `e`; yang generik ditulis dengan
+    /// isinya (`Kotak<bil>`).
+    fn nama_lengkap(&self, e: &Expr, tertulis: &str) -> String {
+        match self.sema.tipe.get(&e.id) {
+            Some(Ty::Nama(n)) => n.clone(),
+            _ => tertulis.to_string(),
         }
     }
 

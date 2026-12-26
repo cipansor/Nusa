@@ -276,8 +276,8 @@ impl Pemuat<'_> {
             let diag = satuan.diag;
             return Err(Gagal::Diagnostik { diag, sumber });
         }
-        let prog = satuan.prog;
-        let mut s = analisis::periksa(&prog, &satuan.ruang, berkas, opsi.boleh_takaman, repl);
+        let mut prog = satuan.prog;
+        let mut s = analisis::periksa(&mut prog, &satuan.ruang, berkas, opsi.boleh_takaman, repl);
         let mut semua = satuan.diag;
         semua.append(&mut s.diag);
         if opsi.boleh_modul {

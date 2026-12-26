@@ -529,6 +529,50 @@ impl Pemeriksa<'_> {
         self.ctx.jangan_pindah -= 1;
     }
 
+    /// Argumen ke-`i` fungsi `nama`, bertipe `t`, untuk parameter bertipe `p`.
+    /// `hasil` adalah tipe hasil fungsinya.
+    pub(super) fn argumen_masuk(
+        &mut self,
+        nama: &str,
+        i: usize,
+        a: &Expr,
+        t: &Ty,
+        p: &Ty,
+        hasil: &Ty,
+    ) {
+        self.tunda_ubah(a);
+        self.pinjam_ulang_argumen(a, t, p);
+        if matches!(hasil, Ty::Irisan(_)) && pinjaman_jadi_irisan(p, t) && pinjaman_daftar(t) {
+            self.galat(
+                a.span,
+                format!(
+                    "`{}` mengembalikan irisan, jadi argumen irisannya tidak boleh berasal dari `Daftar<T>`: isi daftar dapat berpindah saat ditumbuhkan",
+                    nama
+                ),
+                "E0355",
+            );
+        }
+        if self.cocok(p, t) || pinjaman_jadi_irisan(p, t) || diteruskan_sebagai_baca(a, p, t) {
+            return;
+        }
+        let pesan = format!(
+            "argumen ke-{} `{}` bertipe `{}`, diharapkan `{}`",
+            i + 1,
+            nama,
+            t.sebutan(),
+            p.sebutan()
+        );
+        match (p, t) {
+            (Ty::Irisan(x), Ty::Daftar(y)) if x == y => self.galat_saran(
+                a.span,
+                pesan,
+                "E0355",
+                "pinjam daftarnya sebagai irisan dengan `&`, mis. `f(&d)`; tanpa `&` daftar akan dipindahkan".into(),
+            ),
+            _ => self.galat(a.span, pesan, "E0355"),
+        }
+    }
+
     pub(super) fn panggil_dalam(
         &mut self,
         e: &Expr,
@@ -632,6 +676,13 @@ impl Pemeriksa<'_> {
                     "E0354",
                 );
             }
+            if !sig.generik.is_empty() {
+                if args.len() == sig.params.len() {
+                    return self.panggil_generik(e, &nama, &sig, args, harap);
+                }
+                self.buang(args);
+                return Ty::Galat;
+            }
             for (i, a) in args.iter().enumerate() {
                 match sig.params.get(i) {
                     Some(p) => {
@@ -639,42 +690,7 @@ impl Pemeriksa<'_> {
                         self.ctx.jangan_pindah = 0;
                         let t = self.eks(a, Some(p));
                         self.ctx.jangan_pindah = simpan;
-                        self.tunda_ubah(a);
-                        self.pinjam_ulang_argumen(a, &t, p);
-                        if matches!(sig.hasil, Ty::Irisan(_))
-                            && pinjaman_jadi_irisan(p, &t)
-                            && pinjaman_daftar(&t)
-                        {
-                            self.galat(
-                                a.span,
-                                format!(
-                                    "`{}` mengembalikan irisan, jadi argumen irisannya tidak boleh berasal dari `Daftar<T>`: isi daftar dapat berpindah saat ditumbuhkan",
-                                    nama
-                                ),
-                                "E0355",
-                            );
-                        }
-                        if !self.cocok(p, &t)
-                            && !pinjaman_jadi_irisan(p, &t)
-                            && !diteruskan_sebagai_baca(a, p, &t)
-                        {
-                            let pesan = format!(
-                                "argumen ke-{} `{}` bertipe `{}`, diharapkan `{}`",
-                                i + 1,
-                                nama,
-                                t.sebutan(),
-                                p.sebutan()
-                            );
-                            match (p, &t) {
-                                (Ty::Irisan(x), Ty::Daftar(y)) if x == y => self.galat_saran(
-                                    a.span,
-                                    pesan,
-                                    "E0355",
-                                    "pinjam daftarnya sebagai irisan dengan `&`, mis. `f(&d)`; tanpa `&` daftar akan dipindahkan".into(),
-                                ),
-                                _ => self.galat(a.span, pesan, "E0355"),
-                            }
-                        }
+                        self.argumen_masuk(&nama, i, a, &t, p, &sig.hasil);
                     }
                     None => {
                         self.eks(a, None);
@@ -706,7 +722,8 @@ impl Pemeriksa<'_> {
                     if !enum_sah
                         && !matches!(
                             t,
-                            Ty::Bil
+                            Ty::Param(_)
+                                | Ty::Bil
                                 | Ty::Bil32
                                 | Ty::Bil8
                                 | Ty::Nat

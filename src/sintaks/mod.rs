@@ -3,4 +3,5 @@
 
 pub mod ast;
 pub mod lex;
+pub mod salin;
 pub mod urai;

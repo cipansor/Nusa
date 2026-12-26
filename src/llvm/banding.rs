@@ -95,7 +95,7 @@ impl<'a> Codegen<'a> {
 
     /// `@nusa.sama.<Struk>`: kesetaraan per medan, satu fungsi per struk.
     fn fungsi_sama_struk(&mut self, n: &str) -> String {
-        let nama = format!("@nusa.sama.{}", nama_ir(n));
+        let nama = format!("@nusa.sama.{}", nama_aman(n));
         let ty = Ty::Nama(n.to_string());
         let st = self.llty_nilai(&ty);
         let tanda = format!("i1 {}({} %x, {} %y)", nama, st, st);

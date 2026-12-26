@@ -14,6 +14,7 @@ use std::sync::Arc;
 mod alur;
 mod deklarasi;
 mod ekspresi;
+mod generik;
 mod keadaan;
 mod kepemilikan;
 mod panggilan;
@@ -23,6 +24,7 @@ pub mod pola;
 
 use alur::{alur_blok, alur_stmt, selalu_kembali};
 use deklarasi::{mengandung_pinjaman, mengandung_ref_ubah, nama_tipe};
+use generik::Pabrik;
 use keadaan::{Delta, Gabungan, Keadaan, Tanda};
 use percabangan::{Cabang, NilaiCabang};
 use pola::PohonCocok;
@@ -33,15 +35,19 @@ pub struct Sig {
     pub hasil: Ty,
     /// Dideklarasikan `luar fungsi`: tidak punya badan.
     pub luar: bool,
+    /// Parameter tipe; hanya ada selama pemeriksaan.
+    generik: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct StrukInfo {
     pub medan: Vec<(String, Ty)>,
     pub indeks: HashMap<String, usize>,
+    /// Parameter tipe; hanya ada selama pemeriksaan.
+    generik: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct EnumInfo {
     pub varian: Vec<String>,
     pub indeks: HashMap<String, usize>,
@@ -49,6 +55,8 @@ pub struct EnumInfo {
     pub muatan: Vec<Vec<Ty>>,
     /// Ada varian yang membawa muatan.
     pub bermuatan: bool,
+    /// Parameter tipe; hanya ada selama pemeriksaan.
+    generik: Vec<String>,
 }
 
 /// Cara `kasus A(x)` mengikat satu muatan.
@@ -165,6 +173,10 @@ pub struct Sema {
     /// Nama struk yang sudah dideklarasikan di berkas ini, untuk rujukan maju.
     struk_dikenal: HashSet<String>,
     pub sig: HashMap<String, Sig>,
+    /// Salinan deklarasi generik.
+    pabrik: Pabrik,
+    /// Fungsi generik yang tidak pernah dipanggil, jadi tidak punya salinan.
+    pub generik_menganggur: Vec<String>,
     /// Ekspresi yang memindahkan nilai (dipakai penafsir untuk menyamakan
     /// pengosongan sumber dengan hasil kompilasi).
     pub pindah: HashSet<u32>,
@@ -406,7 +418,9 @@ pub fn saran_terdekat<'a>(target: &str, kandidat: impl Iterator<Item = &'a str>)
             continue;
         }
         let d = jarak_edit(target, k);
-        if terbaik.map(|(bd, _)| d < bd).unwrap_or(true) {
+        // Yang sama dekat diurut menurut namanya, supaya saran tidak bergantung
+        // pada urutan kandidat.
+        if terbaik.is_none_or(|b| (d, k) < b) {
             terbaik = Some((d, k));
         }
     }
@@ -426,8 +440,11 @@ pub fn saran_terdekat<'a>(target: &str, kandidat: impl Iterator<Item = &'a str>)
 /// Periksa program hasil [`crate::ruang::satukan`]. Semua nama di dalamnya
 /// sudah berupa nama dalam; `ruang` mengembalikannya ke bentuk yang ditulis di
 /// tiap berkas untuk pesan galat.
+///
+/// Fungsi generik di `prog` diganti dengan salinannya untuk setiap susunan
+/// tipe yang dipakai.
 pub fn periksa(
-    prog: &Prog,
+    prog: &mut Prog,
     ruang: &Arc<Ruang>,
     berkas: &str,
     boleh_takaman: bool,
@@ -444,6 +461,8 @@ pub fn periksa(
         enum_dikenal: HashSet::new(),
         struk_dikenal: HashSet::new(),
         sig: HashMap::new(),
+        pabrik: Pabrik::default(),
+        generik_menganggur: Vec::new(),
         pindah: HashSet::new(),
         metode: HashSet::new(),
         kasus_pandang: HashSet::new(),
@@ -459,10 +478,28 @@ pub fn periksa(
         if f.luar {
             continue;
         }
+        if !f.generik.is_empty() {
+            s.periksa_definisi(f, asal(&f.berkas, berkas), boleh_takaman);
+            continue;
+        }
         // Hanya `utama` buatan REPL yang boleh memuat ekspresi berdiri sendiri;
         // fungsi yang ditulis pengguna tetap mengikuti aturan ketat.
         let longgar = izinkan_ekspresi && f.nama == "utama";
         s.periksa_fungsi(f, asal(&f.berkas, berkas), boleh_takaman, longgar);
+    }
+    if prog.ada_generik() {
+        let mut fungsi = std::mem::take(&mut prog.fungsi);
+        let salinan = s.buat_salinan(&fungsi, &prog.berkas, berkas, boleh_takaman);
+        s.tutup_generik(prog, &fungsi);
+        fungsi.retain(|f| f.generik.is_empty());
+        fungsi.extend(salinan);
+        prog.fungsi = fungsi;
+    }
+    let habis = s.pabrik.habis.take();
+    s.diag.extend(habis);
+    if s.diag.is_empty() {
+        let akibat = s.pabrik.akibat.take();
+        s.diag.extend(akibat);
     }
     // Beberapa pemeriksaan (mis. tujuan penugasan, badan loop yang ditelusuri
     // ulang, atau variabel dan medannya) dapat melaporkan pesan yang sama di
@@ -542,9 +579,6 @@ impl Pemeriksa<'_> {
             return;
         }
         if !self.terjangkau && matches!(kode, "E0320" | "E0321" | "E0331") {
-            return;
-        }
-        if pesan.contains(SEBUTAN_GALAT) && !self.s.diag.is_empty() {
             return;
         }
         self.ctx.ada_terpindah |= kode == "E0320";
@@ -628,14 +662,18 @@ impl Pemeriksa<'_> {
         );
     }
 
+    /// Parameter tipe dianggap angka: salinannya yang memastikan.
     fn bulat(&self, t: &Ty) -> bool {
-        matches!(t, Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Nat | Ty::Nat8)
+        matches!(
+            t,
+            Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Nat | Ty::Nat8 | Ty::Param(_)
+        )
     }
 
     fn angka(&self, t: &Ty) -> bool {
         matches!(
             t,
-            Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Nat | Ty::Nat8 | Ty::Pecah
+            Ty::Bil | Ty::Bil32 | Ty::Bil8 | Ty::Nat | Ty::Nat8 | Ty::Pecah | Ty::Param(_)
         )
     }
 

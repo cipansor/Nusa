@@ -228,11 +228,7 @@ impl Pengurai<'_> {
         };
         match nilai {
             Ok(e) => {
-                b.literal = match &e.kind {
-                    ExprKind::Jika(p) => p.maka.bebas_tipe() && p.lain.bebas_tipe(),
-                    ExprKind::Cocok(p) => p.blok().all(Block::bebas_tipe),
-                    _ => e.ikut_konteks(),
-                };
+                b.literal = e.tipe_bebas();
                 b.nilai = Some(Box::new(e));
             }
             Err(s) => b.stmts.push(*s),

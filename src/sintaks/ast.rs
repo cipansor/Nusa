@@ -52,7 +52,14 @@ pub enum Ty {
         dalam: Box<Ty>,
     },
     Daftar(Box<Ty>), // Daftar<T>
-    Nama(String),    // struk / enumerasi
+    /// Struk atau enumerasi. Yang generik ditulis lengkap dengan isinya:
+    /// `Kotak<bil>`.
+    Nama(String),
+    /// Parameter tipe `T` milik deklarasi generik.
+    Param(String),
+    /// `Kotak<T>` yang masih memuat parameter tipe. Yang isinya sudah pasti
+    /// berupa [`Ty::Nama`].
+    Terap(String, Vec<Ty>),
     /// Ekspresi yang sudah dilaporkan galat, lihat [`SEBUTAN_GALAT`].
     Galat,
 }
@@ -60,6 +67,11 @@ pub enum Ty {
 /// Sebutan [`Ty::Galat`]. Pesan yang memuatnya hanya akibat dari galat lain,
 /// jadi analisis tidak menampilkannya.
 pub const SEBUTAN_GALAT: &str = "\u{1}galat";
+
+/// Mengawali sebutan [`Ty::Param`], supaya `Kotak<T>` milik sebuah deklarasi
+/// generik tidak tertukar dengan `Kotak<T>` untuk struk yang bernama `T`.
+/// Dihapus dari pesan galat sebelum ditampilkan.
+pub const TANDA_PARAM: char = '\u{2}';
 
 impl Ty {
     /// Tipe yang boleh disalin tanpa memindahkan kepemilikan.
@@ -76,13 +88,32 @@ impl Ty {
             | Ty::Teks
             | Ty::Kosong
             | Ty::Galat
+            | Ty::Param(_)
             | Ty::Ref { .. }
             // Irisan hanya-baca dan tidak memiliki memorinya, jadi menyalinnya
             // aman; ia juga tidak dapat lolos dari bingkai pemiliknya.
             | Ty::Irisan(_) => true,
             Ty::Array(dalam, _) => dalam.boleh_salin(),
-            _ => false,
+            Ty::Daftar(_) | Ty::Nama(_) | Ty::Terap(..) => false,
         }
+    }
+
+    /// Benar bila `f` benar untuk tipe ini atau tipe di dalamnya.
+    pub fn ada(&self, f: &dyn Fn(&Ty) -> bool) -> bool {
+        f(self)
+            || match self {
+                Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => {
+                    d.ada(f)
+                }
+                Ty::Terap(_, isi) => isi.iter().any(|t| t.ada(f)),
+                _ => false,
+            }
+    }
+
+    /// Nama tipe generik yang diberi isi: `Kotak<bil, teks>`.
+    pub fn nama_terap(dasar: &str, isi: &[Ty]) -> String {
+        let isi: Vec<String> = isi.iter().map(Ty::sebutan).collect();
+        format!("{dasar}<{}>", isi.join(", "))
     }
 
     pub fn sebutan(&self) -> String {
@@ -108,6 +139,8 @@ impl Ty {
             }
             Ty::Daftar(t) => format!("Daftar<{}>", t.sebutan()),
             Ty::Nama(n) => n.clone(),
+            Ty::Param(n) => format!("{TANDA_PARAM}{n}"),
+            Ty::Terap(n, isi) => Ty::nama_terap(n, isi),
             Ty::Galat => SEBUTAN_GALAT.into(),
         }
     }
@@ -203,83 +236,6 @@ impl Expr {
         }
     }
 
-    /// Salinan ekspresi ini, dengan nomor yang sama.
-    ///
-    /// Hanya untuk tujuan `t op= v`, yang muncul dua kali di `t = t op v`.
-    /// Pohon sintaks lainnya sengaja tidak `Clone`: menyalinnya selalu
-    /// pemborosan. `jika`/`cocok` tidak ikut disalin, karena tidak pernah ada
-    /// di tujuan yang sah: di indeks sudah diangkat ke variabel sendiri, dan
-    /// di tempat lain ditolak analisis.
-    pub fn salin(&self) -> Expr {
-        let kotak = |e: &Expr| Box::new(e.salin());
-        let kotak_opsi = |e: &Option<Box<Expr>>| e.as_ref().map(|e| Box::new(e.salin()));
-        let kind = match &self.kind {
-            ExprKind::Bil(v) => ExprKind::Bil(*v),
-            ExprKind::Huruf(v) => ExprKind::Huruf(*v),
-            ExprKind::Pecah(v) => ExprKind::Pecah(*v),
-            ExprKind::Teks(s) => ExprKind::Teks(s.clone()),
-            ExprKind::Log(b) => ExprKind::Log(*b),
-            ExprKind::Var(n) => ExprKind::Var(n.clone()),
-            ExprKind::Biner(op, a, b) => ExprKind::Biner(*op, kotak(a), kotak(b)),
-            ExprKind::Uner(op, a) => ExprKind::Uner(*op, kotak(a)),
-            ExprKind::Panggil { nama, args } => ExprKind::Panggil {
-                nama: nama.clone(),
-                args: args.iter().map(Expr::salin).collect(),
-            },
-            ExprKind::Indeks { dasar, indeks } => ExprKind::Indeks {
-                dasar: kotak(dasar),
-                indeks: kotak(indeks),
-            },
-            ExprKind::Potong {
-                dasar,
-                dari,
-                sampai,
-                inklusif,
-            } => ExprKind::Potong {
-                dasar: kotak(dasar),
-                dari: kotak_opsi(dari),
-                sampai: kotak_opsi(sampai),
-                inklusif: *inklusif,
-            },
-            ExprKind::Medan { dasar, nama } => ExprKind::Medan {
-                dasar: kotak(dasar),
-                nama: nama.clone(),
-            },
-            ExprKind::Alamat { ubah, dasar } => ExprKind::Alamat {
-                ubah: *ubah,
-                dasar: kotak(dasar),
-            },
-            ExprKind::Sebagai { nilai, ty } => ExprKind::Sebagai {
-                nilai: kotak(nilai),
-                ty: ty.clone(),
-            },
-            ExprKind::StrukLit { nama, medan } => ExprKind::StrukLit {
-                nama: nama.clone(),
-                medan: medan.iter().map(|(n, m)| (n.clone(), m.salin())).collect(),
-            },
-            ExprKind::Varian {
-                enumerasi,
-                varian,
-                muatan,
-            } => ExprKind::Varian {
-                enumerasi: enumerasi.clone(),
-                varian: varian.clone(),
-                muatan: muatan.iter().map(Expr::salin).collect(),
-            },
-            ExprKind::ArrayLit(isi) => ExprKind::ArrayLit(isi.iter().map(Expr::salin).collect()),
-            ExprKind::Ulang { nilai, n } => ExprKind::Ulang {
-                nilai: kotak(nilai),
-                n: *n,
-            },
-            ExprKind::Jika(_) | ExprKind::Cocok(_) => ExprKind::Bil(0),
-        };
-        Expr {
-            id: self.id,
-            span: self.span,
-            kind,
-        }
-    }
-
     /// Hanya literal bilangan bulat dan operatornya (`3`, `-1`, `2 * 8`),
     /// atau `jika` yang memilih di antaranya: tipenya bebas mengikuti konteks.
     pub fn literal_bulat(&self) -> bool {
@@ -306,6 +262,15 @@ impl Expr {
     pub fn ikut_konteks(&self) -> bool {
         self.literal_bulat()
             || matches!(&self.kind, ExprKind::Panggil { nama, args } if nama == "daftar" && args.is_empty())
+    }
+
+    /// Nilai cabang yang tidak menentukan tipe percabangannya.
+    pub fn tipe_bebas(&self) -> bool {
+        match &self.kind {
+            ExprKind::Jika(p) => p.maka.bebas_tipe() && p.lain.bebas_tipe(),
+            ExprKind::Cocok(p) => p.blok().all(Block::bebas_tipe),
+            _ => self.ikut_konteks(),
+        }
     }
 
     /// `gagal(…)`: menghentikan program, jadi pernyataan sesudahnya tidak
@@ -672,13 +637,13 @@ pub struct Kasus {
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Pola {
     pub jenis: JenisPola,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum JenisPola {
     /// `_`: apa pun.
     Abai,
@@ -704,9 +669,24 @@ pub struct Param {
     pub span: Span,
 }
 
+/// Parameter tipe terbanyak satu deklarasi.
+pub const PARAM_TIPE_MAKS: usize = 8;
+
+/// `T` di `fungsi f<T>(…)`.
+#[derive(Clone, Debug)]
+pub struct ParamTipe {
+    pub nama: String,
+    pub span: Span,
+}
+
 #[derive(Debug)]
 pub struct Fungsi {
     pub nama: String,
+    /// Kosong untuk fungsi biasa.
+    pub generik: Vec<ParamTipe>,
+    /// Nomor ekspresi pertama di fungsi ini dan nomor sesudah yang terakhir.
+    /// Selisihnya sebanding dengan panjang fungsinya.
+    pub nomor: (u32, u32),
     /// Berkas sumber tempat deklarasi ditulis (untuk diagnostik modul).
     pub berkas: String,
     /// Indeks berkas itu di [`Prog::berkas`].
@@ -723,6 +703,7 @@ pub struct Fungsi {
 #[derive(Debug)]
 pub struct Struk {
     pub nama: String,
+    pub generik: Vec<ParamTipe>,
     pub berkas: String,
     pub medan: Vec<Param>,
     pub span: Span,
@@ -731,6 +712,7 @@ pub struct Struk {
 #[derive(Debug)]
 pub struct Enumerasi {
     pub nama: String,
+    pub generik: Vec<ParamTipe>,
     pub berkas: String,
     pub varian: Vec<Varian>,
     pub span: Span,
@@ -800,6 +782,18 @@ pub fn nama_modul(jalur: &str) -> Option<&str> {
     crate::sintaks::lex::nama_sah(nama).then_some(nama)
 }
 
+/// `nama` adalah tipe generik `dasar` yang diberi `isi`.
+#[derive(Clone, Debug)]
+pub struct Terapan {
+    pub nama: String,
+    pub dasar: String,
+    pub isi: Vec<Ty>,
+}
+
+/// Panjang terbesar nama tipe generik beserta isinya. Tipe yang terus
+/// membesar (`f` memanggil dirinya dengan `Kotak<T>`) berhenti di sini.
+pub const NAMA_TERAP_MAKS: usize = 512;
+
 #[derive(Debug, Default)]
 pub struct Prog {
     pub fungsi: Vec<Fungsi>,
@@ -807,9 +801,20 @@ pub struct Prog {
     pub enumerasi: Vec<Enumerasi>,
     pub alias: Vec<Alias>,
     pub impor: Vec<Impor>,
+    /// Tipe generik yang isinya sudah pasti, seperti ditulis di sumber.
+    pub terapan: Vec<Terapan>,
     /// Nama berkas untuk galat runtime, relatif terhadap berkas utama yang ada
     /// di indeks 0.
     pub berkas: Vec<String>,
+}
+
+impl Prog {
+    /// Ada deklarasi yang punya parameter tipe.
+    pub fn ada_generik(&self) -> bool {
+        self.fungsi.iter().any(|f| !f.generik.is_empty())
+            || self.struk.iter().any(|s| !s.generik.is_empty())
+            || self.enumerasi.iter().any(|e| !e.generik.is_empty())
+    }
 }
 
 /// Bit untuk nomor baris di [`letak`]; sisanya nomor modul.

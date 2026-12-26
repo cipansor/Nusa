@@ -3,6 +3,7 @@
 //! dirakit oleh `llc`/`clang`. Kompiler tetap kecil dan cepat dibangun.
 
 use crate::analisis::{Sema, StrukInfo};
+use crate::ruang::nama_aman;
 use crate::sintaks::ast::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -227,13 +228,7 @@ impl FnCtx {
 /// Simbol fungsi pengguna. Titiknya memisahkan nama itu dari semua fungsi
 /// runtime (`nusa_baris`, `nusa_rekursi`, …) dan fungsi bantu di IR.
 fn simbol_fungsi(nama: &str) -> String {
-    format!("@nusa.fungsi.{}", nama_ir(nama))
-}
-
-/// `modul::nama` sebagai bagian nama di IR, yang tidak boleh memuat `:`. Dua
-/// titik tidak muncul di nama lain mana pun, jadi tidak ada yang bertabrakan.
-fn nama_ir(nama: &str) -> String {
-    nama.replace("::", "..")
+    format!("@nusa.fungsi.{}", nama_aman(nama))
 }
 
 impl<'a> Codegen<'a> {
@@ -598,7 +593,7 @@ impl<'a> Codegen<'a> {
             varian: sema
                 .enumerasi
                 .keys()
-                .map(|k| (k.clone(), format!("@.varian.{}", nama_ir(k))))
+                .map(|k| (k.clone(), format!("@.varian.{}", nama_aman(k))))
                 .collect(),
             takaman: 0,
             bantu: Vec::new(),
@@ -633,14 +628,14 @@ impl<'a> Codegen<'a> {
             Ty::Log => "lg".into(),
             Ty::Huruf => "hr".into(),
             Ty::Teks => "tk".into(),
-            Ty::Kosong | Ty::Galat => "ks".into(),
+            Ty::Kosong | Ty::Galat | Ty::Param(_) | Ty::Terap(..) => "ks".into(),
             Ty::Array(d, n) => format!("a{}_{}", n, Self::mangle(d)),
             Ty::Irisan(d) => format!("i_{}", Self::mangle(d)),
             Ty::Ref { ubah, dalam } => {
                 format!("r{}_{}", if *ubah { "u" } else { "s" }, Self::mangle(dalam))
             }
             Ty::Daftar(d) => format!("d_{}", Self::mangle(d)),
-            Ty::Nama(n) => format!("n_{}", nama_ir(n)),
+            Ty::Nama(n) => format!("n_{}", nama_aman(n)),
         }
     }
 
@@ -651,7 +646,9 @@ impl<'a> Codegen<'a> {
             Ty::Bil8 | Ty::Nat8 | Ty::Huruf => "i8".into(),
             Ty::Pecah => "double".into(),
             Ty::Log => "i1".into(),
-            Ty::Kosong | Ty::Galat => "void".into(),
+            // Parameter tipe tidak pernah sampai ke sini, lihat
+            // `analisis::generik`.
+            Ty::Kosong | Ty::Galat | Ty::Param(_) | Ty::Terap(..) => "void".into(),
             Ty::Teks => "%teks".into(),
             Ty::Array(d, n) => {
                 let d = self.llty(d);
@@ -674,12 +671,12 @@ impl<'a> Codegen<'a> {
             Ty::Nama(n) => {
                 if let Some(e) = self.sema.enumerasi.get(n) {
                     if e.bermuatan {
-                        format!("%enum.{}", nama_ir(n))
+                        format!("%enum.{}", nama_aman(n))
                     } else {
                         "i32".into()
                     }
                 } else {
-                    format!("%struk.{}", nama_ir(n))
+                    format!("%struk.{}", nama_aman(n))
                 }
             }
         }
@@ -873,7 +870,7 @@ impl<'a> Codegen<'a> {
             }
             m.push_str(&format!(
                 "%struk.{} = type {{ {} }}\n",
-                nama_ir(&nama),
+                nama_aman(&nama),
                 medan.join(", ")
             ));
         }

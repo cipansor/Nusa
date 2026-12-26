@@ -70,6 +70,8 @@ struct Isi {
     tanda: String,
     fungsi: HashSet<String>,
     tipe: HashMap<String, Tipe>,
+    /// Parameter struk dan enumerasi yang generik.
+    generik: HashMap<String, Vec<String>>,
     /// Semua nama menurut urutan ditulis, untuk saran yang tetap.
     urut: [Vec<String>; 2],
 }
@@ -121,6 +123,26 @@ pub fn nama_akhir(nama: &str) -> &str {
     nama.rsplit("::").next().unwrap_or(nama)
 }
 
+/// Nama dalam (`modul::nama`, `Kotak<bil>`) yang aman sebagai bagian nama di
+/// IR dan SMT: `::` menjadi `..`, dan huruf lain yang bukan bagian nama biasa
+/// menjadi titik dan kode heksanya. Titik tidak ada di nama biasa, jadi dua
+/// nama berbeda tidak pernah menjadi sama.
+pub fn nama_aman(nama: &str) -> String {
+    let nama = nama.replace("::", "..");
+    let biasa = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+    if nama.chars().all(biasa) {
+        return nama;
+    }
+    let mut hasil = String::with_capacity(nama.len() + 16);
+    for c in nama.chars() {
+        match biasa(c) {
+            true => hasil.push(c),
+            false => hasil.push_str(&format!(".{:02x}", c as u32)),
+        }
+    }
+    hasil
+}
+
 impl Ruang {
     /// Nama dalam sebuah deklarasi.
     fn dalam(&self, m: usize, nama: &str) -> String {
@@ -163,6 +185,7 @@ impl Ruang {
 
     /// Nama dalam `nama` adalah enumerasi.
     fn enumerasi_dalam(&self, nama: &str) -> bool {
+        let nama = nama.split('<').next().unwrap_or(nama);
         let (m, n) = match nama.rsplit_once("::") {
             Some((q, n)) => (self.tanda.get(q).copied(), n),
             None => (Some(0), nama),
@@ -301,6 +324,12 @@ impl Ruang {
                 }
             }
             let p = &md.prog;
+            let generik = p.struk.iter().map(|s| (&s.nama, &s.generik));
+            let generik = generik.chain(p.enumerasi.iter().map(|e| (&e.nama, &e.generik)));
+            for (nama, param) in generik.filter(|(_, p)| !p.is_empty()) {
+                let param = param.iter().map(|p| p.nama.clone()).collect();
+                isi.generik.entry(nama.clone()).or_insert(param);
+            }
             let struk = p.struk.iter().map(|s| (&s.nama, s.span, Tipe::Struk));
             let enumerasi = p.enumerasi.iter();
             let enumerasi = enumerasi.map(|e| (&e.nama, e.span, Tipe::Enumerasi));
@@ -514,8 +543,9 @@ pub fn satukan(mut modul: Vec<Modul>, urut: &[usize]) -> Satuan {
     ruang.daftarkan(&modul, &mut diag);
     ruang.hubungkan(&modul, &mut diag);
     let mut alias = Vec::new();
+    let mut gudang = Gudang::default();
     if !ada_galat(&diag) {
-        alias = selesaikan_alias(&ruang, &modul, &mut diag);
+        alias = selesaikan_alias(&ruang, &modul, &mut gudang, &mut diag);
     }
     let mut prog = Prog::default();
     if !ada_galat(&diag) {
@@ -528,26 +558,19 @@ pub fn satukan(mut modul: Vec<Modul>, urut: &[usize]) -> Satuan {
         };
         prog.berkas = (0..modul.len()).map(nama).collect();
         for &m in urut {
-            let mut p = Penyelesai::baru(&ruang, m, &alias, &mut diag);
+            let mut p = Penyelesai::baru(&ruang, m, &alias, &mut gudang, &mut diag);
             let mut isi = std::mem::take(&mut modul[m].prog);
             p.program(&mut isi);
             prog.fungsi.append(&mut isi.fungsi);
             prog.struk.append(&mut isi.struk);
             prog.enumerasi.append(&mut isi.enumerasi);
         }
+        prog.terapan = gudang.urut;
     }
     Satuan {
         prog,
         ruang: Arc::new(ruang),
         diag,
-    }
-}
-
-/// Nama tipe di dalam `t`, bila ada. Tipe tidak pernah bercabang.
-fn inti(t: &mut Ty) -> &mut Ty {
-    match t {
-        Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => inti(d),
-        t => t,
     }
 }
 
@@ -563,74 +586,127 @@ fn dalamnya(t: &Ty) -> usize {
 /// Lapisan tipe terbanyak yang boleh terkumpul lewat alias.
 const LAPIS_ALIAS_MAKS: usize = 64;
 
-/// Tipe yang dirujuk setiap alias. Setiap alias merujuk paling banyak satu
-/// alias lain, jadi rantainya diikuti dengan perulangan, bukan rekursi.
-fn selesaikan_alias(ruang: &Ruang, modul: &[Modul], diag: &mut Vec<Diagnostik>) -> Vec<Ty> {
+/// Tipe generik yang isinya sudah pasti, masing-masing sekali.
+#[derive(Default)]
+struct Gudang {
+    urut: Vec<Terapan>,
+    ada: HashSet<String>,
+}
+
+impl Gudang {
+    /// `dasar<isi>` sebagai tipe biasa. `None` bila namanya terlalu panjang.
+    fn catat(&mut self, dasar: &str, isi: Vec<Ty>) -> Option<Ty> {
+        let nama = Ty::nama_terap(dasar, &isi);
+        if nama.len() > NAMA_TERAP_MAKS {
+            return None;
+        }
+        if self.ada.insert(nama.clone()) {
+            self.urut.push(Terapan {
+                nama: nama.clone(),
+                dasar: dasar.to_string(),
+                isi,
+            });
+        }
+        Some(Ty::Nama(nama))
+    }
+
+    /// Ganti alias bernomor di `t` dengan tipe yang dirujuknya.
+    fn isi_alias(&mut self, t: &mut Ty, tipe: &[Ty]) -> bool {
+        match t {
+            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => {
+                self.isi_alias(d, tipe)
+            }
+            Ty::Param(k) => {
+                *t = k.parse().map_or(Ty::Bil, |k: usize| tipe[k].clone());
+                true
+            }
+            Ty::Terap(dasar, isi) => {
+                let muat = isi.iter_mut().all(|t| self.isi_alias(t, tipe));
+                // Alias di dalamnya sudah salah: cukup dilaporkan di sana.
+                let salah = isi.iter().any(|t| t.ada(&|t| *t == Ty::Galat));
+                let hasil = match muat && !salah {
+                    true => self.catat(dasar, std::mem::take(isi)),
+                    false => None,
+                };
+                let muat = hasil.is_some() || salah;
+                *t = hasil.unwrap_or(Ty::Galat);
+                muat
+            }
+            _ => true,
+        }
+    }
+}
+
+fn pesan_panjang(nama: &str) -> String {
+    format!("{nama} terlalu panjang (batas {NAMA_TERAP_MAKS} huruf beserta isinya)")
+}
+
+/// Tipe yang dirujuk setiap alias. Rantai alias dapat sangat panjang, jadi
+/// ditelusuri dengan perulangan, bukan rekursi.
+fn selesaikan_alias(
+    ruang: &Ruang,
+    modul: &[Modul],
+    gudang: &mut Gudang,
+    diag: &mut Vec<Diagnostik>,
+) -> Vec<Ty> {
     let mut tipe: Vec<Ty> = Vec::new();
-    let mut rujuk: Vec<Option<usize>> = Vec::new();
+    let mut rujuk: Vec<Vec<usize>> = Vec::new();
     let mut asal: Vec<(usize, &Alias)> = Vec::new();
     for (m, md) in modul.iter().enumerate() {
-        let mut p = Penyelesai::baru(ruang, m, &[], diag);
+        let mut p = Penyelesai::baru(ruang, m, &[], gudang, diag);
         for a in &md.prog.alias {
             let mut ty = a.ty.clone();
-            let mut tujuan = None;
-            if let Ty::Nama(n) = inti(&mut ty) {
-                let sebelum = p.diag.len();
-                match p.rujuk(Ranah::Tipe, n, a.span) {
-                    Some((t, asli)) => match ruang.isi[t].tipe[&asli] {
-                        Tipe::Alias(k) => tujuan = Some(k),
-                        _ => *n = ruang.dalam(t, &asli),
-                    },
-                    None if p.diag.len() == sebelum => {
-                        let pesan = format!(
-                            "`jenis {}` merujuk tipe `{n}` yang belum dideklarasikan",
-                            a.nama
-                        );
-                        p.galat(a.span, pesan, "E0203", None);
-                    }
-                    None => {}
-                }
-            }
+            p.alias_ini = Some((&a.nama, Vec::new()));
+            p.tipe(&mut ty, a.span);
             tipe.push(ty);
-            rujuk.push(tujuan);
+            rujuk.push(p.alias_ini.take().map_or(Vec::new(), |a| a.1));
             asal.push((m, a));
         }
     }
+    let mut galat = |i: usize, pesan: String, kode: &str| {
+        let (m, a): (usize, &Alias) = asal[i];
+        diag.push(Diagnostik::galat(&modul[m].berkas, a.span, pesan, kode));
+    };
     let mut selesai = vec![false; tipe.len()];
     let mut dilihat = vec![false; tipe.len()];
     for k in 0..tipe.len() {
-        let mut rantai = Vec::new();
-        let mut kini = Some(k);
-        while let Some(i) = kini.filter(|i| !selesai[*i]) {
-            if std::mem::replace(&mut dilihat[i], true) {
-                let (m, a) = asal[i];
-                let pesan = format!(
-                    "`jenis {}` merujuk dirinya sendiri, jadi tidak pernah sampai ke tipe yang sebenarnya",
-                    a.nama
-                );
-                let berkas = &modul[m].berkas;
-                diag.push(Diagnostik::galat(berkas, a.span, pesan, "E0204"));
-                break;
-            }
-            rantai.push(i);
-            kini = rujuk[i];
+        if selesai[k] {
+            continue;
         }
-        while let Some(i) = rantai.pop() {
-            selesai[i] = true;
-            let Some(isi) = rujuk[i].map(|j| tipe[j].clone()) else {
+        dilihat[k] = true;
+        let mut jalur = vec![(k, 0)];
+        while let Some((i, n)) = jalur.last_mut() {
+            let i = *i;
+            if let Some(&j) = rujuk[i].get(*n) {
+                *n += 1;
+                if selesai[j] {
+                    continue;
+                }
+                if std::mem::replace(&mut dilihat[j], true) {
+                    let pesan = format!(
+                        "`jenis {}` merujuk dirinya sendiri, jadi tidak pernah sampai ke tipe yang sebenarnya",
+                        asal[j].1.nama
+                    );
+                    galat(j, pesan, "E0204");
+                    tipe[j] = Ty::Galat;
+                    continue;
+                }
+                jalur.push((j, 0));
                 continue;
-            };
-            *inti(&mut tipe[i]) = isi;
-            if dalamnya(&tipe[i]) > LAPIS_ALIAS_MAKS {
-                let (m, a) = asal[i];
-                let pesan = format!(
-                    "`jenis {}` terlalu dalam (batas {LAPIS_ALIAS_MAKS} tingkat)",
-                    a.nama
-                );
-                let berkas = &modul[m].berkas;
-                diag.push(Diagnostik::galat(berkas, a.span, pesan, "E0115"));
-                tipe[i] = Ty::Bil;
             }
+            jalur.pop();
+            selesai[i] = true;
+            let mut t = std::mem::replace(&mut tipe[i], Ty::Bil);
+            let nama = &asal[i].1.nama;
+            if !gudang.isi_alias(&mut t, &tipe) {
+                galat(i, pesan_panjang(&format!("`jenis {nama}`")), "E0408");
+            } else if dalamnya(&t) > LAPIS_ALIAS_MAKS {
+                let pesan =
+                    format!("`jenis {nama}` terlalu dalam (batas {LAPIS_ALIAS_MAKS} tingkat)");
+                galat(i, pesan, "E0115");
+                t = Ty::Galat;
+            }
+            tipe[i] = t;
         }
     }
     tipe
@@ -641,6 +717,12 @@ struct Penyelesai<'a> {
     ruang: &'a Ruang,
     m: usize,
     alias: &'a [Ty],
+    /// Alias yang sedang diselesaikan dan nomor alias yang dirujuknya. Di
+    /// dalamnya alias lain menjadi [`Ty::Param`] berisi nomor itu.
+    alias_ini: Option<(&'a str, Vec<usize>)>,
+    /// Parameter tipe deklarasi yang sedang ditelusuri.
+    param: Vec<String>,
+    gudang: &'a mut Gudang,
     diag: &'a mut Vec<Diagnostik>,
     /// Hasil pencarian per nama, sehingga setiap nama yang salah dilaporkan
     /// sekali saja per berkas.
@@ -656,12 +738,16 @@ impl<'a> Penyelesai<'a> {
         ruang: &'a Ruang,
         m: usize,
         alias: &'a [Ty],
+        gudang: &'a mut Gudang,
         diag: &'a mut Vec<Diagnostik>,
     ) -> Penyelesai<'a> {
         Penyelesai {
             ruang,
             m,
             alias,
+            alias_ini: None,
+            param: Vec::new(),
+            gudang,
             diag,
             memo: Default::default(),
         }
@@ -829,14 +915,109 @@ impl<'a> Penyelesai<'a> {
         }
     }
 
+    // Tanpa `_`: tipe baru yang lupa ditelusuri menjadi galat kompilasi.
     fn tipe(&mut self, t: &mut Ty, span: Span) {
-        if let t @ Ty::Nama(_) = inti(t) {
-            if let Ty::Nama(n) = t {
-                if let Some(baru) = self.nama_tipe(n, span) {
-                    *t = baru;
-                }
+        match t {
+            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => {
+                self.tipe(d, span)
             }
+            Ty::Nama(n) => {
+                let n = std::mem::take(n);
+                *t = self.tipe_isian(n, Vec::new(), span);
+            }
+            Ty::Terap(n, isi) => {
+                let (n, mut isi) = (std::mem::take(n), std::mem::take(isi));
+                isi.iter_mut().for_each(|t| self.tipe(t, span));
+                *t = self.tipe_isian(n, isi, span);
+            }
+            Ty::Bil
+            | Ty::Bil32
+            | Ty::Bil8
+            | Ty::Nat
+            | Ty::Nat8
+            | Ty::Pecah
+            | Ty::Log
+            | Ty::Huruf
+            | Ty::Teks
+            | Ty::Kosong
+            | Ty::Param(_)
+            | Ty::Galat => {}
         }
+    }
+
+    /// Tipe bernama `nama` dengan `isi` parameternya (kosong bila tidak
+    /// ditulis).
+    fn tipe_isian(&mut self, nama: String, isi: Vec<Ty>, span: Span) -> Ty {
+        if self.param.contains(&nama) {
+            if !isi.is_empty() {
+                let pesan = format!("parameter tipe `{nama}` tidak dapat diberi isi");
+                self.galat(span, pesan, "E0407", None);
+            }
+            return Ty::Param(nama);
+        }
+        let sebelum = self.diag.len();
+        let Some((t, asli)) = self.rujuk(Ranah::Tipe, &nama, span) else {
+            if let (Some((alias, _)), true) = (&self.alias_ini, self.diag.len() == sebelum) {
+                let pesan =
+                    format!("`jenis {alias}` merujuk tipe `{nama}` yang belum dideklarasikan");
+                self.galat(span, pesan, "E0203", None);
+            }
+            // Pemeriksa yang melaporkannya.
+            return Ty::Nama(nama);
+        };
+        let ruang = self.ruang;
+        let param = ruang.isi[t].generik.get(&asli).map_or(&[][..], |p| p);
+        if param.len() != isi.len() {
+            let contoh = format!("`{nama}<{}>`", param.join(", "));
+            let (pesan, saran) = if param.is_empty() {
+                let pesan = format!("tipe `{nama}` tidak punya parameter tipe");
+                (pesan, format!("tulis `{nama}` saja"))
+            } else if isi.is_empty() {
+                let pesan = format!("tipe `{nama}` generik, jadi isinya harus disebut");
+                (pesan, format!("tulis {contoh} dengan tipe yang sebenarnya"))
+            } else {
+                let pesan = format!(
+                    "tipe `{nama}` memerlukan {} isi, tetapi diberi {}",
+                    param.len(),
+                    isi.len()
+                );
+                (pesan, format!("bentuknya {contoh}"))
+            };
+            self.galat(span, pesan, "E0407", Some(saran));
+            return Ty::Galat;
+        }
+        if let Some(Tipe::Alias(k)) = ruang.isi[t].tipe.get(&asli) {
+            if let Some((_, rujuk)) = &mut self.alias_ini {
+                rujuk.push(*k);
+                return Ty::Param(k.to_string());
+            }
+            return self.alias.get(*k).cloned().unwrap_or(Ty::Galat);
+        }
+        let dalam = ruang.dalam(t, &asli);
+        if isi.is_empty() {
+            return Ty::Nama(dalam);
+        }
+        if isi.iter().any(|t| t.ada(&|t| matches!(t, Ty::Param(_)))) {
+            return Ty::Terap(dalam, isi);
+        }
+        if isi.contains(&Ty::Galat) {
+            return Ty::Galat;
+        }
+        self.gudang.catat(&dalam, isi).unwrap_or_else(|| {
+            self.galat(
+                span,
+                pesan_panjang(&format!("tipe `{nama}<…>`")),
+                "E0408",
+                None,
+            );
+            Ty::Galat
+        })
+    }
+
+    /// Masuki deklarasi dengan parameter tipe `param`.
+    fn dengan_param(&mut self, param: &[ParamTipe]) {
+        self.param.clear();
+        self.param.extend(param.iter().map(|p| p.nama.clone()));
     }
 
     /// `nama` adalah enumerasi, atau alias untuk enumerasi.
@@ -878,12 +1059,14 @@ impl<'a> Penyelesai<'a> {
         let (ruang, m) = (self.ruang, self.m);
         for s in &mut p.struk {
             s.nama = ruang.dalam(m, &s.nama);
+            self.dengan_param(&s.generik);
             for f in &mut s.medan {
                 self.tipe(&mut f.ty, f.span);
             }
         }
         for e in &mut p.enumerasi {
             e.nama = ruang.dalam(m, &e.nama);
+            self.dengan_param(&e.generik);
             for v in &mut e.varian {
                 for t in &mut v.muatan {
                     self.tipe(t, v.span);
@@ -893,6 +1076,7 @@ impl<'a> Penyelesai<'a> {
         for f in &mut p.fungsi {
             f.nama = ruang.dalam(m, &f.nama);
             f.modul = m as u32;
+            self.dengan_param(&f.generik);
             for p in &mut f.params {
                 self.tipe(&mut p.ty, p.span);
             }

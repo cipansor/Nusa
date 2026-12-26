@@ -10,6 +10,8 @@
 
 #![allow(dead_code)]
 
+pub mod generik;
+
 /// xorshift64*: deterministik dan cukup untuk pengujian.
 pub struct Acak(pub u64);
 
@@ -61,6 +63,8 @@ enum T {
     Rupa,
     /// `[bil]`: hanya sebagai parameter (dibaca, diiterasi, diteruskan).
     Irisan,
+    /// Parameter tipe fungsi generik yang sedang dibangkitkan.
+    Param,
 }
 
 const BULAT: [T; 5] = [T::Bil, T::Bil8, T::Bil32, T::Nat, T::Nat8];
@@ -100,6 +104,7 @@ impl T {
             T::Daftar => "Daftar<bil>",
             T::Rupa => "Rupa",
             T::Irisan => "[bil]",
+            T::Param => "T",
         }
     }
 
@@ -137,6 +142,8 @@ struct Sig {
     nama: String,
     params: Vec<Param>,
     hasil: T,
+    /// `fungsi f<T>`; `true` bila `T` harus angka.
+    generik: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -187,6 +194,10 @@ pub struct Generator<'a> {
     /// `Titik` punya medan `s: teks`, sehingga setiap larik, daftar, dan
     /// struk yang memuatnya ikut memiliki teks dinamis.
     berteks: bool,
+    /// Program ini memakai deklarasi generik.
+    generik: bool,
+    /// Sedang di dalam fungsi generik; `true` bila `T` selalu angka.
+    param: Option<bool>,
 }
 
 /// Fungsi tetap yang memindahkan, meminjam, dan mengembalikan teks dinamis.
@@ -355,6 +366,12 @@ fungsi simpan_kata(s: teks) -> Harta {
 
 /// Hasilkan satu program acak lengkap.
 pub fn program(r: &mut Acak) -> String {
+    let generik = r.peluang(50);
+    generik::generik(&berpenanda(r, generik))
+}
+
+/// Program acak; yang generik masih berpenanda (lihat [`generik`]).
+fn berpenanda(r: &mut Acak, generik: bool) -> String {
     let mut g = Generator {
         r,
         keluar: String::new(),
@@ -372,6 +389,8 @@ pub fn program(r: &mut Acak) -> String {
         dipinjam: false,
         panjang: 3,
         berteks: false,
+        generik,
+        param: None,
     };
     g.berteks = g.r.peluang(60);
     g.panjang = *g.r.pilih(&[3, 12]);
@@ -404,6 +423,9 @@ pub fn program(r: &mut Acak) -> String {
          fungsi isi_dua(p: &ubah Daftar<bil>, q: &ubah Daftar<bil>, e: bil) -> bil {{\n    p.tambah(e);\n    q.tambah(panjang(p));\n    kembali panjang(q)\n}}\n\n\
          fungsi timpa(p: &ubah Titik, q: Titik) -> bil {{\n    p.x = q.y sebagai bil;\n    p.z[1] = q.z[0];\n{salin}    kembali q.x\n}}\n\n",
     ));
+    if generik {
+        g.pembantu_generik();
+    }
     let n_fungsi = g.r.bawah(4);
     for _ in 0..n_fungsi {
         g.fungsi_acak();
@@ -524,7 +546,11 @@ impl Generator<'_> {
         if d < 3 && self.cabang < 3 && self.r.peluang(5) {
             return format!("({})", self.percabangan(ty, d + 1, false));
         }
+        if d < 3 && self.generik && ty != T::Daftar && self.r.peluang(12) {
+            return self.eks_generik(ty, d);
+        }
         match ty {
+            T::Param => self.eks_param(d),
             t if t.bulat() => self.eks_bulat(t, d, dalam),
             T::Log => self.eks_log(d, dalam),
             T::Pecah => self.eks_pecah(d, dalam),
@@ -1295,22 +1321,45 @@ impl Generator<'_> {
 
     /// Panggilan ke fungsi yang sudah dideklarasikan dan bertipe hasil `ty`.
     fn panggilan(&mut self, ty: T, d: usize) -> Option<String> {
+        let pas = |f: &Sig| {
+            f.hasil == ty || f.hasil == T::Param && (f.generik != Some(true) || self.angka(ty))
+        };
         let calon: Vec<usize> = (0..self.fungsi.len())
-            .filter(|&i| self.fungsi[i].hasil == ty)
+            .filter(|&i| pas(&self.fungsi[i]))
             .collect();
         if calon.is_empty() || d > 2 {
             return None;
         }
         let i = *self.r.pilih(&calon);
-        let params = self.fungsi[i].params.clone();
-        let nama = self.fungsi[i].nama.clone();
+        let mut params = self.fungsi[i].params.clone();
+        let mut nama = self.fungsi[i].nama.clone();
+        let generik = self.fungsi[i].generik;
+        let isi = match self.fungsi[i].hasil {
+            T::Param => ty,
+            _ => generik.map_or(ty, |angka| self.isi_panggilan(angka)),
+        };
+        // Cukup satu argumen yang memastikan `T`.
+        let pasti = params
+            .iter()
+            .position(|p| matches!(p, Param::Nilai(T::Param)));
+        if generik.is_some() {
+            nama += &format!("@.{{{}}}", isi.nama());
+            for p in &mut params {
+                if let Param::Nilai(t @ T::Param) = p {
+                    *t = isi;
+                }
+            }
+        }
         // Argumen nilai dibuat dulu; pinjaman `&ubah` memilih variabel yang
         // tidak disebut argumen lain (aturan peminjaman).
         let mut args: Vec<Option<String>> = Vec::new();
         let dipinjam = self.dipinjam;
         self.dipinjam |= !params.iter().all(|p| matches!(p, Param::Nilai(_)));
-        for p in &params {
+        for (k, p) in params.iter().enumerate() {
             args.push(match p {
+                Param::Nilai(t) if generik.is_some() && pasti == Some(k) => {
+                    Some(self.eks_pasti(*t, d + 1))
+                }
                 Param::Nilai(t) if self.cabang < 3 && self.r.peluang(5) => {
                     Some(self.percabangan(*t, d + 1, false))
                 }
@@ -1757,6 +1806,16 @@ impl Generator<'_> {
 
     fn deklarasi(&mut self) {
         let ty = *self.r.pilih(&[
+            if self.param.is_some() {
+                T::Param
+            } else {
+                T::Bil
+            },
+            if self.param.is_some() {
+                T::Param
+            } else {
+                T::Bil
+            },
             T::Bil,
             T::Bil,
             T::Bil8,
@@ -1806,11 +1865,11 @@ impl Generator<'_> {
         self.indent += 1;
         self.baris(&format!("tetap {} = &ubah {};", r, nama));
         // Asal pinjaman tidak boleh disebut selama `r` hidup.
-        let lama = std::mem::take(&mut self.lingkup);
+        let lama = (std::mem::take(&mut self.lingkup), self.param.take());
         for _ in 0..1 + self.r.bawah(3) {
             self.tugas_medan(&r);
         }
-        self.lingkup = lama;
+        (self.lingkup, self.param) = lama;
         self.indent -= 1;
         self.baris("}");
         self.baris(&format!("cetak({}.x, \" \", {}.z[1])", nama, nama));
@@ -2039,6 +2098,9 @@ impl Generator<'_> {
     }
 
     fn stmt(&mut self, d: usize) {
+        if self.generik && self.r.peluang(12) {
+            return self.stmt_generik(d);
+        }
         match self.r.bawah(45) {
             41..=43 if d < 3 => self.nilai_dipinjam(d),
             35 | 36 if d < 3 => self.cocok_rupa(d),
@@ -2420,6 +2482,20 @@ impl Generator<'_> {
         let mut params = Vec::new();
         let mut teks_param = Vec::new();
         self.lingkup.push(Vec::new());
+        let generik = (self.generik && self.r.peluang(50)).then(|| self.r.peluang(50));
+        self.param = generik;
+        let hasil = match generik {
+            Some(_) if self.r.peluang(60) => T::Param,
+            _ => hasil,
+        };
+        if generik.is_some() {
+            for _ in 0..1 + self.r.bawah(2) {
+                let p = self.baru("p");
+                teks_param.push(format!("{p}: T"));
+                self.ikat(p, T::Param, false);
+                params.push(Param::Nilai(T::Param));
+            }
+        }
         for _ in 0..self.r.bawah(4) {
             let p = self.baru("p");
             let jenis = match self.r.bawah(15) {
@@ -2472,8 +2548,9 @@ impl Generator<'_> {
             params.push(jenis);
         }
         self.baris(&format!(
-            "fungsi {}({}) -> {} {{",
+            "fungsi {}{}({}) -> {} {{",
             nama,
+            if generik.is_some() { "@!{T}" } else { "" },
             teks_param.join(", "),
             hasil.nama()
         ));
@@ -2488,10 +2565,12 @@ impl Generator<'_> {
         self.baris("}");
         self.baris("");
         self.lingkup.pop();
+        self.param = None;
         self.fungsi.push(Sig {
             nama,
             params,
             hasil,
+            generik,
         });
     }
 

@@ -347,7 +347,7 @@ impl Pengurai<'_> {
     pub(super) fn konversi(&mut self) -> Expr {
         let mut e = self.uner();
         while self.makan(&Tok::Sebagai) {
-            let ty = self.tipe();
+            let ty = self.tipe_konversi();
             e = Expr {
                 id: self.id_baru(),
                 span: e.span,
@@ -636,6 +636,59 @@ impl Pengurai<'_> {
         }
     }
 
+    /// `f<bil>(x)`, `Kotak<bil> { … }`, `Mungkin<bil>::Ada(x)`: isi parameter
+    /// tipe tidak ditulis di ekspresi. Dilewati setelah dilaporkan.
+    fn tolak_isian(&mut self, nama: &str, sp: Span) {
+        let Some(n) = self.panjang_isian() else {
+            return;
+        };
+        let bentuk = match self.intip_n(n) {
+            Tok::LPar => format!("{nama}(…)"),
+            Tok::LBrace => format!("{nama} {{ … }}"),
+            _ => format!("{nama}::…"),
+        };
+        let pesan = format!("isi parameter tipe `{nama}` tidak ditulis di sini");
+        let saran = format!(
+            "cukup `{bentuk}`: tipenya mengikuti argumen, atau anotasi seperti `tetap x: Kotak<bil> = …`"
+        );
+        self.galat_param(sp, pesan, &saran);
+        for _ in 0..n {
+            self.maju();
+        }
+    }
+
+    /// Banyaknya token `<…>` di depan bila bukan perbandingan. `a < b > (c)`
+    /// tidak pernah sah, tetapi `f(a < b, c > (d))` sah.
+    fn panjang_isian(&self) -> Option<usize> {
+        const MAKS: usize = 64;
+        if self.intip() != &Tok::Kecil {
+            return None;
+        }
+        let (mut sudut, mut siku, mut koma) = (0, 0, false);
+        for n in 0..MAKS {
+            match self.intip_n(n) {
+                Tok::Kecil => sudut += 1,
+                Tok::Besar => sudut -= 1,
+                Tok::LBracket => siku += 1,
+                Tok::RBracket if siku > 0 => siku -= 1,
+                Tok::TitikKoma | Tok::Bil(_) if siku > 0 => {}
+                Tok::Koma if siku == 0 => koma = true,
+                Tok::Ident(_) | Tok::DuaTitik2 => {}
+                _ => return None,
+            }
+            if sudut == 0 {
+                let cocok = match self.intip_n(n + 1) {
+                    Tok::LPar => !koma,
+                    Tok::LBrace => self.larang_struk_lit == 0,
+                    Tok::DuaTitik2 => true,
+                    _ => false,
+                };
+                return cocok.then_some(n + 1);
+            }
+        }
+        None
+    }
+
     /// Setelah `awal::`: varian (`E::V`, `modul::E::V`), panggilan
     /// (`modul::f(…)`), atau literal struk (`modul::S { … }`). Nama yang
     /// bukan modul maupun enumerasi ditolak setelah semua berkas dimuat.
@@ -643,6 +696,7 @@ impl Pengurai<'_> {
         let Some((mut nama, sp2)) = self.harap_ident("nama setelah `::`") else {
             return self.eks_bil(0, sp);
         };
+        self.tolak_isian(&nama, sp2);
         let mut span = sp.gabung(&sp2);
         let mut asal = awal;
         if self.makan(&Tok::DuaTitik2) {
@@ -830,6 +884,7 @@ impl Pengurai<'_> {
             }
             Tok::Ident(nama) => {
                 self.maju();
+                self.tolak_isian(&nama, sp);
                 if self.makan(&Tok::DuaTitik2) {
                     return self.jalur(nama, sp);
                 }

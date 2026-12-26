@@ -627,6 +627,7 @@ impl Vc<'_> {
                 varian,
                 muatan,
             } => {
+                let enumerasi = nama_lengkap(&t, enumerasi);
                 for m in muatan {
                     self.eks(m, j);
                     self.lewat.get_or_insert_with(|| {
@@ -841,6 +842,11 @@ impl Vc<'_> {
                 }
             }
         }
+        // Fungsi generik diwakili salinan yang dipanggil di sini.
+        let nama = match &jenis {
+            Some(Panggilan::Fungsi(n)) => n.as_str(),
+            _ => nama,
+        };
         let sig = self.sema.sig.get(nama).cloned();
         let mut argv_nl = Vec::new();
         for a in args {
@@ -866,7 +872,7 @@ impl Vc<'_> {
             (Some(s), None) => (s.params.clone(), s.hasil.clone(), false),
             (None, _) => (vec![], hasil_ty.clone(), false),
         };
-        let fnama = format!("f_{}_{}", nama, params.len());
+        let fnama = format!("f_{}_{}", nama_aman(nama), params.len());
         if self.fungsi_smt.insert(fnama.clone()) {
             let sargs: Vec<&str> = params
                 .iter()
