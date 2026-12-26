@@ -47,10 +47,19 @@ pub enum Ty {
     Kosong,                // unit
     Array(Box<Ty>, usize), // [T; N]
     Irisan(Box<Ty>),       // [T]  (irisan/&[T])
-    Ref { ubah: bool, dalam: Box<Ty> },
+    Ref {
+        ubah: bool,
+        dalam: Box<Ty>,
+    },
     Daftar(Box<Ty>), // Daftar<T>
     Nama(String),    // struk / enumerasi
+    /// Ekspresi yang sudah dilaporkan galat, lihat [`SEBUTAN_GALAT`].
+    Galat,
 }
+
+/// Sebutan [`Ty::Galat`]. Pesan yang memuatnya hanya akibat dari galat lain,
+/// jadi analisis tidak menampilkannya.
+pub const SEBUTAN_GALAT: &str = "\u{1}galat";
 
 impl Ty {
     /// Tipe yang boleh disalin tanpa memindahkan kepemilikan.
@@ -66,6 +75,7 @@ impl Ty {
             | Ty::Huruf
             | Ty::Teks
             | Ty::Kosong
+            | Ty::Galat
             | Ty::Ref { .. }
             // Irisan hanya-baca dan tidak memiliki memorinya, jadi menyalinnya
             // aman; ia juga tidak dapat lolos dari bingkai pemiliknya.
@@ -98,6 +108,7 @@ impl Ty {
             }
             Ty::Daftar(t) => format!("Daftar<{}>", t.sebutan()),
             Ty::Nama(n) => n.clone(),
+            Ty::Galat => SEBUTAN_GALAT.into(),
         }
     }
 }
@@ -698,6 +709,8 @@ pub struct Fungsi {
     pub nama: String,
     /// Berkas sumber tempat deklarasi ditulis (untuk diagnostik modul).
     pub berkas: String,
+    /// Indeks berkas itu di [`Prog::berkas`].
+    pub modul: u32,
     pub params: Vec<Param>,
     pub hasil: Ty,
     pub perlu: Vec<Expr>,
@@ -738,11 +751,53 @@ pub struct Alias {
     pub span: Span,
 }
 
-/// `impor "modul"` beserta lokasinya, untuk diagnostik modul yang hilang.
+/// `impor "geometri"`, `impor "geometri" sebagai g`, atau
+/// `impor luas, Titik dari "geometri"`.
 #[derive(Debug)]
 pub struct Impor {
+    /// Nama berkas seperti ditulis, relatif terhadap berkas yang mengimpor.
     pub nama: String,
+    /// Letak nama berkasnya.
     pub span: Span,
+    pub bentuk: BentukImpor,
+}
+
+#[derive(Debug)]
+pub enum BentukImpor {
+    /// Semua nama terlihat, juga lewat `geometri::nama`.
+    Semua,
+    /// Hanya lewat `g::nama`.
+    Sebagai(String, Span),
+    /// Hanya nama yang disebut.
+    Pilih(Vec<NamaImpor>),
+}
+
+/// Satu nama di `impor … dari`.
+#[derive(Debug)]
+pub struct NamaImpor {
+    pub nama: String,
+    /// Nama di berkas pengimpor; berbeda bila ditulis `luas sebagai l`.
+    pub lokal: String,
+    pub span: Span,
+}
+
+impl Impor {
+    /// Nama untuk `modul::nama`: yang ditulis setelah `sebagai`, atau nama
+    /// berkasnya. `None` bila tidak ada, atau nama berkasnya bukan nama yang
+    /// sah.
+    pub fn modul(&self) -> Option<&str> {
+        match &self.bentuk {
+            BentukImpor::Semua => nama_modul(&self.nama),
+            BentukImpor::Sebagai(n, _) => Some(n),
+            BentukImpor::Pilih(_) => None,
+        }
+    }
+}
+
+/// Nama berkas tanpa direktori dan ekstensi, bila sah sebagai nama.
+pub fn nama_modul(jalur: &str) -> Option<&str> {
+    let nama = std::path::Path::new(jalur).file_stem()?.to_str()?;
+    crate::sintaks::lex::nama_sah(nama).then_some(nama)
 }
 
 #[derive(Debug, Default)]
@@ -752,4 +807,18 @@ pub struct Prog {
     pub enumerasi: Vec<Enumerasi>,
     pub alias: Vec<Alias>,
     pub impor: Vec<Impor>,
+    /// Nama berkas untuk galat runtime, relatif terhadap berkas utama yang ada
+    /// di indeks 0.
+    pub berkas: Vec<String>,
+}
+
+/// Bit untuk nomor baris di [`letak`]; sisanya nomor modul.
+pub const BIT_BARIS: u32 = 22;
+
+/// Baris `span` dan berkasnya dalam satu angka positif `i32`, untuk galat
+/// runtime. Di berkas utama sama dengan nomor barisnya; baris yang tidak muat
+/// menjadi 0 dan tidak disebut.
+pub fn letak(modul: u32, span: Span) -> u32 {
+    let baris = Some(span.baris).filter(|b| b >> BIT_BARIS == 0);
+    modul << BIT_BARIS | baris.unwrap_or(0)
 }

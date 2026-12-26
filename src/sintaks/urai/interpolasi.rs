@@ -172,6 +172,7 @@ impl Pengurai<'_> {
             kedalaman: self.kedalaman,
             rantai_jika: self.rantai_jika,
             abaikan_titik_koma: false,
+            modul: self.modul,
             tinggi: HashMap::new(),
         };
         let e = sub.ekspresi();

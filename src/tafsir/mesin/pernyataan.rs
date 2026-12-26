@@ -179,9 +179,7 @@ impl<'a> Mesin<'a> {
             }
             S::Tegas { kond, pesan, baris } => {
                 if !self.eks_l(kond)? {
-                    let mut uraian =
-                        format!("`tegas` gagal pada baris {}", self.baris_lokal(*baris))
-                            .into_bytes();
+                    let mut uraian = format!("`tegas` gagal{}", self.pada(*baris)).into_bytes();
                     if let Some(p) = pesan {
                         let v = self.eks(p)?;
                         uraian.extend_from_slice(b": ");

@@ -184,7 +184,7 @@ impl<'a> Codegen<'a> {
 
     pub(super) fn bawaan(&mut self, e: &Expr, nama: &str, args: &[Expr]) -> Val {
         if let Some(apa) = crate::sistem::Sistem::dari_nama(nama) {
-            return self.sistem(apa, args, e.span.baris);
+            return self.sistem(apa, args, self.letak(e.span));
         }
         match nama {
             "cetak" | "tulis" => {
@@ -284,7 +284,7 @@ impl<'a> Codegen<'a> {
                     let lv = self.muat(&lp, &Ty::Bil);
                     let c = self.tmp();
                     self.emit(&format!("{} = icmp ule i64 {}, {}", c, idx64, lv));
-                    self.jaga(&c, 2, e.span.baris);
+                    self.jaga(&c, 2, self.letak(e.span));
                     self.emit(&format!(
                         "call void @nusa_daftar_sisip(i8** {}, i64* {}, i64* {}, i64 {}, i8* {}, i64 {})",
                         dp, lp, cp, idx64, bc, uk
@@ -332,7 +332,7 @@ impl<'a> Codegen<'a> {
                 let idx = self.ekspresi(&args[1]);
                 let idx64 = self.ke_i64(&idx);
                 let lv = self.muat(&lp, &Ty::Bil);
-                self.jaga_batas(&idx64, &lv, e.span.baris);
+                self.jaga_batas(&idx64, &lv, self.letak(e.span));
                 let uk = self.ukuran(&elemen);
                 // Elemen berteks disalin keluar oleh runtime (setelah batasnya
                 // diperiksa) lalu dilepas di sini.
@@ -381,7 +381,7 @@ impl<'a> Codegen<'a> {
                 }
             }
             "ambil" => {
-                let (p, elemen) = self.elemen_ptr(&args[0], &args[1], e.span.baris);
+                let (p, elemen) = self.elemen_ptr(&args[0], &args[1], self.letak(e.span));
                 let reg = self.muat(&p, &elemen);
                 let v = Val { reg, ty: elemen };
                 self.lindungi(&v);

@@ -2,14 +2,14 @@
 //! berkas, tanpa `fungsi utama`, dan tanpa langkah kompilasi.
 //!
 //! Sesi menyimpan dua jenis masukan: deklarasi tingkat atas (`fungsi`,
-//! `struk`, `enumerasi`, `jenis`) dan riwayat pernyataan. Setiap masukan baru
+//! `struk`, `enumerasi`, `jenis`, `impor`) dan riwayat pernyataan. Setiap masukan baru
 //! dibangun ulang bersama riwayat menjadi satu program kecil dan diperiksa
 //! tipe serta kepemilikannya, tetapi hanya masukan barunya yang dijalankan:
 //! nilai variabel disimpan di antara dua masukan. Riwayat diputar ulang
 //! (senyap) hanya untuk memulihkan nilai itu setelah masukan yang gagal.
 
-use crate::analisis as sema;
 use crate::diag::{self, Diagnostik};
+use crate::kompilasi::{muat_repl, Gagal, PetaSumber, Program, Simpanan};
 use crate::sintaks::ast::{ada_pernyataan, Prog, Stmt};
 use crate::sintaks::lex::{self, Tok};
 use crate::sintaks::urai as parse;
@@ -37,6 +37,8 @@ struct Sesi<'k> {
     deklarasi: Vec<String>,
     riwayat: Vec<Masukan>,
     stmts_riwayat: usize,
+    /// Modul yang sudah dibaca, sampai `:bersih`.
+    simpanan: Simpanan,
     /// Jumlah entri yang ditolak atau gagal saat dijalankan.
     gagal: usize,
 }
@@ -65,6 +67,7 @@ impl<'k> Sesi<'k> {
             deklarasi: Vec::new(),
             riwayat: Vec::new(),
             stmts_riwayat: 0,
+            simpanan: Simpanan::default(),
             gagal: 0,
         }
     }
@@ -231,6 +234,7 @@ impl<'k> Sesi<'k> {
                 self.deklarasi.clear();
                 self.riwayat.clear();
                 self.stmts_riwayat = 0;
+                self.simpanan = Simpanan::default();
                 self.keadaan.kosongkan();
                 outln!("sesi dikosongkan.");
                 Alur::Lanjut
@@ -258,10 +262,6 @@ impl<'k> Sesi<'k> {
         if entri.trim().is_empty() {
             return true;
         }
-        if diawali_kata(entri, "impor") {
-            errln!("catatan: `impor` hanya berlaku di berkas .ns, bukan di REPL.");
-            return false;
-        }
         match coba_deklarasi(entri) {
             HasilCoba::Galat(diags) => {
                 let n = 1 + entri.matches('\n').count() as u32;
@@ -280,15 +280,15 @@ impl<'k> Sesi<'k> {
                 }
                 self.deklarasi.push(entri.to_string());
                 let (teks, segs) = self.rakit(None);
-                return match urai_periksa(&teks) {
-                    Ok((_, _, lunak)) => {
-                        cetak_diags(&lunak, &segs, &teks);
+                return match self.periksa(&teks) {
+                    Ok(hasil) => {
+                        cetak_semua(&hasil.peringatan, &hasil.sumber, &segs, &teks);
                         outln!("ok: {}", ringkas_deklarasi(&p));
                         true
                     }
-                    Err(diags) => {
+                    Err(g) => {
                         self.deklarasi.pop();
-                        cetak_diags(&diags, &segs, &teks);
+                        cetak_gagal(&g, &segs, &teks);
                         false
                     }
                 };
@@ -307,8 +307,8 @@ impl<'k> Sesi<'k> {
                 nilai: true,
             };
             let (teks, segs) = self.rakit(Some(&m));
-            let hasil = urai_periksa(&teks);
-            let beda_tipe = |d: &Vec<Diagnostik>| d.iter().any(|d| d.kode == "E0401");
+            let hasil = self.periksa(&teks);
+            let beda_tipe = |g: &Gagal| g.diagnostik().iter().any(|d| d.kode == "E0401");
             if hasil.as_ref().map_or_else(beda_tipe, |_| true) {
                 return self.jalankan_terurai(m, &teks, &segs, hasil);
             }
@@ -318,7 +318,7 @@ impl<'k> Sesi<'k> {
             nilai: false,
         };
         let (teks, segs) = self.rakit(Some(&m));
-        let hasil = urai_periksa(&teks);
+        let hasil = self.periksa(&teks);
         self.jalankan_terurai(m, &teks, &segs, hasil)
     }
 
@@ -327,15 +327,16 @@ impl<'k> Sesi<'k> {
         masukan: Masukan,
         teks: &str,
         segs: &[Segmen],
-        hasil: HasilPeriksa,
+        hasil: Result<Program, Gagal>,
     ) -> bool {
         match hasil {
-            Err(diags) => {
-                cetak_diags(&diags, segs, teks);
+            Err(g) => {
+                cetak_gagal(&g, segs, teks);
                 false
             }
-            Ok((prog, sema, lunak)) => {
-                let badan = prog
+            Ok(p) => {
+                let badan = p
+                    .ast
                     .fungsi
                     .iter()
                     .find(|f| f.nama == "utama")
@@ -350,11 +351,11 @@ impl<'k> Sesi<'k> {
                 let cetak_terakhir = total > riwayat
                     && matches!(badan.and_then(|b| b.last()), Some(Stmt::Ekspresi(_)));
                 let peta: Vec<(u32, u32)> = segs.iter().map(|s| (s.mulai, s.n)).collect();
-                cetak_diags(&lunak, segs, teks);
+                cetak_semua(&p.peringatan, &p.sumber, segs, teks);
                 let _ = std::io::stdout().flush();
                 let kode = self
                     .keadaan
-                    .jalan(&prog, &sema, riwayat, cetak_terakhir, &peta);
+                    .jalan(&p.ast, &p.sema, riwayat, cetak_terakhir, &peta);
                 if kode == 0 && total > riwayat {
                     self.riwayat.push(masukan);
                     self.stmts_riwayat = total;
@@ -362,6 +363,10 @@ impl<'k> Sesi<'k> {
                 kode == 0
             }
         }
+    }
+
+    fn periksa(&mut self, teks: &str) -> Result<Program, Gagal> {
+        muat_repl(NAMA_BERKAS, teks, &mut self.simpanan)
     }
 
     /// Rakit program kecil: deklarasi, lalu `utama` berisi riwayat dan
@@ -433,7 +438,7 @@ fn coba_deklarasi(entri: &str) -> HasilCoba {
     let h = lex::lentik(entri, NAMA_BERKAS);
     let tampak = matches!(
         h.token.first().map(|(t, _)| t),
-        Some(Tok::Fungsi | Tok::Struk | Tok::Enumerasi | Tok::Jenis | Tok::Luar)
+        Some(Tok::Fungsi | Tok::Struk | Tok::Enumerasi | Tok::Jenis | Tok::Luar | Tok::Impor)
     );
     if diag::ada_galat(&h.diag) {
         return if tampak {
@@ -454,7 +459,8 @@ fn coba_deklarasi(entri: &str) -> HasilCoba {
     let ada = !p.fungsi.is_empty()
         || !p.struk.is_empty()
         || !p.enumerasi.is_empty()
-        || !p.alias.is_empty();
+        || !p.alias.is_empty()
+        || !p.impor.is_empty();
     if ada {
         HasilCoba::Deklarasi(p)
     } else {
@@ -462,27 +468,23 @@ fn coba_deklarasi(entri: &str) -> HasilCoba {
     }
 }
 
-/// Program yang lolos beserta peringatannya, atau galat-galatnya.
-type HasilPeriksa = Result<(Prog, sema::Sema, Vec<Diagnostik>), Vec<Diagnostik>>;
+fn cetak_gagal(g: &Gagal, segs: &[Segmen], teks: &str) {
+    match g {
+        Gagal::Diagnostik { diag, sumber } => cetak_semua(diag, sumber, segs, teks),
+        g => g.laporkan(),
+    }
+}
 
-fn urai_periksa(teks: &str) -> HasilPeriksa {
-    let h = lex::lentik(teks, NAMA_BERKAS);
-    if diag::ada_galat(&h.diag) {
-        return Err(h.diag);
+/// Cetak diagnostik milik masukan maupun milik modul yang diimpor.
+fn cetak_semua(diags: &[Diagnostik], sumber: &PetaSumber, segs: &[Segmen], teks: &str) {
+    for d in diags {
+        let d = std::slice::from_ref(d);
+        if d[0].berkas == NAMA_BERKAS {
+            cetak_diags(d, segs, teks);
+        } else {
+            sumber.cetak(d);
+        }
     }
-    let u = parse::urai_mulai_repl(&h.token, NAMA_BERKAS, 1);
-    if diag::ada_galat(&u.diag) {
-        return Err(u.diag);
-    }
-    let mut s = sema::periksa(&u.prog, NAMA_BERKAS, false, true);
-    let mut lunak = h.diag;
-    lunak.extend(u.diag);
-    if diag::ada_galat(&s.diag) {
-        lunak.append(&mut s.diag);
-        return Err(lunak);
-    }
-    lunak.append(&mut s.diag);
-    Ok((u.prog, s, lunak))
 }
 
 fn cetak_diags(diags: &[Diagnostik], segs: &[Segmen], teks: &str) {
@@ -541,6 +543,9 @@ fn ringkas_deklarasi(p: &Prog) -> String {
     }
     for a in &p.alias {
         bagian.push(format!("jenis `{}`", a.nama));
+    }
+    for i in &p.impor {
+        bagian.push(format!("modul `{}`", i.nama));
     }
     bagian.join(", ")
 }

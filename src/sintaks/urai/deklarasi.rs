@@ -2,29 +2,32 @@
 
 use super::*;
 
+/// Kata kunci yang hanya ada di tingkat teratas.
+fn awal_deklarasi(t: &Tok) -> bool {
+    matches!(
+        t,
+        Tok::Impor | Tok::Dari | Tok::Jenis | Tok::Struk | Tok::Enumerasi | Tok::Luar | Tok::Fungsi
+    )
+}
+
 impl Pengurai<'_> {
     pub(super) fn program(&mut self) -> Prog {
         let mut prog = Prog::default();
+        // Banyaknya galat sebelum deklarasi saat ini.
+        let mut bersih = 0;
         loop {
             match self.intip() {
                 Tok::Selesai => break,
                 Tok::Impor => {
-                    self.maju();
-                    if let Tok::Teks(nama) = self.intip().clone() {
-                        let sp = self.maju().1;
-                        prog.impor.push(Impor { nama, span: sp });
-                    } else {
-                        let sp = self.intip_span();
-                        self.diag.push(Diagnostik::galat(
-                            self.berkas,
-                            sp,
-                            "`impor` memerlukan teks nama modul, mis. `impor \"matematika\"`"
-                                .into(),
-                            "E0103",
-                        ));
-                        self.lompat_ke_batas();
+                    if let Some(i) = self.impor() {
+                        prog.impor.push(i);
                     }
                     self.makan(&Tok::TitikKoma);
+                }
+                Tok::Dari => {
+                    let mulai = self.intip_span();
+                    let pesan = "`dari` ditulis setelah nama yang diimpor".to_string();
+                    self.tolak_impor(mulai, pesan);
                 }
                 Tok::Jenis => {
                     if let Some(a) = self.alias() {
@@ -47,29 +50,105 @@ impl Pengurai<'_> {
                     }
                 }
                 _ => {
-                    let sp = self.intip_span();
-                    self.diag.push(Diagnostik::galat(
-                        self.berkas,
-                        sp,
-                        format!(
+                    // Sisa deklarasi yang sudah dilaporkan rusak dilewati saja.
+                    if self.diag.len() == bersih {
+                        let pesan = format!(
                             "hanya `fungsi`, `struk`, `enumerasi`, atau `impor` yang boleh di tingkat teratas, bukan {}",
                             self.intip().sebutan()
-                        ),
-                        "E0104",
-                    ));
-                    let sebelum = self.pos;
-                    self.lompat_ke_batas();
-                    if self.pos == sebelum {
-                        self.maju();
+                        );
+                        let sp = self.intip_span();
+                        let galat = Diagnostik::galat(self.berkas, sp, pesan, "E0104");
+                        self.diag.push(galat);
                     }
-                    if self.intip() == &Tok::Selesai {
-                        break;
+                    while !awal_deklarasi(self.intip()) && self.intip() != &Tok::Selesai {
+                        self.maju();
                     }
                 }
             }
+            if awal_deklarasi(self.intip()) {
+                bersih = self.diag.len();
+            }
         }
-        substitusi_alias(&mut prog);
         prog
+    }
+
+    /// `impor "a"`, `impor "a" sebagai b`, atau `impor x, y sebagai z dari "a"`.
+    fn impor(&mut self) -> Option<Impor> {
+        let mulai = self.maju().1;
+        let mut pilihan = Vec::new();
+        while let Tok::Ident(nama) = self.intip().clone() {
+            let span = self.maju().1;
+            let mut lokal = nama.clone();
+            if self.makan(&Tok::Sebagai) {
+                lokal = match self.harap_ident("nama baru") {
+                    Some((n, _)) => n,
+                    None => {
+                        self.lewati_baris(mulai);
+                        return None;
+                    }
+                };
+            }
+            pilihan.push(NamaImpor { nama, lokal, span });
+            if !self.makan(&Tok::Koma) {
+                break;
+            }
+        }
+        if !pilihan.is_empty() && !self.makan(&Tok::Dari) {
+            let pesan = match pilihan.as_slice() {
+                [n] if self.intip_span().baris != mulai.baris => {
+                    format!(
+                        "nama berkas ditulis dalam tanda kutip: `impor \"{}\"`",
+                        n.nama
+                    )
+                }
+                _ => format!(
+                    "daftar nama yang diimpor harus diikuti `dari`, bukan {}",
+                    self.intip().sebutan()
+                ),
+            };
+            return self.tolak_impor(mulai, pesan);
+        }
+        let Tok::Teks(nama) = self.intip().clone() else {
+            let pesan = format!(
+                "`impor` memerlukan nama berkas dalam tanda kutip, bukan {}",
+                self.intip().sebutan()
+            );
+            return self.tolak_impor(mulai, pesan);
+        };
+        let span = self.maju().1;
+        let bentuk = if !pilihan.is_empty() {
+            BentukImpor::Pilih(pilihan)
+        } else if self.makan(&Tok::Sebagai) {
+            let Some((n, sp)) = self.harap_ident("nama modul") else {
+                self.lewati_baris(mulai);
+                return None;
+            };
+            BentukImpor::Sebagai(n, sp)
+        } else {
+            BentukImpor::Semua
+        };
+        Some(Impor { nama, span, bentuk })
+    }
+
+    /// `impor` yang tidak dikenali: laporkan sekali, lalu lewati barisnya.
+    fn tolak_impor(&mut self, mulai: Span, pesan: String) -> Option<Impor> {
+        let span = match self.intip_span() {
+            s if s.baris == mulai.baris => s,
+            _ => mulai,
+        };
+        self.diag.push(
+            Diagnostik::galat(self.berkas, span, pesan, "E0103").saran(
+                "tulis `impor \"geometri\"`, `impor \"geometri\" sebagai g`, atau `impor luas, Titik dari \"geometri\"`",
+            ),
+        );
+        self.lewati_baris(mulai);
+        None
+    }
+
+    fn lewati_baris(&mut self, mulai: Span) {
+        while self.intip() != &Tok::Selesai && self.intip_span().baris == mulai.baris {
+            self.maju();
+        }
     }
 
     pub(super) fn alias(&mut self) -> Option<Alias> {
@@ -268,6 +347,7 @@ impl Pengurai<'_> {
             self.blok()
         };
         Some(Fungsi {
+            modul: 0,
             berkas: self.berkas.to_string(),
             nama,
             params,
@@ -356,16 +436,6 @@ impl Pengurai<'_> {
             Tok::Ident(nama) => {
                 self.maju();
                 let dasar = match nama.as_str() {
-                    "bil" | "bl" | "bulat" | "bulat64" | "bilangan" => Ty::Bil,
-                    "bil32" | "bl32" | "bulat32" => Ty::Bil32,
-                    "bil8" | "bl8" | "bulat8" => Ty::Bil8,
-                    "nat" | "nt" | "cacah" | "cacah64" | "cacah32" => Ty::Nat,
-                    "nat8" | "nt8" | "cacah8" => Ty::Nat8,
-                    "pecah" | "pc" | "pecahan" | "des" | "desimal" | "f64" => Ty::Pecah,
-                    "log" | "lg" | "logika" | "bool" => Ty::Log,
-                    "huruf" | "hr" => Ty::Huruf,
-                    "teks" | "tk" | "str" => Ty::Teks,
-                    "kosong" | "ks" | "ksg" | "void" => Ty::Kosong,
                     "deret" | "Deret" => {
                         if self.makan(&Tok::Kecil) {
                             let dalam = self.tipe();
@@ -413,7 +483,18 @@ impl Pengurai<'_> {
                             Ty::Nama(nama.clone())
                         }
                     }
-                    _ => Ty::Nama(nama.clone()),
+                    _ => match tipe_bawaan(&nama) {
+                        Some(t) => t,
+                        None => {
+                            let mut nama = nama;
+                            if self.makan(&Tok::DuaTitik2) {
+                                if let Some((t, _)) = self.harap_ident("nama tipe") {
+                                    nama = format!("{nama}::{t}");
+                                }
+                            }
+                            Ty::Nama(nama)
+                        }
+                    },
                 };
                 dasar
             }
@@ -429,4 +510,21 @@ impl Pengurai<'_> {
             }
         }
     }
+}
+
+/// Tipe dasar menurut namanya, termasuk singkatannya.
+pub(crate) fn tipe_bawaan(nama: &str) -> Option<Ty> {
+    Some(match nama {
+        "bil" | "bl" | "bulat" | "bulat64" | "bilangan" => Ty::Bil,
+        "bil32" | "bl32" | "bulat32" => Ty::Bil32,
+        "bil8" | "bl8" | "bulat8" => Ty::Bil8,
+        "nat" | "nt" | "cacah" | "cacah64" | "cacah32" => Ty::Nat,
+        "nat8" | "nt8" | "cacah8" => Ty::Nat8,
+        "pecah" | "pc" | "pecahan" | "des" | "desimal" | "f64" => Ty::Pecah,
+        "log" | "lg" | "logika" | "bool" => Ty::Log,
+        "huruf" | "hr" => Ty::Huruf,
+        "teks" | "tk" | "str" => Ty::Teks,
+        "kosong" | "ks" | "ksg" | "void" => Ty::Kosong,
+        _ => return None,
+    })
 }

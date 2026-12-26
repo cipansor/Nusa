@@ -283,7 +283,9 @@ impl<'a> Codegen<'a> {
                 self.ctx.sisa.truncate(titipan);
                 self.emit(&format!(
                     "call void @nusa_tegas(i8* {}, i64 {}, i32 {})",
-                    p, l, span.baris
+                    p,
+                    l,
+                    self.letak(*span)
                 ));
                 self.emit("unreachable");
                 self.ctx.badan.push_str(&format!("{}:\n", lo));

@@ -175,7 +175,7 @@ impl<'a> Codegen<'a> {
 
     /// `@nusa.tahan.<Struk>` / `@nusa.lepas.<Struk>`: satu fungsi per struk.
     fn fungsi_rawat_struk(&mut self, op: Rawat, n: &str) -> String {
-        let nama = format!("@nusa.{}.{}", op.nama(), n);
+        let nama = format!("@nusa.{}.{}", op.nama(), nama_ir(n));
         let ty = Ty::Nama(n.to_string());
         let st = self.llty_nilai(&ty);
         let tanda = format!("void {}({} %nilai)", nama, st);

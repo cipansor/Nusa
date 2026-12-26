@@ -26,6 +26,7 @@ impl<'a> Codegen<'a> {
         let mut m = String::new();
         for (n, e) in semua {
             let kata = self.sema.kata_muatan(n);
+            let n = nama_ir(n);
             m.push_str(&format!("%enum.{} = type {{ i32, [{} x i64] }}\n", n, kata));
             for (i, muatan) in e.muatan.iter().enumerate() {
                 if !muatan.is_empty() {
@@ -40,6 +41,7 @@ impl<'a> Codegen<'a> {
 
     /// Nomor varian yang tersimpan di alamat `p`.
     pub(super) fn muat_tag(&mut self, p: &str, nama: &str) -> String {
+        let nama = nama_ir(nama);
         let g = self.tmp();
         self.emit(&format!(
             "{} = getelementptr inbounds %enum.{}, %enum.{}* {}, i32 0, i32 0",
@@ -58,13 +60,19 @@ impl<'a> Codegen<'a> {
             return self.muat_tag(&v.reg, nama);
         }
         let r = self.tmp();
-        self.emit(&format!("{} = extractvalue %enum.{} {}, 0", r, nama, v.reg));
+        self.emit(&format!(
+            "{} = extractvalue %enum.{} {}, 0",
+            r,
+            nama_ir(nama),
+            v.reg
+        ));
         r
     }
 
     /// Alamat muatan ke-`i` varian nomor `varian` dari enumerasi di `p`.
     pub(super) fn ptr_muatan(&mut self, p: &str, nama: &str, varian: usize, i: usize) -> String {
         let kata = self.sema.kata_muatan(nama);
+        let nama = nama_ir(nama);
         let (g, b, r) = (self.tmp(), self.tmp(), self.tmp());
         self.emit(&format!(
             "{} = getelementptr inbounds %enum.{}, %enum.{}* {}, i32 0, i32 1",
@@ -109,6 +117,7 @@ impl<'a> Codegen<'a> {
             self.simpan(&mp, t, &v.reg);
         }
         let tag = self.tmp();
+        let nama = nama_ir(nama);
         self.emit(&format!(
             "{} = getelementptr inbounds %enum.{}, %enum.{}* {}, i32 0, i32 0",
             tag, nama, nama, p
@@ -170,7 +179,7 @@ impl<'a> Codegen<'a> {
 
     /// `@nusa.tahan.<E>` / `@nusa.lepas.<E>`.
     pub(super) fn fungsi_rawat_enum(&mut self, op: Rawat, n: &str) -> String {
-        let nama = format!("@nusa.{}.{}", op.nama(), n);
+        let nama = format!("@nusa.{}.{}", op.nama(), nama_ir(n));
         let ty = Ty::Nama(n.to_string());
         let st = self.llty_nilai(&ty);
         let tanda = format!("void {}({} %nilai)", nama, st);
@@ -195,7 +204,7 @@ impl<'a> Codegen<'a> {
 
     /// `@nusa.sama.<E>`: varian yang sama dengan muatan yang sama.
     pub(super) fn fungsi_sama_enum(&mut self, n: &str) -> String {
-        let nama = format!("@nusa.sama.{}", n);
+        let nama = format!("@nusa.sama.{}", nama_ir(n));
         let ty = Ty::Nama(n.to_string());
         let st = self.llty_nilai(&ty);
         let tanda = format!("i1 {}({} %x, {} %y)", nama, st, st);

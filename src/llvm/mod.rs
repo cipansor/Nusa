@@ -166,6 +166,8 @@ struct FnCtx {
     jangan_pindah: u32,
     hasil: Ty,
     nama: String,
+    /// Berkas fungsi ini, lihat [`letak`].
+    modul: u32,
     /// Semua lokal fungsi ini yang memiliki memori heap, urut deklarasi.
     /// Slotnya dinolkan di blok masuk dan setelah setiap pembebasan, jadi
     /// membebaskan semuanya dari satu blok bersama selalu aman.
@@ -206,6 +208,7 @@ impl FnCtx {
             jangan_pindah: 0,
             hasil: Ty::Kosong,
             nama: String::new(),
+            modul: 0,
             milik: Vec::new(),
             epilog: None,
             slot_bebas: HashMap::new(),
@@ -224,7 +227,13 @@ impl FnCtx {
 /// Simbol fungsi pengguna. Titiknya memisahkan nama itu dari semua fungsi
 /// runtime (`nusa_baris`, `nusa_rekursi`, …) dan fungsi bantu di IR.
 fn simbol_fungsi(nama: &str) -> String {
-    format!("@nusa.fungsi.{}", nama)
+    format!("@nusa.fungsi.{}", nama_ir(nama))
+}
+
+/// `modul::nama` sebagai bagian nama di IR, yang tidak boleh memuat `:`. Dua
+/// titik tidak muncul di nama lain mana pun, jadi tidak ada yang bertabrakan.
+fn nama_ir(nama: &str) -> String {
+    nama.replace("::", "..")
 }
 
 impl<'a> Codegen<'a> {
@@ -255,6 +264,11 @@ impl<'a> Codegen<'a> {
         self.emit(&format!("{} = load volatile i8, i8* @nusa.pisah", n));
         self.emit(&format!("{} = icmp eq i8 {}, 0", c, n));
         self.jaga_selalu(&c, 0, 0);
+    }
+
+    /// Letak `span` di berkas fungsi ini, untuk galat runtime.
+    fn letak(&self, span: Span) -> u32 {
+        letak(self.ctx.modul, span)
     }
 
     fn alloca(&mut self, ty: &str) -> String {
@@ -584,7 +598,7 @@ impl<'a> Codegen<'a> {
             varian: sema
                 .enumerasi
                 .keys()
-                .map(|k| (k.clone(), format!("@.varian.{}", k)))
+                .map(|k| (k.clone(), format!("@.varian.{}", nama_ir(k))))
                 .collect(),
             takaman: 0,
             bantu: Vec::new(),
@@ -619,14 +633,14 @@ impl<'a> Codegen<'a> {
             Ty::Log => "lg".into(),
             Ty::Huruf => "hr".into(),
             Ty::Teks => "tk".into(),
-            Ty::Kosong => "ks".into(),
+            Ty::Kosong | Ty::Galat => "ks".into(),
             Ty::Array(d, n) => format!("a{}_{}", n, Self::mangle(d)),
             Ty::Irisan(d) => format!("i_{}", Self::mangle(d)),
             Ty::Ref { ubah, dalam } => {
                 format!("r{}_{}", if *ubah { "u" } else { "s" }, Self::mangle(dalam))
             }
             Ty::Daftar(d) => format!("d_{}", Self::mangle(d)),
-            Ty::Nama(n) => format!("n_{}", n),
+            Ty::Nama(n) => format!("n_{}", nama_ir(n)),
         }
     }
 
@@ -637,7 +651,7 @@ impl<'a> Codegen<'a> {
             Ty::Bil8 | Ty::Nat8 | Ty::Huruf => "i8".into(),
             Ty::Pecah => "double".into(),
             Ty::Log => "i1".into(),
-            Ty::Kosong => "void".into(),
+            Ty::Kosong | Ty::Galat => "void".into(),
             Ty::Teks => "%teks".into(),
             Ty::Array(d, n) => {
                 let d = self.llty(d);
@@ -660,12 +674,12 @@ impl<'a> Codegen<'a> {
             Ty::Nama(n) => {
                 if let Some(e) = self.sema.enumerasi.get(n) {
                     if e.bermuatan {
-                        format!("%enum.{}", n)
+                        format!("%enum.{}", nama_ir(n))
                     } else {
                         "i32".into()
                     }
                 } else {
-                    format!("%struk.{}", n)
+                    format!("%struk.{}", nama_ir(n))
                 }
             }
         }
@@ -728,6 +742,7 @@ impl<'a> Codegen<'a> {
         self.ctx = FnCtx::kosong();
         self.ctx.hasil = f.hasil.clone();
         self.ctx.nama = f.nama.clone();
+        self.ctx.modul = f.modul;
         let mut sig = Vec::new();
         let hasil_besar = self.besar(&f.hasil);
         if hasil_besar {
@@ -804,18 +819,28 @@ impl<'a> Codegen<'a> {
             .map(|s| s.hasil.clone())
             .unwrap_or(Ty::Kosong);
         let masuk = simbol_fungsi("utama");
-        if hasil == Ty::Kosong {
-            format!(
-                "define internal i32 @nusa.masuk() {} {{\n  call void {}()\n  ret i32 0\n}}\n{}",
-                ATRIBUT, masuk, MAIN
-            )
+        let (mut daftar, mut awal) = (String::new(), String::new());
+        if self.prog.berkas.len() > 1 {
+            // Nama modul untuk galat runtime, lihat `letak`.
+            let nama = self.prog.berkas.clone();
+            let isi: Vec<String> = nama
+                .iter()
+                .map(|n| format!("i8* {}", self.teks_konst(&format!("{n}\0"))))
+                .collect();
+            let t = format!("[{} x i8*]", isi.len());
+            daftar = format!(
+                "declare void @nusa_atur_berkas(i8**)\n@nusa.berkas = private constant {t} [{}]\n",
+                isi.join(", ")
+            );
+            awal = format!("  call void @nusa_atur_berkas(i8** getelementptr ({t}, {t}* @nusa.berkas, i64 0, i64 0))\n");
+        }
+        let badan = if hasil == Ty::Kosong {
+            format!("  call void {masuk}()\n  ret i32 0\n")
         } else {
             let r = self.tmp();
-            format!(
-                "define internal i32 @nusa.masuk() {} {{\n  {} = call i64 {}()\n  %kode = trunc i64 {} to i32\n  ret i32 %kode\n}}\n{}",
-                ATRIBUT, r, masuk, r, MAIN
-            )
-        }
+            format!("  {r} = call i64 {masuk}()\n  %kode = trunc i64 {r} to i32\n  ret i32 %kode\n")
+        };
+        format!("{daftar}define internal i32 @nusa.masuk() {ATRIBUT} {{\n{awal}{badan}}}\n{MAIN}")
     }
 
     pub fn hasil(mut self) -> String {
@@ -848,7 +873,7 @@ impl<'a> Codegen<'a> {
             }
             m.push_str(&format!(
                 "%struk.{} = type {{ {} }}\n",
-                nama,
+                nama_ir(&nama),
                 medan.join(", ")
             ));
         }

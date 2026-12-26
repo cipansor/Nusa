@@ -144,7 +144,7 @@ impl Pemeriksa<'_> {
                     .tempat_tugas(target, "penugasan")
                     .map(|t| self.tembus(target, t));
                 if let Some(t) = &tempat {
-                    if !t.ubah && self.takaman == 0 {
+                    if !t.ubah && self.takaman == 0 && t.ty != Ty::Galat {
                         let kasus = self.ctx.ikatan_kasus.get(&t.id).cloned();
                         let kasus = kasus.filter(|_| !t.lewat_ref);
                         let pesan = if kasus.is_some() {
@@ -187,12 +187,7 @@ impl Pemeriksa<'_> {
                         }
                     }
                 }
-                let t_target = tempat.as_ref().map(|t| t.ty.clone()).unwrap_or_else(|| {
-                    self.ctx.jangan_pindah += 1;
-                    let t = self.eks(target, None);
-                    self.ctx.jangan_pindah -= 1;
-                    t
-                });
+                let t_target = tempat.as_ref().map_or(Ty::Galat, |t| t.ty.clone());
                 let awal = self.ctx.kd.posisi_jurnal();
                 let t_nilai = self.eks_simpan(nilai, Some(&t_target));
                 if mengandung_pinjaman(&t_target) {
@@ -354,7 +349,7 @@ impl Pemeriksa<'_> {
                     Ty::Teks => Ty::Huruf,
                     lain => {
                         self.galat(wadah.span, format!("`untuk ... dalam ...` memerlukan larik, irisan, `teks`, atau `Daftar`, bukan `{}`", lain.sebutan()), "E0312");
-                        Ty::Bil
+                        Ty::Galat
                     }
                 };
                 if !self.s.boleh_salin(&elemen) {

@@ -57,12 +57,12 @@ impl<'a> Codegen<'a> {
                 | BinOp::Kecil
                 | BinOp::KecilSama
                 | BinOp::Besar
-                | BinOp::BesarSama => self.bandingkan(*op, a, b, e.span.baris),
+                | BinOp::BesarSama => self.bandingkan(*op, a, b, self.letak(e.span)),
                 BinOp::Tambah if t == Ty::Teks => self.sambung(a, b),
                 _ => {
                     let x = self.ekspresi(a);
                     let y = self.ekspresi(b);
-                    self.arits(*op, &x, &y, e.span.baris)
+                    self.arits(*op, &x, &y, self.letak(e.span))
                 }
             },
             ExprKind::Uner(op, a) => {
@@ -93,7 +93,7 @@ impl<'a> Codegen<'a> {
                             ty: v.ty.clone(),
                         },
                         &v,
-                        e.span.baris,
+                        self.letak(e.span),
                     ),
                 }
             }
@@ -102,7 +102,7 @@ impl<'a> Codegen<'a> {
                 Val { reg: p, ty: t }
             }
             ExprKind::Indeks { dasar, indeks } => {
-                let (p, mut elemen) = self.elemen_ptr(dasar, indeks, e.span.baris);
+                let (p, mut elemen) = self.elemen_ptr(dasar, indeks, self.letak(e.span));
                 let mut reg = self.muat(&p, &elemen);
                 if self.sema.baca_lewat.contains(&e.id) {
                     reg = self.muat(&reg, &t);
@@ -122,7 +122,7 @@ impl<'a> Codegen<'a> {
                 dari.as_deref(),
                 sampai.as_deref(),
                 *inklusif,
-                e.span.baris,
+                self.letak(e.span),
             ),
             ExprKind::Medan { dasar, .. } => {
                 let dt = self.sema.tipe.get(&dasar.id).cloned().unwrap_or(Ty::Bil);
@@ -140,7 +140,7 @@ impl<'a> Codegen<'a> {
                 if *ty == Ty::Teks {
                     return self.ke_teks(v);
                 }
-                self.konversi(v, ty, e.span.baris)
+                self.konversi(v, ty, self.letak(e.span))
             }
             ExprKind::StrukLit { nama, medan } => {
                 let ty = Ty::Nama(nama.clone());
@@ -148,7 +148,7 @@ impl<'a> Codegen<'a> {
                     return self.struk_besar(e, nama, medan, ty);
                 }
                 let info = self.sema.struk.get(nama).cloned();
-                let st = format!("%struk.{}", nama);
+                let st = format!("%struk.{}", nama_ir(nama));
                 let mut reg = "undef".to_string();
                 let pindah = self.ctx.jangan_pindah == 0 && self.perlu_bebas(&ty);
                 if let Some(info) = info {

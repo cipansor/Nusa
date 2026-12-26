@@ -184,7 +184,7 @@ impl<'a> Codegen<'a> {
                     if !indeks.tanpa_panggilan() && self.lewat_daftar(dasar) {
                         base_ptr = self.alamat_ulang(dasar);
                     }
-                    self.jaga_batas(&idx64, &n.to_string(), e.span.baris);
+                    self.jaga_batas(&idx64, &n.to_string(), self.letak(e.span));
                     let at = self.llty(&td);
                     let p = self.tmp();
                     self.emit(&format!(
@@ -202,7 +202,7 @@ impl<'a> Codegen<'a> {
                 if !indeks.tanpa_panggilan() && self.lewat_daftar(e) {
                     (base_ptr, len) = self.daftar_ulang(dasar, &elemen);
                 }
-                self.jaga_batas(&idx64, &len, e.span.baris);
+                self.jaga_batas(&idx64, &len, self.letak(e.span));
                 let et = self.llty(&elemen);
                 let p = self.tmp();
                 self.emit(&format!(
@@ -239,7 +239,11 @@ impl<'a> Codegen<'a> {
         let p = self.tmp();
         self.emit(&format!(
             "{} = getelementptr %struk.{}, %struk.{}* {}, i32 0, i32 {}",
-            p, struk, struk, bp, idx
+            p,
+            nama_ir(struk),
+            nama_ir(struk),
+            bp,
+            idx
         ));
         p
     }
@@ -333,7 +337,7 @@ impl<'a> Codegen<'a> {
                     // tidak dapat berpindah.
                     _ => self.ptr_wadah(dasar, None),
                 };
-                self.jaga_batas(&idx, &len, e.span.baris);
+                self.jaga_batas(&idx, &len, self.letak(e.span));
                 let et = self.llty(&elemen);
                 let p = self.tmp();
                 self.emit(&format!(

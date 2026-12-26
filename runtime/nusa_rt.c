@@ -32,7 +32,19 @@
 #define NUSA_MASUKAN_RUSAK 9
 #define NUSA_BARIS_PANJANG 10
 
-_Noreturn void nusa_gagal(int32_t kode, int32_t baris) {
+/* Letak galat: nomor baris di 22 bit bawah, nomor modul di atasnya. Modul 0
+ * adalah berkas utama, yang namanya tidak disebut. */
+static const char *const *nusa_nama_berkas;
+
+void nusa_atur_berkas(const char *const *nama) { nusa_nama_berkas = nama; }
+
+static void nusa_pada(int32_t letak) {
+    int modul = letak >> 22, baris = letak & ((1 << 22) - 1);
+    if (baris > 0) fprintf(stderr, " pada baris %d", baris);
+    if (modul > 0 && nusa_nama_berkas) fprintf(stderr, " (%s)", nusa_nama_berkas[modul]);
+}
+
+_Noreturn void nusa_gagal(int32_t kode, int32_t letak) {
     const char *pesan = "pelanggaran runtime";
     switch (kode) {
     case 1: pesan = "luber bilangan (overflow)"; break;
@@ -49,15 +61,17 @@ _Noreturn void nusa_gagal(int32_t kode, int32_t baris) {
     }
     /* Keluaran program selalu mendahului pesan galat, seperti penafsir. */
     fflush(stdout);
-    if (baris > 0) fprintf(stderr, "Nusa: %s pada baris %d\n", pesan, (int)baris);
-    else fprintf(stderr, "Nusa: %s\n", pesan);
+    fprintf(stderr, "Nusa: %s", pesan);
+    nusa_pada(letak);
+    fputc('\n', stderr);
     fflush(stderr);
     exit(1);
 }
 
-void nusa_tegas(const char *pesan, int64_t len, int32_t baris) {
+void nusa_tegas(const char *pesan, int64_t len, int32_t letak) {
     fflush(stdout);
-    fprintf(stderr, "Nusa: `tegas` gagal pada baris %d", (int)baris);
+    fputs("Nusa: `tegas` gagal", stderr);
+    nusa_pada(letak);
     if (pesan) {
         fputs(": ", stderr);
         fwrite(pesan, 1, (size_t)len, stderr);
@@ -772,7 +786,9 @@ _Noreturn static void nusa_gagal_berkas(const char *p, int64_t n, int galat, int
     fputs(tulis ? "` tidak bisa ditulis (" : "` tidak bisa dibaca (", stderr);
     if (sebab) fputs(sebab, stderr);
     else fprintf(stderr, "galat sistem %d", galat);
-    fprintf(stderr, ") pada baris %d\n", (int)baris);
+    fputc(')', stderr);
+    nusa_pada(baris);
+    fputc('\n', stderr);
     fflush(stderr);
     exit(1);
 }

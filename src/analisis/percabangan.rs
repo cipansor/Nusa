@@ -206,7 +206,7 @@ impl Pemeriksa<'_> {
             }
             // Nama di pola yang salah tetap dideklarasikan, supaya
             // pemakaiannya tidak dilaporkan lagi.
-            c.ikat.extend(rusak.iter().map(|n| (n.clone(), Ty::Bil)));
+            c.ikat.extend(rusak.iter().map(|n| (n.clone(), Ty::Galat)));
             semua.push(c);
         }
         semua.extend(lainnya.map(Cabang::polos));
@@ -258,6 +258,7 @@ impl Pemeriksa<'_> {
         // seperti dari fungsi.
         let jangan = std::mem::take(&mut self.ctx.jangan_pindah);
         let luar = self.ctx.kd.masuk_ekspresi();
+        let galat = self.s.diag.len();
         match &e.kind {
             ExprKind::Jika(p) => self.jika(&p.kond, &p.maka, Some(&p.lain), Some(&mut n)),
             ExprKind::Cocok(p) => {
@@ -267,7 +268,9 @@ impl Pemeriksa<'_> {
         }
         self.ctx.kd.keluar_ekspresi(luar);
         self.ctx.jangan_pindah = jangan;
-        n.tipe.or(n.harap).unwrap_or(Ty::Bil)
+        let gagal = self.s.diag.len() > galat;
+        let lain = if gagal { Ty::Galat } else { Ty::Bil };
+        n.tipe.or(n.harap).unwrap_or(lain)
     }
 
     /// Nilai cabang `b` setelah pernyataan-pernyataannya diperiksa. `jatuh`:

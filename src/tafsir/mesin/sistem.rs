@@ -51,9 +51,9 @@ impl Mesin<'_> {
                 };
                 let mut pesan = b"berkas `".to_vec();
                 pesan.extend_from_slice(jalur.get(..NAMA_DICETAK).unwrap_or(jalur));
-                let baris = self.baris_lokal(baris);
+                let pada = self.pada(baris);
                 pesan.extend_from_slice(
-                    format!("` tidak bisa {} ({}) pada baris {}", kerja, sebab, baris).as_bytes(),
+                    format!("` tidak bisa {} ({}){}", kerja, sebab, pada).as_bytes(),
                 );
                 self.mati(pesan)
             }

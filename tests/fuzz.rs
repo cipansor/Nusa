@@ -11,9 +11,12 @@
 //! (`NUSA_FUZZ_SIMPAN=<dir>` menyimpan setiap masukan ke berkas)
 //! ```
 
+#[path = "umum/pecah.rs"]
+mod pecah;
 mod umum;
 
-use nusa::kompilasi::{self, OpsiMuat};
+use nusa::kompilasi::{self, Gagal, OpsiMuat, Program};
+use nusa::sintaks::ast::SEBUTAN_GALAT;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use umum::Acak;
@@ -96,6 +99,14 @@ const POTONGAN: &[&str] = &[
     "invarian ",
     "sebagai ",
     "impor ",
+    "impor \"m1\"\n",
+    "impor \"utama\" sebagai q1\n",
+    "impor x, Titik sebagai T dari \"m2\"\n",
+    " sebagai T",
+    " dari \"m1\"\n",
+    "m1::",
+    "q1::",
+    "jenis T = ",
     "benar",
     "salah",
     "bil",
@@ -293,13 +304,27 @@ fn mutasi(r: &mut Acak, korpus: &[String]) -> String {
 fn uji_satu(teks: &str) -> bool {
     let opsi = OpsiMuat {
         boleh_takaman: true,
+        boleh_modul: true,
     };
-    let Ok(p) = kompilasi::muat_teks("fuzz.ns", teks, opsi) else {
-        return false;
+    uji_pemuatan(kompilasi::muat_teks("fuzz.ns", teks, opsi), "fuzz.ns")
+}
+
+fn uji_pemuatan(hasil: Result<Program, Gagal>, berkas: &str) -> bool {
+    let p = match hasil {
+        Ok(p) => p,
+        Err(g) => {
+            // Setiap penolakan punya alasan, dan galat susulan tidak bocor.
+            let diag = g.diagnostik();
+            assert!(!diag.is_empty(), "ditolak tanpa galat");
+            for d in diag {
+                assert!(!d.pesan.contains(SEBUTAN_GALAT), "{}", d.pesan);
+            }
+            return false;
+        }
     };
     let _ = kompilasi::bangun::ir(&p, true, 0);
     let _ = kompilasi::bangun::ir(&p, false, 2);
-    let _ = nusa::bukti::periksa(&p.ast, &p.sema, "fuzz.ns");
+    let _ = nusa::bukti::periksa(&p.ast, &p.sema, berkas);
     let _ = nusa::tafsir::jalan_uji(
         &p.ast,
         &p.sema,
@@ -391,6 +416,81 @@ fn fuzz_pipeline() {
             gagal.iter().min_by_key(|s| s.len()).unwrap_or(contoh)
         );
     }
+}
+
+/// Program acak yang dipecah menjadi beberapa berkas, dengan sebagian
+/// berkasnya dirusak.
+#[test]
+fn fuzz_modul_tidak_panik() {
+    dengan_tumpukan(fuzz_modul);
+}
+
+fn fuzz_modul() {
+    std::env::set_var("NUSA_Z3", "/tidak/ada/z3");
+    let angka = |nama: &str| std::env::var(nama).ok().and_then(|v| v.parse::<u64>().ok());
+    let iterasi = angka("NUSA_FUZZ_ITER").unwrap_or(1500) / 3;
+    let benih = angka("NUSA_FUZZ_BENIH").unwrap_or(0x5EED_4321);
+    let mut r = Acak::baru(benih ^ 0xBEEF);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fuzz-modul-{benih}"));
+    let _ = std::fs::create_dir_all(&dir);
+    let utama = dir.join("utama.ns");
+    let utama = utama.to_str().unwrap();
+    let opsi = OpsiMuat {
+        boleh_takaman: true,
+        boleh_modul: true,
+    };
+    let mut lolos = 0;
+    for k in 0..iterasi {
+        let src = umum::program(&mut r);
+        let mut berkas = pecah::pecah(&mut r, &src);
+        let korpus: Vec<String> = berkas.iter().map(|b| b.1.clone()).collect();
+        for _ in 0..k % 4 {
+            let i = r.bawah(berkas.len());
+            let asal = vec![berkas[i].1.clone()];
+            berkas[i].1 = if r.peluang(80) {
+                mutasi_ringan(&mut r, &asal, &korpus)
+            } else {
+                mutasi(&mut r, &asal)
+            };
+        }
+        for (nama, isi) in &berkas {
+            std::fs::write(dir.join(format!("{nama}.ns")), isi).unwrap();
+        }
+        let hasil = panic::catch_unwind(AssertUnwindSafe(|| {
+            uji_pemuatan(kompilasi::muat(utama, opsi), utama)
+        }));
+        match hasil {
+            Ok(b) => lolos += u64::from(b),
+            Err(e) => {
+                eprintln!("berkasnya ada di {}", dir.display());
+                panic::resume_unwind(e);
+            }
+        }
+    }
+    eprintln!("fuzz modul: {iterasi} program, {lolos} lolos analisis dan dijalankan");
+    assert!(lolos * 5 >= iterasi, "terlalu sedikit yang lolos: {lolos}");
+}
+
+/// Hapus, gandakan, atau pindahkan satu baris utuh: sintaksnya hampir selalu
+/// tetap sah, jadi yang diuji adalah ruang nama dan analisis.
+fn mutasi_ringan(r: &mut Acak, asal: &[String], korpus: &[String]) -> String {
+    let mut baris: Vec<&str> = asal[0].lines().collect();
+    let sumber: Vec<&str> = r.pilih(korpus).lines().collect();
+    let tingkat_atas = |b: &[&str]| -> Vec<usize> {
+        let awal = ["impor ", "jenis ", "struk ", "enumerasi "];
+        (0..b.len())
+            .filter(|i| awal.iter().any(|a| b[*i].starts_with(a)))
+            .collect()
+    };
+    let (sini, sana) = (tingkat_atas(&baris), tingkat_atas(&sumber));
+    match r.bawah(3) {
+        0 if !sini.is_empty() => {
+            baris.remove(*r.pilih(&sini));
+        }
+        _ if !sana.is_empty() => baris.insert(0, sumber[*r.pilih(&sana)]),
+        _ => baris.push("impor \"m1\""),
+    }
+    baris.join("\n") + "\n"
 }
 
 #[test]

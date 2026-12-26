@@ -17,7 +17,7 @@ use super::nilai::*;
 use super::sajian::{self, Keluaran};
 use super::sistem::Luar;
 use crate::analisis::{Ikatan, Sema};
-use crate::sintaks::ast::Ty;
+use crate::sintaks::ast::{Ty, BIT_BARIS};
 use crate::sistem::Sistem;
 use std::borrow::Cow;
 use std::cell::{Ref, RefMut};
@@ -252,6 +252,23 @@ impl<'a> Mesin<'a> {
         galat(pesan)
     }
 
+    /// ` pada baris 3` atau ` pada baris 3 (geometri.ns)`.
+    #[cold]
+    #[inline(never)]
+    fn pada(&self, letak: u32) -> String {
+        let baris = letak & ((1 << BIT_BARIS) - 1);
+        let modul = (letak >> BIT_BARIS) as usize;
+        let mut s = match (modul, baris) {
+            (_, 0) => String::new(),
+            (0, b) => format!(" pada baris {}", self.baris_lokal(b)),
+            (_, b) => format!(" pada baris {b}"),
+        };
+        if let Some(nama) = self.kode.berkas.get(modul).filter(|_| modul > 0) {
+            s.push_str(&format!(" ({nama})"));
+        }
+        s
+    }
+
     /// Nomor baris lokal potongan masukan REPL yang memuat `baris` global.
     fn baris_lokal(&self, baris: u32) -> u32 {
         for (mulai, n) in self.peta_baris.iter().rev() {
@@ -283,7 +300,7 @@ impl<'a> Mesin<'a> {
             10 => "satu baris masukan lebih dari 1 GiB",
             _ => "pelanggaran runtime",
         };
-        galat(format!("{} pada baris {}", pesan, self.baris_lokal(baris)))
+        galat(format!("{}{}", pesan, self.pada(baris)))
     }
 
     #[inline]

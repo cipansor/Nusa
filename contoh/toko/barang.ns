@@ -1,0 +1,23 @@
+// Barang yang dijual, dipakai oleh `contoh/toko.ns` dan `keranjang.ns`.
+
+enumerasi Macam { Pangan, Rumah(teks) }
+
+struk Barang { nama: teks, harga: bil, macam: Macam }
+
+fungsi sebutan(b: &Barang) -> teks {
+    kembali cocok &b.macam {
+        kasus Pangan -> b.nama,
+        kasus Rumah(ruang) -> "{b.nama} ({ruang})",
+    }
+}
+
+// 14500 menjadi "Rp14.500".
+fungsi rupiah(n: bil) -> teks {
+    tetap angka = n sebagai teks;
+    ubah hasil = "Rp";
+    untuk i dalam 0..angka.panjang() {
+        jika i > 0 dan (angka.panjang() - i) % 3 == 0 { hasil += "." }
+        hasil += angka[i];
+    }
+    kembali hasil
+}

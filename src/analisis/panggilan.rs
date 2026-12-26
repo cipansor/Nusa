@@ -15,14 +15,12 @@ impl Pemeriksa<'_> {
                 format!("metode `{}` memerlukan {} argumen", nama, butuh),
                 "E0359",
             );
-            for a in args {
-                self.eks(a, None);
-            }
+            self.buang(args);
             return Ty::Kosong;
         }
         let tempat = match self.perlu_tempat(&args[0], "penerima metode") {
             Some(t) => t,
-            None => return Ty::Kosong,
+            None => return Ty::Galat,
         };
         if let Some(p) = self.cek_terpindah(&tempat.akar, &tempat.jalur) {
             self.galat(
@@ -37,7 +35,7 @@ impl Pemeriksa<'_> {
             Ty::Ref { ubah, .. } => *ubah,
             _ => tempat.ubah,
         };
-        if !boleh_ubah {
+        if !boleh_ubah && tempat.ty != Ty::Galat {
             self.galat(
                 args[0].span,
                 format!("metode `{}` memerlukan penerima `ubah`", nama),
@@ -75,19 +73,27 @@ impl Pemeriksa<'_> {
                 _ => {
                     self.galat(
                         args[0].span,
-                        format!("metode `{}` hanya berlaku untuk `Daftar<T>`", nama),
+                        format!(
+                            "metode `{}` hanya berlaku untuk `Daftar<T>`, bukan `{}`",
+                            nama,
+                            tempat.ty.sebutan()
+                        ),
                         "E0384",
                     );
-                    Ty::Bil
+                    Ty::Galat
                 }
             },
             _ => {
                 self.galat(
                     args[0].span,
-                    format!("metode `{}` hanya berlaku untuk `Daftar<T>`", nama),
+                    format!(
+                        "metode `{}` hanya berlaku untuk `Daftar<T>`, bukan `{}`",
+                        nama,
+                        tempat.ty.sebutan()
+                    ),
                     "E0384",
                 );
-                Ty::Bil
+                Ty::Galat
             }
         };
         let wadah = Some(&tempat);
@@ -513,6 +519,16 @@ impl Pemeriksa<'_> {
         p.hasil()
     }
 
+    /// Periksa argumen panggilan yang sudah ditolak. Tidak ada yang berpindah,
+    /// supaya kesalahannya tidak merembet ke pemakaian berikutnya.
+    fn buang(&mut self, args: &[Expr]) {
+        self.ctx.jangan_pindah += 1;
+        for a in args {
+            self.eks(a, Some(&Ty::Galat));
+        }
+        self.ctx.jangan_pindah -= 1;
+    }
+
     pub(super) fn panggil_dalam(
         &mut self,
         e: &Expr,
@@ -531,7 +547,18 @@ impl Pemeriksa<'_> {
                 return self.pustaka(e, p, args);
             }
         }
-        if metode && !self.s.baatan.iter().any(|b| b == &nama) {
+        if metode && !nama_bawaan(&nama) {
+            // `geometri.luas(x)`: titik hanya untuk metode sebuah nilai.
+            if let Some(ExprKind::Var(m)) = args.first().map(|a| &a.kind) {
+                if self.cari(m).is_none() && self.s.ruang.modul_dikenal(self.berkas, m) {
+                    let pesan = format!("`{m}` adalah modul, bukan nilai");
+                    let saran =
+                        format!("titik hanya untuk metode sebuah nilai; tulis `{m}::{nama}(…)`");
+                    self.galat_saran(e.span, pesan, "E0323", saran);
+                    self.buang(&args[1..]);
+                    return Ty::Galat;
+                }
+            }
             let semua = || {
                 ["panjang", "ambil", "tambah", "sisip", "hapus"]
                     .into_iter()
@@ -550,26 +577,18 @@ impl Pemeriksa<'_> {
                 ),
             };
             self.galat_saran(e.span, pesan, "E0352", saran);
-            for a in args {
-                self.eks(a, None);
-            }
-            return Ty::Bil;
+            self.buang(args);
+            return Ty::Galat;
         }
-        if !self.s.baatan.iter().any(|b| b == &nama) {
+        if !nama_bawaan(&nama) {
             let sig = match self.s.sig.get(&nama).cloned() {
                 Some(s) => s,
                 None => {
                     let pustaka = Pustaka::dari_nama(&nama)
                         .map(|p| format!("ini metode: tulis `{}`", p.contoh()));
                     let saran = if pustaka.is_none() && self.boleh_saran() {
-                        saran_terdekat(
-                            &nama,
-                            self.s
-                                .sig
-                                .keys()
-                                .map(String::as_str)
-                                .chain(self.s.baatan.iter().map(String::as_str)),
-                        )
+                        let terlihat = self.s.ruang.fungsi_terlihat(self.berkas);
+                        saran_terdekat(&nama, terlihat.chain(BAWAAN.iter().copied()))
                     } else {
                         None
                     };
@@ -587,10 +606,8 @@ impl Pemeriksa<'_> {
                             "E0353",
                         ),
                     }
-                    for a in args {
-                        self.eks(a, None);
-                    }
-                    return Ty::Kosong;
+                    self.buang(args);
+                    return Ty::Galat;
                 }
             };
             if sig.luar {
@@ -715,6 +732,7 @@ impl Pemeriksa<'_> {
                 }
                 match harap {
                     Some(Ty::Daftar(t)) => Ty::Daftar(t.clone()),
+                    Some(Ty::Galat) => Ty::Galat,
                     _ => {
                         self.galat(e.span, "`daftar()` memerlukan anotasi tipe, mis. `ubah d: Daftar<bil> = daftar()`".into(), "E0358");
                         Ty::Daftar(Box::new(Ty::Bil))
@@ -728,9 +746,7 @@ impl Pemeriksa<'_> {
                         "`tambah` memerlukan 2 argumen: wadah dan nilai".into(),
                         "E0359",
                     );
-                    for a in args {
-                        self.eks(a, None);
-                    }
+                    self.buang(args);
                     return Ty::Kosong;
                 }
                 self.ctx.jangan_pindah += 1;
@@ -743,20 +759,22 @@ impl Pemeriksa<'_> {
                         _ => {
                             self.galat(
                                 args[0].span,
-                                "`tambah` memerlukan `&ubah Daftar<T>`".into(),
+                                format!(
+                                    "`tambah` memerlukan `&ubah Daftar<T>`, bukan `{}`",
+                                    t0.sebutan()
+                                ),
                                 "E0360",
                             );
-                            Ty::Bil
+                            Ty::Galat
                         }
                     },
                     _ => {
                         self.galat(
                             args[0].span,
-                            "`tambah` memerlukan `&ubah Daftar<T>` (tulis `tambah(&ubah d, x)`)"
-                                .into(),
+                            format!("`tambah` memerlukan `&ubah Daftar<T>`, bukan `{}` (tulis `tambah(&ubah d, x)`)", t0.sebutan()),
                             "E0360",
                         );
-                        Ty::Bil
+                        Ty::Galat
                     }
                 };
                 let wadah = self.tempat_wadah(&args[0]);
@@ -781,9 +799,7 @@ impl Pemeriksa<'_> {
                         "`sisip` memerlukan 3 argumen: wadah, indeks, dan nilai".into(),
                         "E0359",
                     );
-                    for a in args {
-                        self.eks(a, None);
-                    }
+                    self.buang(args);
                     return Ty::Kosong;
                 }
                 self.ctx.jangan_pindah += 1;
@@ -796,20 +812,22 @@ impl Pemeriksa<'_> {
                         _ => {
                             self.galat(
                                 args[0].span,
-                                "`sisip` memerlukan `&ubah Daftar<T>`".into(),
+                                format!(
+                                    "`sisip` memerlukan `&ubah Daftar<T>`, bukan `{}`",
+                                    t0.sebutan()
+                                ),
                                 "E0360",
                             );
-                            Ty::Bil
+                            Ty::Galat
                         }
                     },
                     _ => {
                         self.galat(
                             args[0].span,
-                            "`sisip` memerlukan `&ubah Daftar<T>` (tulis `sisip(&ubah d, i, x)`)"
-                                .into(),
+                            format!("`sisip` memerlukan `&ubah Daftar<T>`, bukan `{}` (tulis `sisip(&ubah d, i, x)`)", t0.sebutan()),
                             "E0360",
                         );
-                        Ty::Bil
+                        Ty::Galat
                     }
                 };
                 let ti = self.eks(&args[1], Some(&Ty::Bil));
@@ -845,9 +863,7 @@ impl Pemeriksa<'_> {
                         "`hapus` memerlukan 2 argumen: wadah dan indeks".into(),
                         "E0359",
                     );
-                    for a in args {
-                        self.eks(a, None);
-                    }
+                    self.buang(args);
                     return Ty::Kosong;
                 }
                 self.ctx.jangan_pindah += 1;
@@ -861,7 +877,7 @@ impl Pemeriksa<'_> {
                 if !sah {
                     self.galat(
                         args[0].span,
-                        "`hapus` memerlukan `&ubah Daftar<T>` (tulis `hapus(&ubah d, i)`)".into(),
+                        format!("`hapus` memerlukan `&ubah Daftar<T>`, bukan `{}` (tulis `hapus(&ubah d, i)`)", t0.sebutan()),
                         "E0360",
                     );
                 }
@@ -889,7 +905,7 @@ impl Pemeriksa<'_> {
                         self.ctx.jangan_pindah -= 1;
                         t
                     }
-                    None => Ty::Kosong,
+                    None => Ty::Galat,
                 };
                 let t = match t {
                     Ty::Ref { dalam, .. } => *dalam,
@@ -914,10 +930,8 @@ impl Pemeriksa<'_> {
                         "`ambil` memerlukan 2 argumen: wadah dan indeks".into(),
                         "E0364",
                     );
-                    for a in args {
-                        self.eks(a, None);
-                    }
-                    return Ty::Kosong;
+                    self.buang(args);
+                    return Ty::Galat;
                 }
                 self.ctx.jangan_pindah += 1;
                 let t = self.eks_wadah(&args[0]);
@@ -945,7 +959,7 @@ impl Pemeriksa<'_> {
                             format!("`ambil` tidak berlaku untuk `{}`", t.sebutan()),
                             "E0366",
                         );
-                        Ty::Bil
+                        Ty::Galat
                     }
                 }
             }
@@ -971,9 +985,7 @@ impl Pemeriksa<'_> {
                     format!("fungsi bawaan `{}` tidak dikenal", lain),
                     "E0367",
                 );
-                for a in args {
-                    self.eks(a, None);
-                }
+                self.buang(args);
                 Ty::Kosong
             }
         }

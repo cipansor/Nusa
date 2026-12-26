@@ -1137,3 +1137,92 @@ fn contoh_nilai_yang_kurang_dibatasi() {
     assert!(g.len() < 1000, "{g}");
     assert!(t < BATAS, "{t:?}");
 }
+
+/// Tulis program beberapa berkas ke direktori sendiri; hasilnya jalur berkas
+/// `utama`.
+fn tulis_modul(nama: &str, berkas: &[(String, String)]) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("nusa-skala-{}/{nama}", std::process::id()));
+    fs::create_dir_all(&d).unwrap();
+    for (b, isi) in berkas {
+        fs::write(d.join(format!("{b}.ns")), isi).unwrap();
+    }
+    d.join("utama.ns")
+}
+
+/// Ratusan modul yang saling mengimpor, puluhan ribu nama yang sama di setiap
+/// modul, dan puluhan ribu nama yang diimpor satu per satu: mencari sebuah nama
+/// tidak boleh memindai semua modul atau semua nama.
+#[test]
+fn banyak_modul_dan_nama_tetap_linear() {
+    let n = 400;
+    let mut semua: Vec<(String, String)> = Vec::new();
+    for m in 0..n {
+        let mut s: String = (0..n).map(|x| format!("impor \"m{x}\"\n")).collect();
+        for i in 0..50 {
+            let t = (m * 7 + i) % n;
+            s += &format!(
+                "struk S{i} {{ a: bil }}\nfungsi f{i}(x: m{t}::S{i}) -> bil {{ kembali m{t}::g{t}_{i}(x) }}\nfungsi g{m}_{i}(x: S{i}) -> bil {{ kembali x.a }}\n"
+            );
+        }
+        semua.push((format!("m{m}"), s));
+    }
+    let utama = "impor \"m0\"\nfungsi utama() { cetak(g0_1(m0::S1 { a: 7 })) }\n";
+    semua.push(("utama".into(), utama.into()));
+    let f = tulis_modul("modul", &semua);
+    let (o, t) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "7\n");
+    assert!(t < BATAS, "{t:?}");
+
+    // Nama rancu dari ratusan modul, dan nama yang tidak ada di mana pun.
+    let mut utama: String = (0..n).map(|m| format!("impor \"m{m}\"\n")).collect();
+    utama += "fungsi utama() {\n";
+    for i in 0..20_000 {
+        utama += &format!("    f{}();\n    zz{i}();\n    m1::zz{i}();\n", i % 50);
+    }
+    utama += "}\n";
+    let f = tulis_modul("modul", &[("utama".into(), utama)]);
+    let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    let g = galat(&o);
+    assert!(g.contains("fungsi `f0` ada di modul `m0` dan `m1`"), "{g}");
+    assert!(g.contains("modul `m1` tidak punya fungsi `zz0`"), "{g}");
+    assert!(t < BATAS, "{t:?}");
+}
+
+#[test]
+fn banyak_impor_selektif_dan_rantai_alias_tetap_linear() {
+    let n = 20_000;
+    let mut a = String::from("jenis A0 = bil;\n");
+    let mut pilihan = Vec::new();
+    let mut badan = String::new();
+    for i in 0..n {
+        a += &format!(
+            "fungsi f{i}() -> A{i} {{ kembali {i} }}\njenis A{} = A{i};\n",
+            i + 1
+        );
+        pilihan.push(format!("f{i} sebagai g{i}"));
+        badan += &format!("    s += g{i}();\n");
+    }
+    let utama = format!(
+        "impor {} dari \"a\"\nfungsi utama() {{\n    ubah s = 0;\n{badan}    cetak(s)\n}}\n",
+        pilihan.join(", ")
+    );
+    let f = tulis_modul("pilih", &[("a".into(), a), ("utama".into(), utama)]);
+    let (o, t) = jalankan_terukur(&["jalan", f.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", galat(&o));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        format!("{}\n", n * (n - 1) / 2)
+    );
+    assert!(t < BATAS, "{t:?}");
+
+    // Alias yang tiap tingkatnya membungkus tidak boleh tumbuh tanpa batas.
+    let mut s = String::from("jenis A0 = bil;\n");
+    for i in 0..n {
+        s += &format!("jenis A{} = Daftar<A{i}>;\n", i + 1);
+    }
+    let f = tulis("alias_dalam.ns", &(s + "fungsi utama() { }\n"));
+    let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+    assert!(galat(&o).contains("E0115"), "{}", galat(&o));
+    assert!(t < BATAS, "{t:?}");
+}

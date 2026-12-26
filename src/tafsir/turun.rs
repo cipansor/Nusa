@@ -4,7 +4,7 @@ use super::kode::*;
 use super::nilai::{Proyeksi, Teks};
 use crate::analisis::pola::{Simpul, Tuju, Uji};
 use crate::analisis::{bawaan_kanonik, Panggilan, Sema};
-use crate::sintaks::ast::{self, BinOp, Expr, ExprKind, Prog, Stmt, Ty, UnOp};
+use crate::sintaks::ast::{self, letak, BinOp, Expr, ExprKind, Prog, Stmt, Ty, UnOp};
 use crate::sistem::Sistem;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,6 +23,7 @@ pub(crate) fn turunkan(prog: &Prog, sema: &Sema) -> Kode {
     for f in &prog.fungsi {
         let mut t = Penurun {
             prog,
+            modul: f.modul,
             sema,
             indeks: &indeks,
             lingkup: vec![Vec::new()],
@@ -48,11 +49,16 @@ pub(crate) fn turunkan(prog: &Prog, sema: &Sema) -> Kode {
             badan,
         });
     }
-    Kode { fungsi, utama }
+    Kode {
+        fungsi,
+        utama,
+        berkas: prog.berkas.clone(),
+    }
 }
 
 struct Penurun<'a> {
     prog: &'a Prog,
+    modul: u32,
     sema: &'a Sema,
     indeks: &'a HashMap<&'a str, u32>,
     lingkup: Vec<Vec<(&'a str, u32)>>,
@@ -253,14 +259,14 @@ impl<'a> Penurun<'a> {
                         S::TugasTempat {
                             tempat: self.tempat(target),
                             nilai,
-                            baris: span.baris,
+                            baris: letak(self.modul, *span),
                         }
                     }
                     ExprKind::Indeks { dasar, indeks } => S::TugasIndeks {
                         dasar: self.eks(dasar),
                         indeks: self.eks(indeks),
                         nilai,
-                        baris: span.baris,
+                        baris: letak(self.modul, *span),
                     },
                     // `l[i].x = v`: struk disalin saat dibaca dari wadah, jadi
                     // tulis-balik lewat variabel tidak cukup; tulis menembus
@@ -268,7 +274,7 @@ impl<'a> Penurun<'a> {
                     ExprKind::Medan { dasar, .. } if lewat_indeks(dasar) => S::TugasTempat {
                         tempat: self.tempat(target),
                         nilai,
-                        baris: span.baris,
+                        baris: letak(self.modul, *span),
                     },
                     ExprKind::Medan { .. } => match self.jalur_medan(target) {
                         Some((slot, jalur)) => S::TugasMedan {
@@ -279,7 +285,7 @@ impl<'a> Penurun<'a> {
                         None => S::TugasTempat {
                             tempat: self.tempat(target),
                             nilai,
-                            baris: span.baris,
+                            baris: letak(self.modul, *span),
                         },
                     },
                     _ => S::Ekspresi {
@@ -343,7 +349,7 @@ impl<'a> Penurun<'a> {
             Stmt::Tegas { kond, pesan, span } => S::Tegas {
                 kond: self.eks(kond),
                 pesan: pesan.as_ref().map(|p| self.eks(p)),
-                baris: span.baris,
+                baris: letak(self.modul, *span),
             },
             Stmt::Ekspresi(e) => S::Ekspresi {
                 ty: self.tipe(e),
@@ -564,8 +570,8 @@ impl<'a> Penurun<'a> {
                     jenis: JenisP::Indeks {
                         dasar: Box::new(d),
                         indeks: Box::new(self.eks(indeks)),
-                        baris: e.span.baris,
-                        baris_indeks: indeks.span.baris,
+                        baris: letak(self.modul, e.span),
+                        baris_indeks: letak(self.modul, indeks.span),
                         ulang: wadah_ulang(&td),
                     },
                     stabil,
@@ -621,7 +627,7 @@ impl<'a> Penurun<'a> {
                 dari: dari.as_ref().map(|x| self.eks(x)),
                 sampai: sampai.as_ref().map(|x| self.eks(x)),
                 inklusif: *inklusif,
-                baris: e.span.baris,
+                baris: letak(self.modul, e.span),
             })),
             ExprKind::Log(b) => E::Log(*b),
             ExprKind::Var(n) => match self.cari(n) {
@@ -635,7 +641,9 @@ impl<'a> Penurun<'a> {
             ExprKind::Medan { .. } | ExprKind::Indeks { .. } | ExprKind::Alamat { .. } => {
                 E::Tempat(Box::new(self.tempat(e)))
             }
-            ExprKind::Biner(op, a, b) => self.biner(*op, a, b, &self.tipe(e), e.span.baris),
+            ExprKind::Biner(op, a, b) => {
+                self.biner(*op, a, b, &self.tipe(e), letak(self.modul, e.span))
+            }
             ExprKind::Uner(op, a) => match op {
                 UnOp::Bukan => E::Bukan(Box::new(self.eks(a))),
                 UnOp::Neg => {
@@ -647,7 +655,7 @@ impl<'a> Penurun<'a> {
                         E::NegBulat {
                             num: Num::dari(&ty),
                             a,
-                            baris: e.span.baris,
+                            baris: letak(self.modul, e.span),
                         }
                     }
                 }
@@ -678,7 +686,7 @@ impl<'a> Penurun<'a> {
                 E::Sebagai {
                     a: Box::new(self.eks(nilai)),
                     konversi,
-                    baris: e.span.baris,
+                    baris: letak(self.modul, e.span),
                 }
             }
             ExprKind::StrukLit { nama, medan } => {
@@ -750,7 +758,7 @@ impl<'a> Penurun<'a> {
         Box::new(E::Sebagai {
             a,
             konversi: Konversi::KeTeks(sajian(&t)),
-            baris: e.span.baris,
+            baris: letak(self.modul, e.span),
         })
     }
 
@@ -846,7 +854,9 @@ impl<'a> Penurun<'a> {
 
     fn panggil(&mut self, e: &'a Expr, args: &'a [Expr]) -> E {
         match self.sema.panggil.get(&e.id) {
-            Some(Panggilan::Bawaan(n)) => self.bawaan(bawaan_kanonik(n), args, e.span.baris),
+            Some(Panggilan::Bawaan(n)) => {
+                self.bawaan(bawaan_kanonik(n), args, letak(self.modul, e.span))
+            }
             Some(&Panggilan::Pustaka(fungsi)) => {
                 let Some((penerima, lain)) = args.split_first() else {
                     return galat(format!("`{}` memerlukan penerima", fungsi.nama()));

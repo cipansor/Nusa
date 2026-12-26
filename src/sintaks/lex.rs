@@ -256,6 +256,15 @@ pub fn kata_kunci(kata: &str) -> Option<Tok> {
         .map(|(_, t)| t.clone())
 }
 
+/// Benar bila `s` dapat ditulis sebagai nama: bukan kata kunci.
+pub fn nama_sah(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.first()
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        && KATA_KUNCI.iter().all(|(k, _)| *k != s)
+}
+
 /// `tok` berasal dari sebuah kata kunci.
 pub fn dari_kata_kunci(tok: &Tok) -> bool {
     KATA_KUNCI.iter().any(|(_, t)| t == tok)

@@ -3,6 +3,7 @@
 
 use crate::diag::Diagnostik;
 use crate::pustaka::Pustaka;
+use crate::ruang::{nama_akhir, Ruang};
 use crate::sintaks::ast::*;
 use crate::sintaks::lex::KATA_KUNCI;
 use crate::sistem::Sistem;
@@ -148,6 +149,8 @@ pub enum Panggilan {
 
 pub struct Sema {
     pub diag: Vec<Diagnostik>,
+    /// Nama yang terlihat di setiap berkas, untuk saran dan pesan galat.
+    ruang: Arc<Ruang>,
     pub tipe: HashMap<u32, Ty>,
     pub panggil: HashMap<u32, Panggilan>,
     pub elemen_untuk: HashMap<u32, Ty>,
@@ -162,7 +165,6 @@ pub struct Sema {
     /// Nama struk yang sudah dideklarasikan di berkas ini, untuk rujukan maju.
     struk_dikenal: HashSet<String>,
     pub sig: HashMap<String, Sig>,
-    pub baatan: Vec<String>,
     /// Ekspresi yang memindahkan nilai (dipakai penafsir untuk menyamakan
     /// pengosongan sumber dengan hasil kompilasi).
     pub pindah: HashSet<u32>,
@@ -342,6 +344,11 @@ pub const BAWAAN: &[&str] = &[
     "argumen",
 ];
 
+/// Benar bila `nama` milik fungsi bawaan, termasuk sinonimnya.
+pub fn nama_bawaan(nama: &str) -> bool {
+    BAWAAN.contains(&nama)
+}
+
 /// Nama kanonik untuk sinonim fungsi bawaan (gaya PR #1/#3).
 pub fn bawaan_kanonik(nama: &str) -> &str {
     match nama {
@@ -416,9 +423,19 @@ pub fn saran_terdekat<'a>(target: &str, kandidat: impl Iterator<Item = &'a str>)
     }
 }
 
-pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi: bool) -> Sema {
+/// Periksa program hasil [`crate::ruang::satukan`]. Semua nama di dalamnya
+/// sudah berupa nama dalam; `ruang` mengembalikannya ke bentuk yang ditulis di
+/// tiap berkas untuk pesan galat.
+pub fn periksa(
+    prog: &Prog,
+    ruang: &Arc<Ruang>,
+    berkas: &str,
+    boleh_takaman: bool,
+    izinkan_ekspresi: bool,
+) -> Sema {
     let mut s = Sema {
         diag: Vec::new(),
+        ruang: ruang.clone(),
         tipe: HashMap::new(),
         panggil: HashMap::new(),
         elemen_untuk: HashMap::new(),
@@ -427,7 +444,6 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
         enum_dikenal: HashSet::new(),
         struk_dikenal: HashSet::new(),
         sig: HashMap::new(),
-        baatan: BAWAAN.iter().map(|x| x.to_string()).collect(),
         pindah: HashSet::new(),
         metode: HashSet::new(),
         kasus_pandang: HashSet::new(),
@@ -454,6 +470,15 @@ pub fn periksa(prog: &Prog, berkas: &str, boleh_takaman: bool, izinkan_ekspresi:
     let mut dilihat = HashSet::new();
     s.diag
         .retain(|d| dilihat.insert((d.berkas.clone(), d.span.baris, d.span.kol, d.pesan.clone())));
+    for d in &mut s.diag {
+        if let Some(p) = ruang.tampilan(&d.berkas, &d.pesan) {
+            d.pesan = p;
+        }
+        let saran = d.saran.as_ref();
+        if let Some(p) = saran.and_then(|s| ruang.tampilan(&d.berkas, s)) {
+            d.saran = Some(p);
+        }
+    }
     s
 }
 
@@ -519,6 +544,9 @@ impl Pemeriksa<'_> {
         if !self.terjangkau && matches!(kode, "E0320" | "E0321" | "E0331") {
             return;
         }
+        if pesan.contains(SEBUTAN_GALAT) && !self.s.diag.is_empty() {
+            return;
+        }
         self.ctx.ada_terpindah |= kode == "E0320";
         self.s.galat(self.berkas, span, pesan, kode);
     }
@@ -531,12 +559,9 @@ impl Pemeriksa<'_> {
     }
 
     fn galat_saran(&mut self, span: Span, pesan: String, kode: &str, saran: String) {
-        if self.probe_pindah {
-            self.galat(span, pesan, kode);
-            return;
-        }
+        let awal = self.s.diag.len();
         self.galat(span, pesan, kode);
-        if let Some(d) = self.s.diag.last_mut() {
+        if let Some(d) = self.s.diag.get_mut(awal) {
             d.saran = Some(saran);
         }
     }

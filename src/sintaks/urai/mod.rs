@@ -4,13 +4,15 @@ use crate::diag::{Diagnostik, Tingkat};
 use crate::sintaks::ast::*;
 use crate::sintaks::lex::Tok;
 use interpolasi::berinterpolasi;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod deklarasi;
 mod ekspresi;
 mod interpolasi;
 mod pernyataan;
 mod pola;
+
+pub(crate) use deklarasi::tipe_bawaan;
 
 pub struct Pengurai<'a> {
     tok: &'a [(Tok, Span)],
@@ -29,6 +31,9 @@ pub struct Pengurai<'a> {
     /// Hanya untuk program sintetis REPL: titik koma pemisah entri boleh
     /// berdiri sendiri. Berkas `.ns` tetap menolak pernyataan kosong.
     abaikan_titik_koma: bool,
+    /// Nama modul yang diimpor berkas ini: `m::f(x)` adalah panggilan bila
+    /// `m` ada di sini, dan varian bermuatan bila tidak.
+    modul: &'a HashSet<String>,
     /// Tinggi pohon ekspresi per ID (memo; daun tidak disimpan). Rantai
     /// operator dibangun dalam loop, bukan rekursi, jadi tingginya harus
     /// dihitung terpisah agar pass rekursif sesudahnya tidak kehabisan
@@ -82,6 +87,7 @@ fn urai_dengan(
     id_awal: u32,
     abaikan_titik_koma: bool,
 ) -> HasilUrai {
+    let modul = modul_diimpor(tok);
     let mut p = Pengurai {
         tok,
         pos: 0,
@@ -94,14 +100,36 @@ fn urai_dengan(
         kedalaman: 0,
         rantai_jika: 0,
         abaikan_titik_koma,
+        modul: &modul,
         tinggi: HashMap::new(),
     };
     let prog = p.program();
+    // Galat berikutnya di baris yang sama hampir selalu akibat yang pertama,
+    // kecuali kata kunci sebagai nama: setelahnya penguraian berjalan biasa.
+    let nama = |d: &Diagnostik| d.kode == "E0102";
+    p.diag
+        .dedup_by(|d, lalu| d.span.baris == lalu.span.baris && !(nama(d) && nama(lalu)));
     HasilUrai {
         prog,
         diag: p.diag,
         id_berikut: p.id,
     }
+}
+
+/// Nama modul semua `impor` di berkas ini, juga yang ditulis sesudah
+/// pemakaiannya.
+fn modul_diimpor(tok: &[(Tok, Span)]) -> HashSet<String> {
+    let mut hasil = HashSet::new();
+    for (i, (t, _)) in tok.iter().enumerate() {
+        let sesudah = |n: usize| tok.get(i + n).map(|(t, _)| t);
+        let nama = match (t, sesudah(1), sesudah(2), sesudah(3)) {
+            (Tok::Impor, Some(Tok::Teks(_)), Some(Tok::Sebagai), Some(Tok::Ident(n))) => Some(&**n),
+            (Tok::Impor, Some(Tok::Teks(jalur)), _, _) => nama_modul(jalur),
+            _ => None,
+        };
+        hasil.extend(nama.map(str::to_string));
+    }
+    hasil
 }
 
 fn nama_cetak(nama: &str) -> bool {
@@ -264,201 +292,6 @@ impl Pengurai<'_> {
         // pemulihan berhenti tanpa maju; paksa satu langkah agar tidak berputar.
         if self.pos == awal && !matches!(self.intip(), Tok::Selesai | Tok::RBrace) {
             self.maju();
-        }
-    }
-}
-
-/// Ganti nama `jenis` dengan tipe yang dirujuknya. Dilakukan setelah seluruh
-/// program diurai agar alias boleh dideklarasikan lebih dulu atau sesudahnya.
-fn substitusi_alias(prog: &mut Prog) {
-    let map: HashMap<String, Ty> = prog
-        .alias
-        .iter()
-        .map(|a| (a.nama.clone(), a.ty.clone()))
-        .collect();
-    fn res(t: &Ty, map: &HashMap<String, Ty>, d: u32) -> Ty {
-        if d > 64 {
-            return t.clone();
-        }
-        match t {
-            Ty::Nama(n) => match map.get(n) {
-                Some(x) => res(x, map, d + 1),
-                None => t.clone(),
-            },
-            Ty::Array(a, n) => Ty::Array(Box::new(res(a, map, d + 1)), *n),
-            Ty::Daftar(a) => Ty::Daftar(Box::new(res(a, map, d + 1))),
-            Ty::Irisan(a) => Ty::Irisan(Box::new(res(a, map, d + 1))),
-            Ty::Ref { ubah, dalam } => Ty::Ref {
-                ubah: *ubah,
-                dalam: Box::new(res(dalam, map, d + 1)),
-            },
-            lain => lain.clone(),
-        }
-    }
-    fn eks(e: &mut Expr, map: &HashMap<String, Ty>) {
-        match &mut e.kind {
-            ExprKind::Biner(_, a, b) => {
-                eks(a, map);
-                eks(b, map);
-            }
-            ExprKind::Uner(_, a) | ExprKind::Ulang { nilai: a, .. } => eks(a, map),
-            ExprKind::Panggil { args, .. } | ExprKind::ArrayLit(args) => {
-                for a in args {
-                    eks(a, map);
-                }
-            }
-            ExprKind::Indeks { dasar, indeks } => {
-                eks(dasar, map);
-                eks(indeks, map);
-            }
-            ExprKind::Potong {
-                dasar,
-                dari,
-                sampai,
-                ..
-            } => {
-                eks(dasar, map);
-                for x in dari.iter_mut().chain(sampai) {
-                    eks(x, map);
-                }
-            }
-            ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => eks(dasar, map),
-            ExprKind::Sebagai { nilai, ty } => {
-                eks(nilai, map);
-                *ty = res(ty, map, 0);
-            }
-            ExprKind::StrukLit { medan, .. } => {
-                for (_, v) in medan {
-                    eks(v, map);
-                }
-            }
-            ExprKind::Varian { muatan, .. } => {
-                for m in muatan {
-                    eks(m, map);
-                }
-            }
-            ExprKind::Jika(p) => {
-                eks(&mut p.kond, map);
-                blok(&mut p.maka, map);
-                blok(&mut p.lain, map);
-            }
-            ExprKind::Cocok(p) => {
-                eks(&mut p.nilai, map);
-                for k in &mut p.kasus {
-                    blok(&mut k.badan, map);
-                }
-                if let Some(b) = &mut p.lainnya {
-                    blok(b, map);
-                }
-            }
-            ExprKind::Var(_)
-            | ExprKind::Bil(_)
-            | ExprKind::Huruf(_)
-            | ExprKind::Pecah(_)
-            | ExprKind::Teks(_)
-            | ExprKind::Log(_) => {}
-        }
-    }
-    // Tanpa `_`: pernyataan baru yang lupa ditelusuri menjadi galat kompilasi.
-    fn blok(b: &mut Block, map: &HashMap<String, Ty>) {
-        for s in &mut b.stmts {
-            match s {
-                Stmt::Ikat { ty, nilai, .. } => {
-                    if let Some(t) = ty {
-                        *t = res(t, map, 0);
-                    }
-                    eks(nilai, map);
-                }
-                Stmt::Tugas { target, nilai, .. } => {
-                    eks(target, map);
-                    eks(nilai, map);
-                }
-                Stmt::Jika {
-                    kond, maka, lain, ..
-                } => {
-                    eks(kond, map);
-                    blok(maka, map);
-                    if let Some(l) = lain {
-                        blok(l, map);
-                    }
-                }
-                Stmt::Selama {
-                    kond,
-                    invarian,
-                    badan,
-                    ..
-                } => {
-                    eks(kond, map);
-                    for i in invarian {
-                        eks(i, map);
-                    }
-                    blok(badan, map);
-                }
-                Stmt::UntukRentang {
-                    dari,
-                    sampai,
-                    badan,
-                    ..
-                } => {
-                    eks(dari, map);
-                    eks(sampai, map);
-                    blok(badan, map);
-                }
-                Stmt::UntukIsi { wadah, badan, .. } => {
-                    eks(wadah, map);
-                    blok(badan, map);
-                }
-                Stmt::Kembali(Some(v), _) => eks(v, map),
-                Stmt::Tegas { kond, pesan, .. } => {
-                    eks(kond, map);
-                    if let Some(p) = pesan {
-                        eks(p, map);
-                    }
-                }
-                Stmt::Ekspresi(e) => eks(e, map),
-                Stmt::Cocok {
-                    nilai,
-                    kasus,
-                    lainnya,
-                    ..
-                } => {
-                    eks(nilai, map);
-                    for k in kasus {
-                        blok(&mut k.badan, map);
-                    }
-                    if let Some(b) = lainnya {
-                        blok(b, map);
-                    }
-                }
-                Stmt::Blok(b) | Stmt::Takaman(b) => blok(b, map),
-                Stmt::Kembali(None, _) | Stmt::Henti(_) | Stmt::Lanjut(_) => {}
-            }
-        }
-        if let Some(n) = &mut b.nilai {
-            eks(n, map);
-        }
-    }
-    for a in &mut prog.alias {
-        a.ty = res(&a.ty, &map, 0);
-    }
-    for f in &mut prog.fungsi {
-        for p in &mut f.params {
-            p.ty = res(&p.ty, &map, 0);
-        }
-        f.hasil = res(&f.hasil, &map, 0);
-        for k in f.perlu.iter_mut().chain(&mut f.jamin) {
-            eks(k, &map);
-        }
-        blok(&mut f.badan, &map);
-    }
-    for s in &mut prog.struk {
-        for m in &mut s.medan {
-            m.ty = res(&m.ty, &map, 0);
-        }
-    }
-    for e in &mut prog.enumerasi {
-        for t in e.varian.iter_mut().flat_map(|v| &mut v.muatan) {
-            *t = res(t, &map, 0);
         }
     }
 }

@@ -103,6 +103,7 @@ fn berkas(o: &Opsi) -> &str {
 fn muat(o: &Opsi) -> Result<Program, i32> {
     let opsi = OpsiMuat {
         boleh_takaman: o.boleh_takaman,
+        boleh_modul: matches!(o.perintah, Perintah::Periksa | Perintah::Bukti),
     };
     match kompilasi::muat(berkas(o), opsi) {
         Ok(p) => {
@@ -138,6 +139,9 @@ fn periksa(o: &Opsi) -> i32 {
                     p.ast.struk.len(),
                     p.ast.enumerasi.len()
                 );
+                if !p.sema.sig.contains_key("utama") {
+                    outln!("  modul tanpa `utama`: dapat diimpor, tidak dapat dijalankan sendiri");
+                }
             }
             0
         }

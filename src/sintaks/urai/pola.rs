@@ -190,7 +190,7 @@ impl Pengurai<'_> {
         }
     }
 
-    /// `_`, `x`, `A(p, …)`, `E::A`, atau `E::A(p, …)`.
+    /// `_`, `x`, `A(p, …)`, `E::A`, atau `E::A(p, …)`; `E` boleh `modul::E`.
     fn pola_bernama(&mut self) -> Option<Pola> {
         let (mut nama, mut span) = self.harap_ident("pola")?;
         let mut enumerasi = None;
@@ -198,6 +198,12 @@ impl Pengurai<'_> {
             let (varian, vsp) = self.harap_ident("nama varian")?;
             enumerasi = Some(std::mem::replace(&mut nama, varian));
             span = span.gabung(&vsp);
+            if self.makan(&Tok::DuaTitik2) {
+                let (varian, vsp) = self.harap_ident("nama varian")?;
+                let e = std::mem::replace(&mut nama, varian);
+                enumerasi = enumerasi.map(|m| format!("{m}::{e}"));
+                span = span.gabung(&vsp);
+            }
         }
         let berkurung = self.makan(&Tok::LPar);
         let mut isi = Vec::new();

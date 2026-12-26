@@ -136,11 +136,18 @@ impl Pemeriksa<'_> {
             None => &[],
         };
         match (&info, posisi) {
-            (None, _) => self.galat(
-                span,
-                format!("enumerasi `{}` belum dideklarasikan", enumerasi),
-                "E0348",
-            ),
+            (None, _) => {
+                if enumerasi.starts_with(|c: char| c.is_ascii_lowercase()) {
+                    let saran = format!(
+                        "bila maksudnya modul, tulis `impor \"{enumerasi}\"` di berkas ini"
+                    );
+                    let pesan = format!("tidak ada enumerasi atau modul bernama `{enumerasi}`");
+                    self.galat_saran(span, pesan, "E0348", saran);
+                } else {
+                    let pesan = format!("enumerasi `{enumerasi}` belum dideklarasikan");
+                    self.galat(span, pesan, "E0348");
+                }
+            }
             (Some(e), None) => self.galat(
                 span,
                 format!(
@@ -189,7 +196,7 @@ impl Pemeriksa<'_> {
         }
         match info {
             Some(_) => Ty::Nama(enumerasi.to_string()),
-            None => Ty::Kosong,
+            None => Ty::Galat,
         }
     }
 
@@ -292,8 +299,11 @@ impl Pemeriksa<'_> {
                                 "E0322",
                             );
                         } else {
-                            let saran = if self.boleh_saran() {
+                            let saran = if self.s.ruang.modul_dikenal(self.berkas, n) {
+                                Some(format!("`{n}` adalah modul: tulis `{n}::nama`"))
+                            } else if self.boleh_saran() {
                                 saran_terdekat(n, self.ctx.kd.semua_nama())
+                                    .map(|s| format!("mungkin maksud Anda `{s}`?"))
                             } else {
                                 None
                             };
@@ -302,7 +312,7 @@ impl Pemeriksa<'_> {
                                     e.span,
                                     format!("nama `{}` belum dideklarasikan", n),
                                     "E0323",
-                                    format!("mungkin maksud Anda `{}`?", s),
+                                    s,
                                 ),
                                 None => self.galat(
                                     e.span,
@@ -311,7 +321,7 @@ impl Pemeriksa<'_> {
                                 ),
                             }
                         }
-                        Ty::Bil
+                        Ty::Galat
                     }
                 }
             }
@@ -323,7 +333,12 @@ impl Pemeriksa<'_> {
                         if ta != Ty::Log || tb != Ty::Log {
                             self.galat(
                                 e.span,
-                                format!("operator `{}` memerlukan dua `log`", op.simbol()),
+                                format!(
+                                    "operator `{}` memerlukan dua `log`, bukan `{}` dan `{}`",
+                                    op.simbol(),
+                                    ta.sebutan(),
+                                    tb.sebutan()
+                                ),
                                 "E0324",
                             );
                         }
@@ -348,7 +363,7 @@ impl Pemeriksa<'_> {
                     BinOp::Kecil | BinOp::KecilSama | BinOp::Besar | BinOp::BesarSama => {
                         let (ta, tb) = self.dua_operan(a, b, None);
                         if ta != tb || !(self.angka(&ta) || matches!(ta, Ty::Teks | Ty::Huruf)) {
-                            self.galat(e.span, format!("operator `{}` memerlukan dua nilai bertipe sama (angka, huruf, atau teks)", op.simbol()), "E0326");
+                            self.galat(e.span, format!("operator `{}` memerlukan dua nilai bertipe sama (angka, huruf, atau teks), bukan `{}` dan `{}`", op.simbol(), ta.sebutan(), tb.sebutan()), "E0326");
                         }
                         Ty::Log
                     }
@@ -449,7 +464,7 @@ impl Pemeriksa<'_> {
                 // `&x` dengan `x` sebuah pinjaman meminjam ulang isinya.
                 let t = match self.perlu_tempat(dasar, "peminjaman") {
                     Some(t) => self.tembus(dasar, t),
-                    None => return Ty::Kosong,
+                    None => return Ty::Galat,
                 };
                 if let Some(p) = self.cek_terpindah(&t.akar, &t.jalur) {
                     self.galat(
@@ -550,7 +565,7 @@ impl Pemeriksa<'_> {
                                 format!("tipe `{}` tidak dapat diindeks", td.sebutan()),
                                 "E0337",
                             );
-                            Ty::Bil
+                            Ty::Galat
                         }
                     },
                     lain => {
@@ -559,7 +574,7 @@ impl Pemeriksa<'_> {
                             format!("tipe `{}` tidak dapat diindeks", lain.sebutan()),
                             "E0337",
                         );
-                        Ty::Bil
+                        Ty::Galat
                     }
                 }
             }
@@ -661,7 +676,7 @@ impl Pemeriksa<'_> {
                                 ),
                                 "E0338",
                             );
-                            Ty::Bil
+                            Ty::Galat
                         }
                     },
                     None => {
@@ -674,7 +689,7 @@ impl Pemeriksa<'_> {
                             ),
                             "E0339",
                         );
-                        Ty::Bil
+                        Ty::Galat
                     }
                 };
                 if !self.s.boleh_salin(&ty_medan) && self.ctx.jangan_pindah == 0 {
@@ -761,12 +776,13 @@ impl Pemeriksa<'_> {
                         for (_, mv) in medan {
                             self.eks(mv, None);
                         }
-                        return Ty::Kosong;
+                        return Ty::Galat;
                     }
                 };
                 // Himpunan, bukan vektor sepanjang medan struk: biaya literal
                 // sebanding dengan isinya, bukan dengan ukuran struknya.
                 let mut dilihat: HashSet<usize> = HashSet::new();
+                let mut salah_tulis = false;
                 for (mn, mv) in medan {
                     match info.indeks.get(mn) {
                         Some(i) => {
@@ -802,7 +818,8 @@ impl Pemeriksa<'_> {
                                 ),
                                 "E0345",
                             );
-                            self.eks(mv, None);
+                            salah_tulis = true;
+                            self.eks(mv, Some(&Ty::Galat));
                         }
                     }
                 }
@@ -810,31 +827,23 @@ impl Pemeriksa<'_> {
                 // jadi biayanya sebanding dengan isi literal.
                 const MAKS_KURANG: usize = 8;
                 let kurang_total = info.medan.len().saturating_sub(dilihat.len());
-                let kurang: Vec<&str> = info
-                    .medan
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !dilihat.contains(i))
-                    .map(|(_, (m, _))| m.as_str())
-                    .take(MAKS_KURANG)
-                    .collect();
-                for mn in &kurang {
-                    self.galat(
-                        e.span,
-                        format!("medan `{}` belum diisi pada literal `{}`", mn, nama),
-                        "E0346",
-                    );
-                }
-                if kurang_total > kurang.len() {
-                    self.galat(
-                        e.span,
-                        format!(
-                            "{} medan lain belum diisi pada literal `{}`",
-                            kurang_total - kurang.len(),
-                            nama
-                        ),
-                        "E0346",
-                    );
+                // Medan yang salah tulis sudah dilaporkan sendiri.
+                if kurang_total > 0 && !salah_tulis {
+                    let kurang: Vec<String> = info
+                        .medan
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !dilihat.contains(i))
+                        .map(|(_, (m, _))| format!("`{m}`"))
+                        .take(MAKS_KURANG)
+                        .collect();
+                    let lain = match kurang_total - kurang.len() {
+                        0 => String::new(),
+                        n => format!(", dan {n} lainnya"),
+                    };
+                    let kurang = kurang.join(", ");
+                    let pesan = format!("medan {kurang}{lain} belum diisi pada literal `{nama}`");
+                    self.galat(e.span, pesan, "E0346");
                 }
                 Ty::Nama(nama.clone())
             }

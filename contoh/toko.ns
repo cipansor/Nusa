@@ -1,0 +1,32 @@
+// Program tiga berkas: berkas ini memakai dua modul di direktori `toko/`.
+//
+//   nusa jalan contoh/toko.ns
+
+// Semua isi modul, dipanggil langsung atau lewat nama modulnya.
+impor "toko/barang"
+// Hanya nama yang disebut; `isi` diberi nama lain supaya jelas di sini.
+impor Keranjang, kosong_baru, isi sebagai masukkan dari "toko/keranjang"
+// Modul dengan nama pendek; isinya hanya lewat `k::`.
+impor "toko/keranjang" sebagai k
+
+// Nama ini juga ada di `toko/keranjang`. Tiap berkas punya ruang namanya
+// sendiri, jadi keduanya tidak bertabrakan.
+fungsi total(harga: bil, ongkir: bil) -> bil {
+    kembali harga + ongkir
+}
+
+fungsi utama() {
+    tetap beras = Barang { nama: "beras", harga: 14500, macam: Macam::Pangan };
+    tetap sabun = barang::Barang { nama: "sabun", harga: 6000, macam: Macam::Rumah("dapur") };
+
+    ubah belanja: Keranjang = kosong_baru();
+    masukkan(&ubah belanja, beras, 2);
+    masukkan(&ubah belanja, sabun, 3);
+
+    untuk i dalam 0..belanja.baris.panjang() {
+        cetak(k::tulis_baris(&belanja, i))
+    }
+    tetap harga = k::total(&belanja);
+    cetak("harga  {rupiah(harga)}")
+    cetak("bayar  {rupiah(total(harga, 9000))}")
+}

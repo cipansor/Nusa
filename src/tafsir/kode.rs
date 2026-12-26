@@ -528,4 +528,6 @@ pub(crate) struct Fungsi {
 pub(crate) struct Kode {
     pub fungsi: Vec<Fungsi>,
     pub utama: Option<u32>,
+    /// Lihat [`crate::sintaks::ast::Prog::berkas`].
+    pub berkas: Vec<String>,
 }

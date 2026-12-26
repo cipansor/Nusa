@@ -521,15 +521,22 @@ impl Pemeriksa<'_> {
     }
 
     pub(super) fn tempat_tugas(&mut self, e: &Expr, konteks: &str) -> Option<Tempat> {
-        let t = self.tempat(e);
-        if t.is_none() && self.elemen_teks(e) {
+        if let Some(t) = self.tempat(e) {
+            return Some(t);
+        }
+        self.ctx.jangan_pindah += 1;
+        let t = self.eks(e, None);
+        self.ctx.jangan_pindah -= 1;
+        if t == Ty::Galat {
+            // Isinya sendiri sudah dilaporkan.
+        } else if self.elemen_teks(e) {
             self.galat_saran(
                 e.span,
                 "isi `teks` tidak dapat diubah per huruf".into(),
                 "E0301",
                 "susun teks baru, mis. `t = t[..i] + 'x' + t[i + 1..]`".into(),
             );
-        } else if t.is_none() {
+        } else {
             self.galat(
                 e.span,
                 format!(
@@ -539,7 +546,7 @@ impl Pemeriksa<'_> {
                 "E0301",
             );
         }
-        t
+        None
     }
 
     /// `e` adalah `t[i]` dengan `t` sebuah teks.

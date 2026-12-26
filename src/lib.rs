@@ -10,6 +10,7 @@
 //! berkas.ns
 //!    │  sintaks::lex     → token
 //!    │  sintaks::urai    → AST (Pratt parser)
+//!    │  ruang            → nama tiap berkas, digabung menjadi satu program
 //!    │  analisis         → tipe, kepemilikan, peminjaman
 //!    │  bukti            → VC (SMT-LIB2) → z3        [opsional]
 //!    ├── tafsir          → turunkan AST ke kode slot → jalankan   [nusa jalan]
@@ -52,6 +53,7 @@ pub mod kompilasi;
 pub mod llvm;
 pub mod pustaka;
 pub mod repl;
+pub mod ruang;
 pub mod sintaks;
 pub mod sistem;
 pub mod tafsir;

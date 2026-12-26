@@ -30,7 +30,7 @@ impl Sema {
             Ty::Bil32 => (4, 4),
             Ty::Irisan(_) => (16, 8),
             Ty::Teks | Ty::Daftar(_) => (24, 8),
-            Ty::Kosong => (0, 1),
+            Ty::Kosong | Ty::Galat => (0, 1),
             Ty::Bil | Ty::Nat | Ty::Pecah | Ty::Ref { .. } => (8, 8),
             Ty::Array(d, n) => {
                 // Elemen berukuran nol tetap memakan waktu dan, di penafsir,
@@ -83,7 +83,13 @@ impl Sema {
     }
 
     pub(super) fn galat(&mut self, berkas: &str, span: Span, pesan: String, kode: &str) {
-        self.diag.push(Diagnostik::galat(berkas, span, pesan, kode));
+        // `t op= v` memeriksa `t` dua kali.
+        let ulang = self.diag.last().is_some_and(|d| {
+            d.span == span && d.pesan == pesan && d.kode == kode && d.berkas == berkas
+        });
+        if !ulang {
+            self.diag.push(Diagnostik::galat(berkas, span, pesan, kode));
+        }
     }
 
     pub(super) fn daftar_deklarasi(&mut self, prog: &Prog, berkas: &str) {
@@ -253,11 +259,12 @@ impl Sema {
                     "E0208",
                 );
             }
-            if self.baatan.iter().any(|b| b == &f.nama) {
+            let nama = nama_akhir(&f.nama);
+            if nama_bawaan(nama) {
                 self.galat(
                     berkas,
                     f.span,
-                    format!("`{}` adalah fungsi bawaan; pilih nama lain", f.nama),
+                    format!("`{nama}` adalah fungsi bawaan; pilih nama lain"),
                     "E0209",
                 );
             }
@@ -308,12 +315,10 @@ impl Sema {
             );
         }
         if !self.sig.contains_key("utama") {
-            self.diag.push(Diagnostik::galat(
-                berkas,
-                Span::baru(1, 1, 1),
-                "program tidak memiliki `fungsi utama()` sebagai titik masuk".into(),
-                "E0212",
-            ));
+            let pesan = "program tidak memiliki `fungsi utama()` sebagai titik masuk".into();
+            let galat = Diagnostik::galat(berkas, Span::baru(1, 1, 1), pesan, "E0212");
+            let saran = "bila ini modul, jalankan berkas yang mengimpornya; `nusa periksa` dapat memeriksanya sendirian";
+            self.diag.push(galat.saran(saran));
         } else if let Some(s) = self.sig.get("utama") {
             if !s.params.is_empty() {
                 self.diag.push(Diagnostik::galat(

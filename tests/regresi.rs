@@ -813,7 +813,74 @@ fungsi utama() -> bil {
     );
     let o = jalankan(&["periksa", m.to_str().unwrap()]);
     assert!(!o.status.success());
-    assert!(teks_galat(&o).contains("E0208"), "{}", teks_galat(&o));
+    assert!(teks_galat(&o).contains("E0215"), "{}", teks_galat(&o));
+}
+
+/// Satu salah tulis menghasilkan satu galat: pemakaian lain yang ikut rusak
+/// karenanya tidak dilaporkan lagi.
+#[test]
+fn satu_salah_tulis_satu_galat() {
+    let awal = "\
+struk T { x: bil, isi: Daftar<bil> }
+enumerasi E { A(bil, T), B(Daftar<bil>), C }
+fungsi f(t: &T) -> bil { kembali t.x }
+fungsi milik(t: T, d: Daftar<bil>) -> bil { kembali t.x + d.panjang() }
+fungsi buat() -> T { kembali T { x: 1, isi: daftar() } }
+";
+    let kasus = [
+        // (badan, kode, letak dalam badan)
+        ("cetak(zz(1))", "E0353"),
+        ("tetap a = zz(2); cetak(a + 1, -a, a > 2, a == 3, bukan a, a dan benar)", "E0353"),
+        ("tetap a: bil = zz(2); cetak(a + 1)", "E0353"),
+        ("jika zz(3) { } selama yy { }", "E0353 E0323"),
+        ("tetap a = zz; cetak(a[1], a.x, a.panjang(), \"{a}\", a[1..2], [a, 2][0])", "E0323"),
+        ("tetap a = zz; untuk i dalam a { cetak(i + 1) } cetak(f(a), f(&a))", "E0323"),
+        ("ubah a = zz; a.tambah(1); a.hapus(0); tambah(&ubah a, 2); a = 3; a.x += 2", "E0323"),
+        ("zz = 3", "E0323"),
+        ("zz += 3", "E0323"),
+        ("zz[1].x = 3", "E0323"),
+        ("zz.tambah(3)", "E0323"),
+        // Sintaks: sisa baris dan sisa deklarasinya tidak dilaporkan lagi.
+        ("cetak(1, *0, [2 3], (4, ) + )", "E0112"),
+        ("tetap t = T { x 1, isi: daftar() }; cetak(t.x)", "E0111"),
+        ("cetak([1, 2 3, 4, 5, 6][0]) cetak(7)", "E0101"),
+        ("cetak(1) } cetak(2)\n    jika benar { cetak(3) }\n    cetak(4)\n", "E0104"),
+        ("cetak(1)) \n    cetak(2)\n    cetak(3)", "E0112"),
+        ("tetap r = &zz; cetak(r.x)", "E0323"),
+        ("ubah t = buat(); t.zz = daftar(); t.zz.tambah(3); cetak(t.x)", "E0338 E0338"),
+        ("tetap t = buat(); zz(t); cetak(t.x)", "E0353"),
+        ("tetap d: Daftar<bil> = daftar(); tetap t = buat(); d.zz(t); cetak(milik(t, d))", "E0352"),
+        ("tetap t = T { x: 1, issi: daftar() }; cetak(t.isi.panjang())", "E0345"),
+        ("tetap t = T { }; cetak(t.isi.panjang())", "E0346"),
+        ("tetap t = TT { x: 1 }; cetak(t.x, f(&t))", "E0342"),
+        ("tetap e = E::Z(1, 2); cetak(e == E::C)", "E0347"),
+        ("tetap e = EE::A(1); cocok e { kasus A(n) -> cetak(n), lainnya { } }", "E0348"),
+        (
+            "tetap e = E::C; cocok e { kasus Z(n, t) { cetak(n + 1, t.isi[0], n == \"a\") n.tambah(3) } lainnya { } }",
+            "E0380",
+        ),
+        (
+            "ubah e = E::C; cocok &ubah e { kasus A(n) { n += 1; n.x = 2 } lainnya { } }",
+            "E0390",
+        ),
+        ("tetap n = cocok zz { kasus 1 -> 2, lainnya -> 3 }; cetak(n + 1)", "E0323"),
+        ("tetap n = jika benar { zz } lain { 3 }; cetak(n + 1)", "E0323"),
+        ("tetap n = jika benar { zz(1) } lain { yy(2) }; cetak(n + 1, n.x)", "E0353 E0353"),
+        ("tetap s = \"{zz} {zz + 1}\" + zz; cetak(s)", "E0323 E0323 E0323"),
+        ("tetap n = zz sebagai bil8; cetak(n + 1, zz(1) sebagai teks)", "E0323 E0353"),
+        ("tetap d: Daftar<bil> = daftar(); cetak(d.zz + 1, d[zz] + 1)", "E0339 E0323"),
+    ];
+    for (i, (badan, kode)) in kasus.iter().enumerate() {
+        let src = format!("{awal}fungsi utama() {{\n    {badan}\n}}\n");
+        let f = tulis(&dir("salah-tulis"), &format!("s{i}.ns"), &src);
+        let o = jalankan(&["periksa", f.to_str().unwrap()]);
+        let galat = teks_galat(&o);
+        let ada: Vec<&str> = galat
+            .lines()
+            .filter_map(|l| l.strip_prefix("galat[")?.split(']').next())
+            .collect();
+        assert_eq!(ada.join(" "), *kode, "{badan}\n{galat}");
+    }
 }
 
 #[test]

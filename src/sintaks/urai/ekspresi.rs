@@ -636,6 +636,95 @@ impl Pengurai<'_> {
         }
     }
 
+    /// Setelah `awal::`: varian (`E::V`, `modul::E::V`), panggilan
+    /// (`modul::f(…)`), atau literal struk (`modul::S { … }`). Nama yang
+    /// bukan modul maupun enumerasi ditolak setelah semua berkas dimuat.
+    fn jalur(&mut self, awal: String, sp: Span) -> Expr {
+        let Some((mut nama, sp2)) = self.harap_ident("nama setelah `::`") else {
+            return self.eks_bil(0, sp);
+        };
+        let mut span = sp.gabung(&sp2);
+        let mut asal = awal;
+        if self.makan(&Tok::DuaTitik2) {
+            let Some((varian, sp3)) = self.harap_ident("nama varian") else {
+                return self.eks_bil(0, sp);
+            };
+            asal = format!("{asal}::{nama}");
+            nama = varian;
+            span = span.gabung(&sp3);
+        } else {
+            let modul = self.modul.contains(&asal);
+            if self.intip() == &Tok::LBrace && self.larang_struk_lit == 0 {
+                let medan = matches!(self.intip_n(1), Tok::Ident(_))
+                    && matches!(self.intip_n(2), Tok::TitikDua);
+                if modul || medan {
+                    return self.struk_literal(format!("{asal}::{nama}"), span);
+                }
+            }
+            if modul && self.makan(&Tok::LPar) {
+                let args = self.argumen(false);
+                return Expr {
+                    id: self.id_baru(),
+                    span,
+                    kind: ExprKind::Panggil {
+                        nama: format!("{asal}::{nama}"),
+                        args,
+                    },
+                };
+            }
+        }
+        let muatan = self.muatan_varian();
+        Expr {
+            id: self.id_baru(),
+            span,
+            kind: ExprKind::Varian {
+                enumerasi: asal,
+                varian: nama,
+                muatan,
+            },
+        }
+    }
+
+    /// `nama { medan: nilai, … }`; `sp` adalah letak namanya.
+    fn struk_literal(&mut self, nama: String, sp: Span) -> Expr {
+        let awal = self.intip_span();
+        self.maju();
+        let mut medan = Vec::new();
+        if !self.makan(&Tok::RBrace) {
+            loop {
+                let Some((mn, _)) = self.harap_ident("nama medan") else {
+                    self.lompat_ke_batas();
+                    break;
+                };
+                let nilai = if self.makan(&Tok::TitikDua) || self.makan(&Tok::Sama) {
+                    self.ekspresi()
+                } else {
+                    let sp2 = self.intip_span();
+                    self.diag.push(Diagnostik::galat(
+                        self.berkas,
+                        sp2,
+                        format!("medan `{}` memerlukan `: nilai`", mn),
+                        "E0111",
+                    ));
+                    self.eks_bil(0, sp2)
+                };
+                medan.push((mn, nilai));
+                if !self.makan(&Tok::Koma) {
+                    break;
+                }
+                if self.intip() == &Tok::RBrace {
+                    break;
+                }
+            }
+            self.harap(Tok::RBrace, "akhir literal struk");
+        }
+        Expr {
+            id: self.id_baru(),
+            span: sp.gabung(&awal),
+            kind: ExprKind::StrukLit { nama, medan },
+        }
+    }
+
     pub(super) fn teks_expr(&mut self, s: String, span: Span) -> Expr {
         Expr {
             id: self.id_baru(),
@@ -741,60 +830,11 @@ impl Pengurai<'_> {
             }
             Tok::Ident(nama) => {
                 self.maju();
-                if self.intip() == &Tok::DuaTitik2 {
-                    self.maju();
-                    let (varian, vsp) = match self.harap_ident("nama varian") {
-                        Some(v) => v,
-                        None => return self.eks_bil(0, sp),
-                    };
-                    let muatan = self.muatan_varian();
-                    return Expr {
-                        id: self.id_baru(),
-                        span: sp.gabung(&vsp),
-                        kind: ExprKind::Varian {
-                            enumerasi: nama,
-                            varian,
-                            muatan,
-                        },
-                    };
+                if self.makan(&Tok::DuaTitik2) {
+                    return self.jalur(nama, sp);
                 }
                 if self.intip() == &Tok::LBrace && self.larang_struk_lit == 0 {
-                    let awal = self.intip_span();
-                    self.maju();
-                    let mut medan = Vec::new();
-                    if !self.makan(&Tok::RBrace) {
-                        loop {
-                            let Some((mn, _)) = self.harap_ident("nama medan") else {
-                                self.lompat_ke_batas();
-                                break;
-                            };
-                            let nilai = if self.makan(&Tok::TitikDua) || self.makan(&Tok::Sama) {
-                                self.ekspresi()
-                            } else {
-                                let sp2 = self.intip_span();
-                                self.diag.push(Diagnostik::galat(
-                                    self.berkas,
-                                    sp2,
-                                    format!("medan `{}` memerlukan `: nilai`", mn),
-                                    "E0111",
-                                ));
-                                self.eks_bil(0, sp2)
-                            };
-                            medan.push((mn, nilai));
-                            if !self.makan(&Tok::Koma) {
-                                break;
-                            }
-                            if self.intip() == &Tok::RBrace {
-                                break;
-                            }
-                        }
-                        self.harap(Tok::RBrace, "akhir literal struk");
-                    }
-                    return Expr {
-                        id: self.id_baru(),
-                        span: sp.gabung(&awal),
-                        kind: ExprKind::StrukLit { nama, medan },
-                    };
+                    return self.struk_literal(nama, sp);
                 }
                 Expr {
                     id: self.id_baru(),

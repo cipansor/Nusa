@@ -176,6 +176,8 @@ Hal yang membuatnya ramah pemula:
 * **Nilai variabel bertahan** dari satu baris ke baris berikutnya:
   nilainya disimpan di antara dua masukan, jadi masukan yang mahal hanya
   dijalankan sekali.
+* **Modul bisa dicoba langsung.** `impor "geometri"` berlaku seperti di berkas;
+  isinya dibaca sekali per sesi, dan `:bersih` membacanya lagi.
 * **Tetap aman.** Setiap masukan melewati pemeriksaan tipe, kepemilikan, dan
   peminjaman yang sama dengan kompilasi. Kesalahan ditolak sebelum dijalankan,
   sesi tidak rusak, dan masukan yang gagal tidak masuk riwayat.
@@ -230,7 +232,7 @@ Tanpa titik koma: akhir baris sudah memisahkan pernyataan (seperti Go).
 | `perlu` / `jamin` | precondition / postcondition |
 | `invarian` | loop invariant |
 | `sebagai` | cast |
-| `impor` | import modul |
+| `impor` / `dari` | import modul / nama dari modul |
 | `jenis` | alias tipe |
 | `pilihan` / `cocok` / `kasus` | enum berlabel / match / case |
 | `takaman` | blok tidak aman (perlu `--boleh-takaman`) |
@@ -714,10 +716,35 @@ fungsi catat(k: &ubah Kelas, n: bil) {
 ```
 
 Alias tipe dideklarasikan dengan `jenis Nama = Tipe;`; alias hanya nama lain
-untuk tipe yang sudah dikenal dan tidak membuat tipe nominal baru. Modul lain
-dimuat dengan `impor "berkas"` (tanpa ekstensi) secara rekursif; setiap berkas
-dimuat sekali, dan deklarasi yang bentrok dilaporkan sebagai galat alih-alih
-digabung diam-diam.
+untuk tipe yang sudah dikenal dan tidak membuat tipe nominal baru.
+
+Setiap berkas `.ns` adalah modul dengan ruang namanya sendiri. Ada tiga cara
+memakai isi modul lain; jalurnya relatif terhadap berkas yang mengimpor dan
+ditulis tanpa ekstensi:
+
+```
+impor "geometri"                              // semua isinya: luas(t) atau geometri::luas(t)
+impor "geometri" sebagai g                    // hanya lewat nama itu: g::luas(t), g::Titik
+impor luas, Titik sebagai T dari "geometri"   // hanya nama yang disebut
+```
+
+- Nama yang sama di dua berkas tidak bentrok. Nama milik berkas sendiri
+  didahulukan, lalu yang diimpor satu per satu, lalu isi modul yang diimpor
+  utuh. Bila dua modul utuh sama-sama punya nama itu, galat baru muncul saat
+  namanya dipakai (`E0215`), dan nama modulnya selalu bisa disebut.
+- Impor tidak menular: sebuah berkas hanya melihat yang diimpornya sendiri.
+  Bila nama yang dipakai ada di modul lain, pesannya menyebut impor yang
+  kurang.
+- Awalan modul berlaku untuk fungsi, struk, enumerasi, dan alias, juga di pola:
+  `g::Titik { x: 1 }`, `kasus g::Bentuk::Kotak(a, b)`.
+- Modul boleh saling mengimpor, dan setiap berkas dimuat sekali.
+- `nusa periksa` dan `nusa bukti` menerima modul tanpa `utama`. Modul juga boleh
+  punya `utama` sendiri; yang dijalankan hanya milik berkas yang disebut di
+  baris perintah.
+- Galat runtime di dalam modul menyebut berkasnya:
+  `indeks di luar batas pada baris 7 (toko/barang.ns)`.
+
+Contoh lengkapnya ada di `contoh/toko.ns` dengan dua modul di `contoh/toko/`.
 
 ### 3.11 Cetak
 
@@ -898,7 +925,9 @@ bahasa. Yang ada hanya nilai, pinjaman, dan aturan pemilikannya:
    Kepemilikan bersarang
    (`Daftar<Daftar<T>>`, larik berisi `Daftar`) ditolak saat kompilasi (E0203).
 
-Semua pelanggaran ditolak saat kompilasi dengan kode galat stabil:
+Semua pelanggaran ditolak saat kompilasi dengan kode galat stabil. Satu salah
+tulis dilaporkan sekali: pemakaian lain yang ikut rusak karenanya, dan sisa
+baris yang sintaksnya salah, tidak menambah galat susulan.
 
 ```console
 $ nusa periksa uji/tolak/pindah.ns
@@ -913,6 +942,11 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0125` | tidak ada cabang `jika`/`cocok` yang menghasilkan nilai |
 | `E0126` | pinjaman atas pinjaman (`&&T`) |
 | `E0127` | bentuk yang tidak dapat menjadi pola `kasus` (rentang, `atau`, `pecah`, struk, …) |
+| `E0215` | nama atau modul yang rancu: ada di lebih dari satu modul yang diimpor utuh |
+| `E0216` | modul tidak punya nama itu, atau namanya bukan jenis yang dimaksud |
+| `E0217` | modul belum diimpor di berkas ini |
+| `E0218` | nama yang diimpor bentrok dengan nama lain di berkas ini |
+| `E0219` | nama ada di modul lain yang belum diimpor berkas ini |
 | `E0306` | menulis ke variabel `tetap`, atau lewat pinjaman baca `&T` |
 | `E0319` | bilangan tidak muat dalam tipenya, juga di pola |
 | `E0320` | memakai nilai yang sudah dipindahkan |
@@ -1181,6 +1215,8 @@ dengan batas yang jelas alih-alih macet atau kehabisan tumpukan:
 | pinjaman hidup bersamaan pada satu akar | maks. 256 (`E0392`) |
 | medan yang dipindahkan satu per satu dari satu akar | maks. 256 (`E0393`) |
 | tempat `&ubah` yang isinya sedang dipindahkan serentak | maks. 256 (`E0393`) |
+| modul | paling banyak 511 berkas selain berkas utama; mencari nama tidak memindai modul atau nama lain: 400 modul yang saling mengimpor semuanya dengan 60.000 deklarasi diperiksa dalam ±0,9 detik |
+| rantai alias `jenis` | linear, 100.000 alias berantai ±0,3 detik; hasilnya paling dalam 64 tingkat (`E0115`), dan yang melingkar ditolak (`E0204`) |
 | diagnostik | dicetak paling banyak 100, sisanya diringkas; saran "mungkin maksud Anda" hanya untuk 64 galat pertama dan nama ≤ 64 karakter |
 | struk/enumerasi besar, struk bersarang berbentuk DAG | sifat dan ukuran tipe dimemo; siklus dicari dengan Tarjan; IR memakai satu fungsi bantu `@nusa.lepas.S`/`@nusa.sama.S` per struk atau enumerasi sehingga ukurannya tidak berlipat |
 | suku SMT | suku lebih dari 256 karakter diikat ke konstanta segar; loop dibuka paling banyak 64 iterasi dengan anggaran 256 per fungsi |
@@ -1219,18 +1255,19 @@ setiap tahap bisa dipakai dan diuji langsung dari Rust.
 
 | Modul | Isi | Baris |
 |---|---|---|
-| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `pola`, `ekspresi`, `interpolasi`) | ±4.330 |
-| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `pola` (pohon keputusan `cocok`), `panggilan` (dua fase, pinjaman ulang) | ±6.680 |
-| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `sistem`) | ±5.130 |
-| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `percabangan`, `pola`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem) | ±5.130 |
+| `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `pola`, `ekspresi`, `interpolasi`) | ±4.380 |
+| `src/ruang.rs` | ruang nama per berkas: impor, alias, penggabungan modul menjadi satu program | ±1.100 |
+| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `pola` (pohon keputusan `cocok`), `panggilan` (dua fase, pinjaman ulang) | ±6.760 |
+| `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `sistem`) | ±5.160 |
+| `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `percabangan`, `pola`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem) | ±5.170 |
 | `src/bukti/` | pembangkit VC + SMT-LIB2: `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `teks`, `z3` (batas waktu keras) | ±3.720 |
 | `src/pustaka.rs` | metode `teks` yang dipakai bersama semua tahap: nama, tipe, pencarian dua arah, pembaca bilangan | ±450 |
 | `src/sistem.rs` | fungsi yang menyentuh papan ketik, berkas, dan argumen: nama, argumen, tipe | ±110 |
-| `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±970 |
-| `src/cli/` | pengurai argumen ketat dengan saran, perintah | ±900 |
-| `src/repl.rs` | REPL interaktif: sesi, pemetaan galat lokal | ±620 |
+| `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±1.020 |
+| `src/cli/` | pengurai argumen ketat dengan saran, perintah | ±910 |
+| `src/repl.rs` | REPL interaktif: sesi, pemetaan galat lokal | ±630 |
 | `src/diag.rs` | diagnostik berwarna dengan kode stabil | ±140 |
-| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga dan pustaka teks, masukan, berkas, tumpukan program | ±930 |
+| `runtime/nusa_rt.c` | pencetakan, pelanggaran, vektor dengan cek luber ukuran, penyangga dan pustaka teks, masukan, berkas, tumpukan program | ±950 |
 
 IR yang dihasilkan memakai satu `alloca` per variabel (gaya `-O0`) dan
 menyerahkan seluruh optimasi (termasuk *mem2reg*) ke LLVM — sederhana untuk
@@ -1241,11 +1278,11 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # unit, 195 regresi, pinjaman, nilai_utuh, percabangan, muatan, pola, teks, masukan, berkas, skala, dan tiga fuzz
+cargo test                 # unit, 196 regresi, pinjaman, nilai_utuh, percabangan, muatan, pola, modul, teks, masukan, berkas, skala, dan empat uji acak
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
-Tiga uji berbasis program acak, tanpa dependensi luar:
+Empat uji berbasis program acak, tanpa dependensi luar:
 
 * **`tests/diferensial.rs`** — program acak yang sah dan pasti berhenti
   (fungsi, struk, larik, `Daftar`, enumerasi bermuatan, `teks`, loop, rujukan,
@@ -1255,7 +1292,12 @@ Tiga uji berbasis program acak, tanpa dependensi luar:
 * **`tests/fuzz.rs`** — mutasi korpus (contoh, uji tolak, program regresi) dan
   program hasil generator melewati urai, analisis, IR, VC SMT, dan penafsir
   berbatas langkah; tidak boleh ada yang panik atau macet. Ditambah masukan
-  patologis (sarang sangat dalam, rantai `selain jika` panjang, Unicode).
+  patologis (sarang sangat dalam, rantai `selain jika` panjang, Unicode) dan
+  program banyak berkas yang sebagian impornya dirusak.
+* **`tests/modul.rs`** — program acak dipecah menjadi beberapa berkas dengan
+  gaya impor acak dan nama kembar yang artinya lain; perilakunya harus sama
+  dengan versi satu berkas. Ditambah tabel galat impor: satu kesalahan, satu
+  galat.
 * **`tests/kesehatan_bukti.rs`** — verifier tidak boleh membuktikan hal yang
   salah. Isi semua variabel direkam di satu titik program acak yang sungguh
   dicapai, lalu verifier diminta membuktikan bahwa keadaan itu mustahil;
@@ -1285,6 +1327,7 @@ disimpan di `target/tmp/diferensial-<benih>/beda*.ns`):
 ```bash
 NUSA_DIF_ITER=2000 NUSA_DIF_BENIH=7 cargo test --release --test diferensial -- --nocapture
 NUSA_FUZZ_ITER=200000 NUSA_FUZZ_BENIH=7 cargo test --release --test fuzz -- --nocapture
+NUSA_MODUL_ITER=500 NUSA_MODUL_BENIH=7 cargo test --release --test modul acak -- --nocapture
 NUSA_BUKTI_ITER=2000 NUSA_BUKTI_BENIH=7 cargo test --release --test kesehatan_bukti -- --nocapture
 ```
 
@@ -1296,23 +1339,24 @@ benih baru.
 ```
 test result: ok. 27 passed; 0 failed          (unit)
 test result: ok. 1 passed; 0 failed           (diferensial)
-test result: ok. 2 passed; 0 failed           (fuzz)
-test result: ok. 195 passed; 0 failed         (regresi)
+test result: ok. 3 passed; 0 failed           (fuzz)
+test result: ok. 196 passed; 0 failed         (regresi)
 test result: ok. 8 passed; 0 failed           (pinjaman)
 test result: ok. 7 passed; 0 failed           (nilai_utuh)
 test result: ok. 6 passed; 0 failed           (percabangan)
 test result: ok. 9 passed; 0 failed           (muatan)
 test result: ok. 9 passed; 0 failed           (pola)
+test result: ok. 11 passed; 0 failed          (modul)
 test result: ok. 3 passed; 0 failed           (kesehatan_bukti)
 test result: ok. 14 passed; 0 failed          (teks)
 test result: ok. 8 passed; 0 failed           (masukan)
 test result: ok. 8 passed; 0 failed           (berkas)
-test result: ok. 29 passed; 0 failed          (skala)
-ringkasan uji: 90 lulus, 0 gagal
+test result: ok. 31 passed; 0 failed          (skala)
+ringkasan uji: 94 lulus, 0 gagal
 ```
 
-Cakupan: 18 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
-dengan biner** pada 17 contoh dan satu program unit (bilangan bertipe sempit,
+Cakupan: 19 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
+dengan biner** pada 18 contoh dan satu program unit (bilangan bertipe sempit,
 `sebagai`, `lanjut`/`henti`, teks, larik), verifikasi formal (semua terbukti
 vs. jujur tak terbukti), penjaga runtime di kedua mode, penolakan
 `--bebas-jaga`, dan 8 program tidak aman yang **wajib** ditolak dengan kode
@@ -1336,7 +1380,7 @@ saran nama terdekat muncul, dan galat runtime tidak masuk riwayat.
 
 Yang **sudah** ada: tipe dasar + larik/irisan/`Daftar<T>`, struk, enumerasi
 dengan muatan apa saja, `cocok` dengan pola bersarang dan pemeriksaan kelengkapan, `jika` dan
-`cocok` sebagai nilai, alias `jenis`, `impor` modul dengan deteksi duplikasi, kontrol alur lengkap, kontrak
+`cocok` sebagai nilai, alias `jenis`, modul dengan ruang nama sendiri dan impor selektif, kontrol alur lengkap, kontrak
 + invarian + `tegas`, verifikasi SMT untuk tipe bulat dan larik, penjaga
 runtime, `teks` yang bisa disambung, dipotong, dicari, dipisah, dan diubah ke
 angka, `Daftar<teks>`, papan ketik, berkas, argumen baris perintah,
@@ -1363,9 +1407,8 @@ Yang **belum** (dan tidak diklaim ada):
   `henti`/`lanjut`, serta fungsi yang membangun literal `struk` atau
   enumerasi (dilaporkan sebagai "dilewati"/"belum dimodelkan", bukan
   diklaim terbukti);
-* pemilihan simbol per-modul dan impor selektif belum ada; semua deklarasi
-  impor digabung ke satu ruang nama, dan benturan nama dilaporkan sebagai
-  galat; impor melingkar diabaikan lewat penanda berkas yang sudah dimuat;
+* deklarasi privat: semua isi modul dapat diimpor; pengelola paket dan jalur
+  pustaka bersama juga belum ada, jadi `impor` selalu menunjuk berkas;
 * induksi/lemma untuk spesifikasi fungsional (mis. `hasil == n!`), sehingga
   sebagian kontrak perkalian rekursif tetap "tak terbukti" — penjaga runtime
   yang menutupnya;
@@ -1378,7 +1421,7 @@ Yang **belum** (dan tidak diklaim ada):
 * penafsir dan kompiler sama-sama belum mendukung closure/generik, jadi
   seluruh bahasa yang dijelaskan di README ini berperilaku sama di kedua mode.
 
-Peta jalan: modul & `impor` → generik → lemma/induksi di `smt.rs`.
+Peta jalan: generik → lemma/induksi di `smt.rs`.
 
 ---
 
