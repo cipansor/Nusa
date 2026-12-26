@@ -165,6 +165,12 @@ impl Pengurai<'_> {
         self.tok.get(self.pos).map(|t| t.1).unwrap_or_default()
     }
 
+    /// Token berikutnya yang pertama di barisnya.
+    fn awal_baris(&self) -> bool {
+        let baris = |i: usize| self.tok.get(i).map(|t| t.1.baris);
+        self.pos == 0 || baris(self.pos - 1) != baris(self.pos)
+    }
+
     fn intip_n(&self, n: usize) -> &Tok {
         self.tok
             .get(self.pos + n)

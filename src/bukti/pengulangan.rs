@@ -321,7 +321,7 @@ pub(super) fn kumpul_pinjam(e: &Expr, s: &mut Diubah, bayang: &HashSet<String>) 
     let mut dipinjam = |x: &Expr| {
         let tempat = match &x.kind {
             ExprKind::Alamat { ubah: true, dasar } => dasar,
-            ExprKind::Panggil { nama, args } if nama.starts_with("__metode__") => {
+            ExprKind::Panggil { nama, args, .. } if nama.starts_with("__metode__") => {
                 match args.first() {
                     Some(a) => a,
                     None => return,

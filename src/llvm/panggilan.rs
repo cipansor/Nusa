@@ -7,95 +7,20 @@ impl<'a> Codegen<'a> {
     pub(super) fn panggilan(&mut self, e: &Expr, _nama: &str, args: &[Expr]) -> Val {
         let jenis = self.sema.panggil.get(&e.id).cloned();
         match jenis {
+            Some(Panggilan::Nilai) => self.panggil_nilai(e, args),
             Some(Panggilan::Fungsi(n)) => {
                 let sig = self.sema.sig.get(&n).cloned();
-                let simbol = simbol_fungsi(&n);
                 self.dipanggil.insert(n.clone());
                 let (params, hasil) = match sig {
                     Some(s) => (s.params, s.hasil),
                     None => (vec![], Ty::Kosong),
                 };
-                let mut argv = Vec::new();
-                // Hasil yang dapat menunjuk ke argumen (irisan, rujukan)
-                // hidup lebih lama dari pernyataan ini.
-                let hasil_menunjuk = !matches!(
-                    hasil,
-                    Ty::Kosong
-                        | Ty::Bil
-                        | Ty::Bil32
-                        | Ty::Bil8
-                        | Ty::Nat
-                        | Ty::Nat8
-                        | Ty::Pecah
-                        | Ty::Log
-                        | Ty::Huruf
-                        | Ty::Teks
-                        | Ty::Daftar(_)
-                );
-                // Agregat besar dikirim tanpa cuplikan bila tidak ada yang
-                // dapat mengubah atau membuang aslinya sebelum fungsi selesai
-                // (`f(d[0], d)` memindahkan `d` ke fungsi yang membuangnya).
-                let tanpa_salinan = !hasil_menunjuk
-                    && args.iter().all(Expr::tanpa_panggilan)
-                    && !params
-                        .iter()
-                        .any(|p| self.dapat_mengubah(p) || self.perlu_bebas(p));
-                for (i, a) in args.iter().enumerate() {
-                    let simpan = self.ctx.jangan_pindah;
-                    self.ctx.jangan_pindah = 0;
-                    let v = if tanpa_salinan {
-                        self.ekspresi_lihat(a)
-                    } else {
-                        self.ekspresi(a)
-                    };
-                    self.ctx.jangan_pindah = simpan;
-                    let harap = params.get(i).cloned().unwrap_or(v.ty.clone());
-                    let v = match (&v.ty, &harap) {
-                        (Ty::Array(_, n), Ty::Irisan(_)) if !hasil_menunjuk => {
-                            let n = *n;
-                            let v = if self.besar(&v.ty) {
-                                v
-                            } else {
-                                let reg = self.nilai_di_slot(&v);
-                                Val { reg, ty: v.ty }
-                            };
-                            self.irisan_dari_larik(&v, &harap, n)
-                        }
-                        _ => self.ubah_tipe(v, &harap),
-                    };
-                    let t = self.llty_nilai(&v.ty);
-                    argv.push(format!("{} {}", t, v.reg));
-                }
-                if self.besar(&hasil) {
-                    let r = self.sementara(&hasil);
-                    let t = self.llty_nilai(&hasil);
-                    argv.insert(0, format!("{} {}", t, r));
-                    self.emit(&format!("call void {}({})", simbol, argv.join(", ")));
-                    let v = Val { reg: r, ty: hasil };
-                    self.hasil_baru(&v);
-                    return v;
-                }
-                let ret = self.llty(&hasil);
-                let r = self.tmp();
-                if hasil == Ty::Kosong {
-                    self.emit(&format!("call void {}({})", simbol, argv.join(", ")));
-                    let _ = r;
-                    Val {
-                        reg: "0".into(),
-                        ty: Ty::Kosong,
-                    }
-                } else {
-                    self.emit(&format!(
-                        "{} = call {} {}({})",
-                        r,
-                        ret,
-                        simbol,
-                        argv.join(", ")
-                    ));
-                    let v = Val { reg: r, ty: hasil };
-                    self.hasil_baru(&v);
-                    v
-                }
+                let tujuan = fungsi::Tujuan {
+                    simbol: simbol_fungsi(&n),
+                    env: None,
+                    mengubah: false,
+                };
+                self.kirim(tujuan, &params, &hasil, args)
             }
             Some(Panggilan::Bawaan(n)) => self.bawaan(e, &n, args),
             Some(Panggilan::Pustaka(p)) => self.pustaka(p, args),
@@ -360,6 +285,17 @@ impl<'a> Codegen<'a> {
                     "call void @nusa_daftar_tukar(i8** {}, i64 {}, i64 {}, i64 {}, i64 {})",
                     dp, lv, i, j, uk
                 ));
+                Val {
+                    reg: "0".into(),
+                    ty: Ty::Kosong,
+                }
+            }
+            "urutkan" => {
+                let ([dp, lp, _], elemen) = self.daftar_penerima(e, &args[0]);
+                let et = self.llty(&elemen);
+                let d = self.tmp();
+                self.emit(&format!("{} = bitcast {}** {} to i8**", d, et, dp));
+                self.urutkan(&d, &lp, &elemen, args.get(1));
                 Val {
                     reg: "0".into(),
                     ty: Ty::Kosong,

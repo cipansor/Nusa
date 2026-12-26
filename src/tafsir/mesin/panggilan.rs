@@ -8,6 +8,18 @@ impl<'a> Mesin<'a> {
         let Some(f) = kode.fungsi.get(fi as usize) else {
             return Err(self.mati("fungsi tidak ditemukan"));
         };
+        self.masuki(f, None, |m, baru| m.isi_param(f, args, baru, kurang))
+    }
+
+    /// Jalankan `f` di bingkai baru yang parameternya diisi `isi`. `asing`:
+    /// kode pemilik `f` bila bukan kode yang sedang berjalan.
+    #[inline(always)]
+    pub(super) fn masuki(
+        &mut self,
+        f: &Fungsi,
+        asing: Option<&Rc<Kode>>,
+        isi: impl FnOnce(&mut Self, usize) -> Hasil<()>,
+    ) -> Hasil<Nilai> {
         self.langkah()?;
         if self.kedalaman + 1 >= KEDALAMAN_MAKS
             || self.alas.saturating_sub(alamat_tumpukan()) > self.anggaran
@@ -18,14 +30,17 @@ impl<'a> Mesin<'a> {
         let baru = self.bingkai.len();
         self.bingkai
             .resize(baru + f.jumlah_slot as usize, Nilai::Kosong);
-        let mut h = self.isi_param(f, args, baru, kurang);
+        let mut h = isi(self, baru);
         if h.is_ok() {
             let lama = self.dasar;
             self.dasar = baru;
             // `takaman` bersifat leksikal (sama dengan backend LLVM): badan
             // fungsi yang dipanggil dari dalam blok `takaman` tetap dijaga.
             let takaman = std::mem::take(&mut self.takaman);
-            let hasil = self.blok(&f.badan);
+            let hasil = match asing {
+                None => self.blok(&f.badan),
+                Some(kode) => self.blok_asing(kode, &f.badan),
+            };
             self.takaman = takaman;
             h = match hasil {
                 Ok(Aliran::Kembali(v)) => {
@@ -51,41 +66,22 @@ impl<'a> Mesin<'a> {
         baru: usize,
         kurang: bool,
     ) -> Hasil<()> {
+        let mut ada_closure = false;
         for (i, arg) in args.iter().enumerate() {
-            let s = match arg {
-                Arg::Sel(p) => Nilai::Kotak(self.sel_argumen(p)?),
-                Arg::Nilai { e, irisan } => {
-                    let mut v = self.eks(e)?;
-                    if *irisan {
-                        // Larik yang diteruskan sebagai nilai disalin, sama
-                        // seperti kode terkompilasi; `&d` / `&a` berbagi
-                        // wadah pemiliknya tanpa salinan.
-                        let v = match v {
-                            Nilai::Larik(_) => {
-                                miliki(&mut v);
-                                v
-                            }
-                            lain => self.ikut_ref(lain)?,
-                        };
-                        match v {
-                            Nilai::Larik(d) | Nilai::Daftar(d) => {
-                                let panjang = self.isi(&d)?.len();
-                                Nilai::Irisan {
-                                    data: d,
-                                    mulai: 0,
-                                    panjang,
-                                }
-                            }
-                            lain => lain,
-                        }
-                    } else {
-                        miliki(&mut v);
-                        v
-                    }
-                }
-            };
+            if let Arg::Closure(_) = arg {
+                ada_closure = true;
+                continue;
+            }
+            let s = self.nilai_argumen(arg)?;
             if let Some(slot) = self.bingkai.get_mut(baru + i) {
                 *slot = s;
+            }
+        }
+        if ada_closure {
+            for (i, arg) in args.iter().enumerate() {
+                if let Arg::Closure(b) = arg {
+                    self.bingkai[baru + i] = self.closure_baru(b)?;
+                }
             }
         }
         if kurang {
@@ -96,6 +92,40 @@ impl<'a> Mesin<'a> {
             )));
         }
         Ok(())
+    }
+
+    #[inline]
+    pub(super) fn nilai_argumen(&mut self, arg: &Arg) -> Hasil<Nilai> {
+        let (e, irisan) = match arg {
+            Arg::Sel(p) => return Ok(Nilai::Kotak(self.sel_argumen(p)?)),
+            Arg::Closure(b) => return self.closure_baru(b),
+            Arg::Nilai { e, irisan } => (e, *irisan),
+        };
+        let mut v = self.eks(e)?;
+        if !irisan {
+            miliki(&mut v);
+            return Ok(v);
+        }
+        // Larik yang diteruskan sebagai nilai disalin, sama seperti kode
+        // terkompilasi; `&d` / `&a` berbagi wadah pemiliknya tanpa salinan.
+        let v = match v {
+            Nilai::Larik(_) => {
+                miliki(&mut v);
+                v
+            }
+            lain => self.ikut_ref(lain)?,
+        };
+        Ok(match v {
+            Nilai::Larik(d) | Nilai::Daftar(d) => {
+                let panjang = self.isi(&d)?.len();
+                Nilai::Irisan {
+                    data: d,
+                    mulai: 0,
+                    panjang,
+                }
+            }
+            lain => lain,
+        })
     }
 
     pub(super) fn sel_daftar(&self, c: &Sel, nama: &str) -> Hasil<Wadah> {
@@ -200,6 +230,10 @@ impl<'a> Mesin<'a> {
                     return Err(self.pelanggaran(2, *baris));
                 }
                 isi.swap(i as usize, j as usize);
+                Ok(Nilai::Kosong)
+            }
+            Bawaan::Urutkan { sel, cara } => {
+                self.urutkan(sel, cara)?;
                 Ok(Nilai::Kosong)
             }
             Bawaan::Pustaka {

@@ -22,6 +22,15 @@ impl Vc<'_> {
         }
     }
 
+    /// Nilai fungsi dan panggilan lewat nilai: badan dan kontraknya tidak
+    /// diketahui di sini, jadi fungsi yang memuatnya tidak diverifikasi.
+    fn lewati_fungsi(&mut self, t: &Ty) -> Nl {
+        self.lewat.get_or_insert_with(|| {
+            "fungsi sebagai nilai belum dimodelkan oleh verifier".to_string()
+        });
+        self.buram("fungsi", t)
+    }
+
     /// Tipe yang nilainya dimodelkan sebagai bilangan bulat SMT: bulat,
     /// logika, dan enumerasi tanpa muatan (nomor varian).
     fn termodel(&self, t: &Ty) -> bool {
@@ -133,6 +142,9 @@ impl Vc<'_> {
             // perbandingan dan konversinya tidak "terbukti" palsu.
             ExprKind::Pecah(_) => self.buram("pecah", &Ty::Pecah),
             ExprKind::Teks(t) => self.literal_teks(t),
+            ExprKind::Var(_) if self.sema.fungsi_nilai.contains_key(&e.id) => {
+                self.lewati_fungsi(&t)
+            }
             ExprKind::Var(n) => match j.env.get(n) {
                 Some(x) => x.clone(),
                 None => self.buram(n, &t),
@@ -672,7 +684,8 @@ impl Vc<'_> {
                 self.lewati_cocok(j);
                 self.buram("cocok", &t)
             }
-            ExprKind::Panggil { nama, args } => {
+            ExprKind::Closure(_) | ExprKind::PanggilNilai { .. } => self.lewati_fungsi(&t),
+            ExprKind::Panggil { nama, args, .. } => {
                 self.dipinjam_ubah.push(Vec::new());
                 let hasil = self.panggil_eks(e, nama, args, j);
                 for n in self.dipinjam_ubah.pop().unwrap_or_default() {
@@ -841,6 +854,9 @@ impl Vc<'_> {
                     return self.buram(&format!("{}_hasil", kanonik), &hasil_ty);
                 }
             }
+        }
+        if let Some(Panggilan::Nilai) = jenis {
+            return self.lewati_fungsi(&hasil_ty);
         }
         // Fungsi generik diwakili salinan yang dipanggil di sini.
         let nama = match &jenis {

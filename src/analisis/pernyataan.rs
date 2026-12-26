@@ -17,6 +17,16 @@ impl Pemeriksa<'_> {
     /// Pernyataan-pernyataan `b`, lalu nilainya bila `b` cabang `jika`/`cocok`
     /// yang dipakai sebagai nilai.
     pub(super) fn badan(&mut self, b: &Block, nilai: Option<&mut NilaiCabang>) {
+        self.isi_blok(b, |s, jatuh| {
+            if let Some(n) = nilai {
+                s.nilai_cabang(b, jatuh, n);
+            }
+        });
+    }
+
+    /// Pernyataan-pernyataan `b`, lalu `akhir`, yang diberi tahu apakah
+    /// pernyataan itu dapat selesai.
+    pub(super) fn isi_blok(&mut self, b: &Block, akhir: impl FnOnce(&mut Self, bool)) {
         let mut jatuh = self.terjangkau;
         // Efek pernyataan yang tidak terjangkau dibuang di akhir blok.
         let mut mati: Option<Tanda> = None;
@@ -31,12 +41,10 @@ impl Pemeriksa<'_> {
             self.terjangkau = simpan;
             jatuh = jatuh && alur_stmt(st).jatuh;
         }
-        if let Some(n) = nilai {
-            let simpan = std::mem::replace(&mut self.terjangkau, jatuh);
-            self.nilai_cabang(b, jatuh, n);
-            self.akhir_pernyataan();
-            self.terjangkau = simpan;
-        }
+        let simpan = std::mem::replace(&mut self.terjangkau, jatuh);
+        akhir(self, jatuh);
+        self.akhir_pernyataan();
+        self.terjangkau = simpan;
         if let Some(t) = mati {
             self.ctx.kd.kembali(&t);
         }
@@ -82,7 +90,9 @@ impl Pemeriksa<'_> {
                 } else {
                     self.larang_salin_ubah(nilai, &t_nilai);
                 }
-                if matches!(t_nilai, Ty::Ref { .. }) && !*tetap {
+                let peminjam = matches!(&t_nilai, Ty::Ref { .. })
+                    || matches!(&t_nilai, Ty::Fungsi(f) if f.pegang != Pegang::Milik);
+                if peminjam && !*tetap {
                     self.galat(
                         *span,
                         format!("variabel peminjam `{}` harus `tetap`", nama),
@@ -98,16 +108,21 @@ impl Pemeriksa<'_> {
                 let t_final = match ty {
                     Some(t) => {
                         if !diteruskan && !self.cocok(t, &t_nilai) {
-                            self.galat(
-                                nilai.span,
-                                format!(
-                                    "variabel `{}` bertipe `{}` tetapi nilai bertipe `{}`",
-                                    nama,
-                                    t.sebutan(),
-                                    t_nilai.sebutan()
-                                ),
-                                "E0303",
+                            let pesan = format!(
+                                "variabel `{}` bertipe `{}` tetapi nilai bertipe `{}`",
+                                nama,
+                                t.sebutan(),
+                                t_nilai.sebutan()
                             );
+                            match closure::fungsi_dipinjamkan(t, &t_nilai) {
+                                true => self.galat_saran(
+                                    nilai.span,
+                                    pesan,
+                                    "E0303",
+                                    "tulis tipenya `fungsi(…)` tanpa `&`: variabel ini memiliki fungsinya".into(),
+                                ),
+                                false => self.galat(nilai.span, pesan, "E0303"),
+                            }
                         }
                         t.clone()
                     }
@@ -144,7 +159,11 @@ impl Pemeriksa<'_> {
                     .tempat_tugas(target, "penugasan")
                     .map(|t| self.tembus(target, t));
                 if let Some(t) = &tempat {
-                    if !t.ubah && self.takaman == 0 && t.ty != Ty::Galat {
+                    if t.ubah {
+                        self.catat_ubah(&t.akar);
+                    }
+                    let ditangkap = self.ditangkap(&t.akar);
+                    if !t.ubah && (self.takaman == 0 || ditangkap) && t.ty != Ty::Galat {
                         let kasus = self.ctx.ikatan_kasus.get(&t.id).cloned();
                         let kasus = kasus.filter(|_| !t.lewat_ref);
                         let pesan = if kasus.is_some() {
@@ -170,7 +189,7 @@ impl Pemeriksa<'_> {
                                 }
                                 self.galat_saran(*span, pesan, "E0306", saran);
                             }
-                            None => self.galat(*span, pesan, "E0306"),
+                            None => self.galat_tetap(*span, &t.akar, pesan, "E0306"),
                         }
                     }
                     if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
@@ -195,7 +214,7 @@ impl Pemeriksa<'_> {
                     // tempat itu harus hidup selama variabel tujuannya.
                     let pemegang = tempat
                         .as_ref()
-                        .filter(|t| !t.lewat_ref)
+                        .filter(|t| !t.lewat_ref && !self.ditangkap(&t.akar))
                         .and_then(|t| Some((t.akar.clone(), self.cari(&t.akar)?.kedalaman)));
                     let terjamin = match pemegang {
                         Some((akar, batas)) => self.umur_terjamin(nilai, awal, &akar, batas),
@@ -403,11 +422,12 @@ impl Pemeriksa<'_> {
             }
             Stmt::Kembali(nilai, span) => {
                 match nilai {
+                    _ if self.kembali_bebas(nilai.as_ref(), *span) => {}
                     Some(e) => {
                         if self.ctx.hasil == Ty::Kosong {
                             self.galat(
                                 *span,
-                                format!("fungsi `{}` tidak mengembalikan nilai", self.fungsi),
+                                format!("{} tidak mengembalikan nilai", self.sebutan_fungsi()),
                                 "E0314",
                             );
                         }
@@ -437,8 +457,8 @@ impl Pemeriksa<'_> {
                             self.galat(
                                 *span,
                                 format!(
-                                    "fungsi `{}` harus mengembalikan `{}`",
-                                    self.fungsi,
+                                    "{} harus mengembalikan `{}`",
+                                    self.sebutan_fungsi(),
                                     self.ctx.hasil.sebutan()
                                 ),
                                 "E0316",
@@ -495,6 +515,9 @@ impl Pemeriksa<'_> {
                         let bawaan = self.s.panggil.get(&e.id);
                         if matches!(bawaan, Some(Panggilan::Bawaan(n)) if n == "keluarkan") {
                             let saran = "untuk membuang elemennya, pakai `d.hapus(i)`".into();
+                            self.galat_saran(e.span, pesan, "E0317", saran);
+                        } else if let (ExprKind::Var(n), Ty::Fungsi(_)) = (&e.kind, &t) {
+                            let saran = format!("untuk memanggilnya, tulis `{n}(…)`");
                             self.galat_saran(e.span, pesan, "E0317", saran);
                         } else {
                             self.galat(e.span, pesan, "E0317");

@@ -1,15 +1,16 @@
 //! Menyalin potongan pohon sintaks.
 //!
 //! Pohon sintaks sengaja tidak `Clone`: setiap ekspresi punya nomor, dan
-//! hasil analisis dicatat menurut nomor itu. Hanya dua tempat yang menyalin:
-//! tujuan `t op= v`, yang muncul dua kali di `t = t op v`, dan badan deklarasi
-//! generik, yang disalin sekali untuk setiap susunan tipe yang dipakai.
+//! hasil analisis dicatat menurut nomor itu. Hanya tiga tempat yang menyalin:
+//! tujuan `t op= v`, yang muncul dua kali di `t = t op v`, badan deklarasi
+//! generik, yang disalin sekali untuk setiap susunan tipe yang dipakai, dan
+//! `s.f` di panggilan `s.f(x)`.
 
 use super::ast::*;
 
 /// Yang berubah saat menyalin.
 pub trait Penyalin {
-    /// `jika`/`cocok` ikut disalin.
+    /// `jika`, `cocok`, dan closure ikut disalin.
     const CABANG: bool = true;
     fn nomor(&mut self, id: u32) -> u32;
     fn tipe(&mut self, t: &Ty) -> Ty;
@@ -35,10 +36,27 @@ impl Penyalin for Tujuan {
     }
 }
 
+/// Seperti [`Tujuan`], beserta cabangnya.
+struct Utuh;
+
+impl Penyalin for Utuh {
+    fn nomor(&mut self, id: u32) -> u32 {
+        id
+    }
+    fn tipe(&mut self, t: &Ty) -> Ty {
+        t.clone()
+    }
+}
+
 impl Expr {
     /// Salinan ekspresi ini dengan nomor yang sama, untuk tujuan `t op= v`.
     pub fn salin(&self) -> Expr {
         self.salin_dengan(&mut Tujuan)
+    }
+
+    /// Salinan persis ekspresi ini, yang menggantikan aslinya.
+    pub fn salin_utuh(&self) -> Expr {
+        self.salin_dengan(&mut Utuh)
     }
 
     pub fn salin_dengan<P: Penyalin>(&self, p: &mut P) -> Expr {
@@ -58,8 +76,13 @@ impl Expr {
             ExprKind::Var(n) => ExprKind::Var(n.clone()),
             ExprKind::Biner(op, a, b) => ExprKind::Biner(*op, kotak(a, p), kotak(b, p)),
             ExprKind::Uner(op, a) => ExprKind::Uner(*op, kotak(a, p)),
-            ExprKind::Panggil { nama, args } => ExprKind::Panggil {
+            ExprKind::Panggil { nama, lokal, args } => ExprKind::Panggil {
                 nama: nama.clone(),
+                lokal: lokal.clone(),
+                args: semua(args, p),
+            },
+            ExprKind::PanggilNilai { fungsi, args } => ExprKind::PanggilNilai {
+                fungsi: kotak(fungsi, p),
                 args: semua(args, p),
             },
             ExprKind::Indeks { dasar, indeks } => ExprKind::Indeks {
@@ -110,7 +133,21 @@ impl Expr {
                 nilai: kotak(nilai, p),
                 n: *n,
             },
-            ExprKind::Jika(_) | ExprKind::Cocok(_) if !P::CABANG => ExprKind::Bil(0),
+            ExprKind::Jika(_) | ExprKind::Cocok(_) | ExprKind::Closure(_) if !P::CABANG => {
+                ExprKind::Bil(0)
+            }
+            ExprKind::Closure(c) => {
+                let param = |q: &ParamClosure| ParamClosure {
+                    nama: q.nama.clone(),
+                    ty: q.ty.as_ref().map(|t| p.tipe(t)),
+                    span: q.span,
+                };
+                ExprKind::Closure(Box::new(Closure {
+                    params: c.params.iter().map(param).collect(),
+                    hasil: c.hasil.as_ref().map(|t| p.tipe(t)),
+                    badan: c.badan.salin_dengan(p),
+                }))
+            }
             ExprKind::Jika(j) => {
                 let kond = j.kond.salin_dengan(p);
                 let maka = j.maka.salin_dengan(p);

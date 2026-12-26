@@ -52,6 +52,8 @@ pub enum Ty {
         dalam: Box<Ty>,
     },
     Daftar(Box<Ty>), // Daftar<T>
+    /// Nilai fungsi: `fungsi(A, B) -> C`.
+    Fungsi(Box<TipeFungsi>),
     /// Struk atau enumerasi. Yang generik ditulis lengkap dengan isinya:
     /// `Kotak<bil>`.
     Nama(String),
@@ -62,6 +64,36 @@ pub enum Ty {
     Terap(String, Vec<Ty>),
     /// Ekspresi yang sudah dilaporkan galat, lihat [`SEBUTAN_GALAT`].
     Galat,
+}
+
+/// Cara memegang nilai fungsi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pegang {
+    /// `fungsi(…)`: memiliki yang ditangkapnya, jadi boleh disimpan dan
+    /// dikembalikan. Isinya tidak pernah berubah, dan menyalinnya murah.
+    Milik,
+    /// `&fungsi(…)`: hanya dipinjam, dan boleh membaca variabel di sekitarnya.
+    Baca,
+    /// `&ubah fungsi(…)`: hanya dipinjam, dan boleh juga mengubah variabel di
+    /// sekitarnya, jadi hanya satu yang memegangnya.
+    Ubah,
+}
+
+/// Tipe nilai fungsi. Pinjaman ke nilai fungsi yang menangkap pinjaman adalah
+/// jenis tersendiri, bukan [`Ty::Ref`]: membaca isi `&T` menyalinnya, sedangkan
+/// yang dipinjam di sini tidak boleh lolos dari panggilannya.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TipeFungsi {
+    pub pegang: Pegang,
+    pub params: Vec<Ty>,
+    pub hasil: Ty,
+}
+
+impl TipeFungsi {
+    /// Bentuknya sama, tanpa memandang cara memegangnya.
+    pub fn sebentuk(&self, lain: &TipeFungsi) -> bool {
+        self.params == lain.params && self.hasil == lain.hasil
+    }
 }
 
 /// Sebutan [`Ty::Galat`]. Pesan yang memuatnya hanya akibat dari galat lain,
@@ -92,7 +124,9 @@ impl Ty {
             | Ty::Ref { .. }
             // Irisan hanya-baca dan tidak memiliki memorinya, jadi menyalinnya
             // aman; ia juga tidak dapat lolos dari bingkai pemiliknya.
-            | Ty::Irisan(_) => true,
+            | Ty::Irisan(_)
+            // Yang memiliki tangkapannya dibagi bersama, bukan disalin.
+            | Ty::Fungsi(_) => true,
             Ty::Array(dalam, _) => dalam.boleh_salin(),
             Ty::Daftar(_) | Ty::Nama(_) | Ty::Terap(..) => false,
         }
@@ -106,6 +140,7 @@ impl Ty {
                     d.ada(f)
                 }
                 Ty::Terap(_, isi) => isi.iter().any(|t| t.ada(f)),
+                Ty::Fungsi(t) => t.params.iter().any(|t| t.ada(f)) || t.hasil.ada(f),
                 _ => false,
             }
     }
@@ -131,11 +166,25 @@ impl Ty {
             Ty::Array(t, n) => format!("[{}; {}]", t.sebutan(), n),
             Ty::Irisan(t) => format!("[{}]", t.sebutan()),
             Ty::Ref { ubah, dalam } => {
-                if *ubah {
-                    format!("&ubah {}", dalam.sebutan())
-                } else {
-                    format!("&{}", dalam.sebutan())
+                let tanda = if *ubah { "&ubah " } else { "&" };
+                match **dalam {
+                    // Pinjaman ke tempat yang berisi nilai fungsi.
+                    Ty::Fungsi(_) => format!("{tanda}({})", dalam.sebutan()),
+                    _ => format!("{tanda}{}", dalam.sebutan()),
                 }
+            }
+            Ty::Fungsi(t) => {
+                let tanda = match t.pegang {
+                    Pegang::Milik => "",
+                    Pegang::Baca => "&",
+                    Pegang::Ubah => "&ubah ",
+                };
+                let params: Vec<String> = t.params.iter().map(Ty::sebutan).collect();
+                let hasil = match t.hasil {
+                    Ty::Kosong => String::new(),
+                    _ => format!(" -> {}", t.hasil.sebutan()),
+                };
+                format!("{tanda}fungsi({}){hasil}", params.join(", "))
             }
             Ty::Daftar(t) => format!("Daftar<{}>", t.sebutan()),
             Ty::Nama(n) => n.clone(),
@@ -207,7 +256,11 @@ impl Expr {
         match &self.kind {
             // Cabangnya boleh berisi pernyataan, jadi diperlakukan seperti
             // panggilan.
-            ExprKind::Panggil { .. } | ExprKind::Jika(_) | ExprKind::Cocok(_) => false,
+            ExprKind::Panggil { .. }
+            | ExprKind::PanggilNilai { .. }
+            | ExprKind::Closure(_)
+            | ExprKind::Jika(_)
+            | ExprKind::Cocok(_) => false,
             ExprKind::Bil(_)
             | ExprKind::Huruf(_)
             | ExprKind::Pecah(_)
@@ -261,7 +314,7 @@ impl Expr {
     /// Tipenya mengikuti konteks: literal bilangan bulat atau `daftar()`.
     pub fn ikut_konteks(&self) -> bool {
         self.literal_bulat()
-            || matches!(&self.kind, ExprKind::Panggil { nama, args } if nama == "daftar" && args.is_empty())
+            || matches!(&self.kind, ExprKind::Panggil { nama, args, .. } if nama == "daftar" && args.is_empty())
     }
 
     /// Nilai cabang yang tidak menentukan tipe percabangannya.
@@ -292,7 +345,7 @@ impl Expr {
     }
 
     /// Panggil `f` untuk ekspresi ini dan semua anaknya, kecuali yang ada di
-    /// cabang `jika`/`cocok`: tiap blok cabangnya diserahkan ke `blok`.
+    /// cabang `jika`/`cocok` atau badan closure: bloknya diserahkan ke `blok`.
     /// Kedalaman ekspresi dibatasi pengurai, jadi rekursi aman.
     pub fn telusuri_dangkal<'a>(
         &'a self,
@@ -339,6 +392,11 @@ impl Expr {
             ExprKind::StrukLit { medan, .. } => {
                 medan.iter().for_each(|(_, m)| m.telusuri_dangkal(f, blok))
             }
+            ExprKind::PanggilNilai { fungsi, args } => {
+                fungsi.telusuri_dangkal(f, blok);
+                args.iter().for_each(|x| x.telusuri_dangkal(f, blok));
+            }
+            ExprKind::Closure(c) => blok(&c.badan),
             ExprKind::Jika(p) => {
                 p.kond.telusuri_dangkal(f, blok);
                 blok(&p.maka);
@@ -364,8 +422,18 @@ pub enum ExprKind {
     Uner(UnOp, Box<Expr>),
     Panggil {
         nama: String,
+        /// Nama seperti ditulis, bila di sini juga ada variabel bernama itu:
+        /// yang dipanggil variabelnya bila berisi fungsi.
+        lokal: Option<Box<str>>,
         args: Vec<Expr>,
     },
+    /// Memanggil hasil sebuah ekspresi: `d[0](x)`, `(s.f)(x)`.
+    PanggilNilai {
+        fungsi: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    /// `|a, b| a + b`.
+    Closure(Box<Closure>),
     Indeks {
         dasar: Box<Expr>,
         indeks: Box<Expr>,
@@ -408,6 +476,23 @@ pub enum ExprKind {
     Jika(Box<JikaNilai>),
     /// `cocok x { … }` yang dipakai sebagai nilai.
     Cocok(Box<CocokNilai>),
+}
+
+/// Fungsi tanpa nama yang ditulis di tempat ia dipakai.
+#[derive(Debug)]
+pub struct Closure {
+    pub params: Vec<ParamClosure>,
+    /// Tipe hasil yang ditulis sesudah `->`.
+    pub hasil: Option<Ty>,
+    /// `nilai`-nya hasil closure ini.
+    pub badan: Block,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamClosure {
+    pub nama: String,
+    pub ty: Option<Ty>,
+    pub span: Span,
 }
 
 /// `jika` sebagai nilai. Rantai `selain jika` bersarang di `lain`.
@@ -453,9 +538,9 @@ impl CocokNilai {
 #[derive(Debug, Default)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
-    /// Nilai blok: hanya ada di cabang `jika`/`cocok` yang dipakai sebagai
-    /// nilai. `None` di cabang seperti itu berarti blok tidak pernah sampai
-    /// ujung (`kembali`, `henti`, `gagal(…)`), atau galat.
+    /// Nilai blok: hanya ada di badan closure dan di cabang `jika`/`cocok`
+    /// yang dipakai sebagai nilai. `None` di cabang seperti itu berarti blok
+    /// tidak pernah sampai ujung (`kembali`, `henti`, `gagal(…)`), atau galat.
     pub nilai: Option<Box<Expr>>,
     /// Tipe nilainya bebas mengikuti cabang lain: literal bilangan bulat atau
     /// `daftar()`.

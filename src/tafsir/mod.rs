@@ -21,6 +21,7 @@ use crate::analisis::Sema;
 use crate::sintaks::ast::Prog;
 use std::ffi::OsString;
 use std::io::Write;
+use std::rc::Rc;
 
 /// Batas kedalaman panggilan fungsi penafsir.
 pub const KEDALAMAN_MAKS: usize = mesin::KEDALAMAN_MAKS;
@@ -40,7 +41,7 @@ const CADANGAN: usize = 4 << 20;
 /// program lewat `argumen()`.
 pub fn jalan(prog: &Prog, sema: &Sema, argumen: &[OsString]) -> i32 {
     dalam_utas(&|anggaran| {
-        let kode = turun::turunkan(prog, sema);
+        let kode = Rc::new(turun::turunkan(prog, sema));
         let mut m = mesin::Mesin::baru(&kode, sema, anggaran);
         m.luar = sistem::Luar::stdin().dengan_argumen(argumen);
         let hasil = m.mulai();
@@ -82,9 +83,10 @@ impl KeadaanSesi {
         cetak_terakhir: bool,
         peta_baris: &[(u32, u32)],
     ) -> i32 {
-        let kode = turun::turunkan(prog, sema);
+        let mut kode = turun::turunkan(prog, sema);
+        kode.peta_baris = peta_baris.to_vec();
+        let kode = Rc::new(kode);
         let mut m = mesin::Mesin::baru(&kode, sema, self.anggaran);
-        m.atur_peta_baris(peta_baris);
         std::mem::swap(&mut m.luar, &mut self.luar);
         let penanda = m.luar.mulai(self.bingkai.is_none());
         let hasil = m
@@ -136,7 +138,7 @@ pub fn jalan_uji(
 ) -> HasilUji {
     let hasil = std::sync::Mutex::new(None);
     dalam_utas(&|anggaran| {
-        let kode = turun::turunkan(prog, sema);
+        let kode = Rc::new(turun::turunkan(prog, sema));
         let mut m = mesin::Mesin::baru(&kode, sema, anggaran);
         m.keluar = sajian::Keluaran::tertampung();
         m.luar = sistem::Luar::tetap(masukan).dengan_argumen(argumen);

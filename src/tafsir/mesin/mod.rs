@@ -24,6 +24,7 @@ use std::cell::{Ref, RefMut};
 use std::rc::Rc;
 
 mod ekspresi;
+mod fungsi;
 mod panggilan;
 mod pernyataan;
 mod pustaka;
@@ -94,7 +95,7 @@ fn alamat_tumpukan() -> usize {
 const PESAN_PINJAM: &str = "nilai sedang dipakai di tempat lain (akses ganda)";
 
 pub(crate) struct Mesin<'a> {
-    kode: &'a Kode,
+    kode: &'a Rc<Kode>,
     sema: &'a Sema,
     jaga: bool,
     takaman: u32,
@@ -114,8 +115,6 @@ pub(crate) struct Mesin<'a> {
     dasar: usize,
     /// `cetak`/`tulis` tidak menulis apa pun (pemutaran ulang riwayat REPL).
     senyap: bool,
-    /// Rentang baris global tiap potongan masukan REPL: `(mulai, jumlah)`.
-    peta_baris: Vec<(u32, u32)>,
     /// Ke-256 byte berurutan, dibuat saat pertama diperlukan: teks satu
     /// huruf adalah potongannya, tanpa alokasi.
     huruf: Option<Teks>,
@@ -125,7 +124,7 @@ pub(crate) struct Mesin<'a> {
 
 impl<'a> Mesin<'a> {
     /// `anggaran`: byte tumpukan yang boleh dipakai mesin dari titik ini.
-    pub fn baru(kode: &'a Kode, sema: &'a Sema, anggaran: usize) -> Mesin<'a> {
+    pub fn baru(kode: &'a Rc<Kode>, sema: &'a Sema, anggaran: usize) -> Mesin<'a> {
         Mesin {
             kode,
             sema,
@@ -138,15 +137,10 @@ impl<'a> Mesin<'a> {
             bingkai: Vec::with_capacity(256),
             dasar: 0,
             senyap: false,
-            peta_baris: Vec::new(),
             huruf: None,
             keluar: Keluaran::baru(),
             luar: Luar::stdin(),
         }
-    }
-
-    pub fn atur_peta_baris(&mut self, peta: &[(u32, u32)]) {
-        self.peta_baris = peta.to_vec();
     }
 
     pub fn batasi_langkah(&mut self, langkah: u64) {
@@ -266,12 +260,12 @@ impl<'a> Mesin<'a> {
 
     /// Nomor baris lokal potongan masukan REPL yang memuat `baris` global.
     fn baris_lokal(&self, baris: u32) -> u32 {
-        for (mulai, n) in self.peta_baris.iter().rev() {
+        for (mulai, n) in self.kode.peta_baris.iter().rev() {
             if baris >= *mulai && baris < *mulai + *n {
                 return baris - *mulai + 1;
             }
         }
-        if let Some((mulai, n)) = self.peta_baris.last() {
+        if let Some((mulai, n)) = self.kode.peta_baris.last() {
             return baris
                 .saturating_sub(*mulai)
                 .saturating_add(1)
@@ -598,6 +592,7 @@ impl<'a> Mesin<'a> {
             },
             (Nilai::Log(b), _) => if *b { "benar" } else { "salah" }.into(),
             (Nilai::Bulat(n), _) => n.to_string(),
+            (Nilai::Fungsi(_), t) => t.sebutan(),
             _ => String::new(),
         })
     }

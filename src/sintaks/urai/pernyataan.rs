@@ -116,7 +116,7 @@ impl Pengurai<'_> {
         let Some(st) = st else {
             return self.eks_bil(0, sp);
         };
-        match self.jadikan_nilai(st) {
+        match self.jadikan_nilai(st, false) {
             Ok(e) => {
                 self.terlalu_tinggi(&e);
                 e
@@ -142,16 +142,20 @@ impl Pengurai<'_> {
     /// Ubah pernyataan `jika`/`cocok` menjadi ekspresi. Dikembalikan apa
     /// adanya bila tidak satu pun cabangnya berakhir dengan ekspresi. Setiap
     /// pernyataan dikunjungi paling banyak sekali, jadi biayanya linear.
-    fn jadikan_nilai(&mut self, st: Stmt) -> Result<Expr, Box<Stmt>> {
+    ///
+    /// `longgar`: di ujung badan closure, yang boleh tidak menghasilkan nilai.
+    /// `jika` tanpa `lain` di sana tetap pernyataan.
+    fn jadikan_nilai(&mut self, st: Stmt, longgar: bool) -> Result<Expr, Box<Stmt>> {
         let (kind, span) = match st {
+            Stmt::Jika { lain: None, .. } if longgar => return Err(Box::new(st)),
             Stmt::Jika {
                 kond,
                 maka,
                 lain,
                 span,
             } => {
-                let maka = self.blok_bernilai(maka);
-                let lain = lain.map(|l| self.blok_bernilai(l));
+                let maka = self.blok_bernilai(maka, longgar);
+                let lain = lain.map(|l| self.blok_bernilai(l, longgar));
                 let ada = |b: &Block| b.nilai.is_some();
                 if !ada(&maka) && !lain.as_ref().is_some_and(ada) {
                     return Err(Box::new(Stmt::Jika {
@@ -187,11 +191,11 @@ impl Pengurai<'_> {
                 let kasus: Vec<Kasus> = kasus
                     .into_iter()
                     .map(|k| Kasus {
-                        badan: self.blok_bernilai(k.badan),
+                        badan: self.blok_bernilai(k.badan, longgar),
                         ..k
                     })
                     .collect();
-                let lainnya = lainnya.map(|b| self.blok_bernilai(b));
+                let lainnya = lainnya.map(|b| self.blok_bernilai(b, longgar));
                 let c = CocokNilai {
                     nilai,
                     kasus,
@@ -219,10 +223,10 @@ impl Pengurai<'_> {
 
     /// Pisahkan nilai blok dari pernyataannya. `gagal(…)` di ujung tetap
     /// pernyataan: ia menghentikan program, jadi tidak menghasilkan nilai.
-    fn blok_bernilai(&mut self, mut b: Block) -> Block {
+    pub(super) fn blok_bernilai(&mut self, mut b: Block, longgar: bool) -> Block {
         let nilai = match b.stmts.pop() {
             Some(Stmt::Ekspresi(e)) if !e.panggil_gagal() => Ok(e),
-            Some(s @ (Stmt::Jika { .. } | Stmt::Cocok { .. })) => self.jadikan_nilai(s),
+            Some(s @ (Stmt::Jika { .. } | Stmt::Cocok { .. })) => self.jadikan_nilai(s, longgar),
             Some(s) => Err(Box::new(s)),
             None => return b,
         };
@@ -482,56 +486,60 @@ impl Pengurai<'_> {
                 None
             }
             _ => {
-                self.larang_compound += 1;
-                let e = self.ekspresi();
-                self.larang_compound -= 1;
-                // `<<=` dilex sebagai `<` `<=` (dua token); bentuk lama
-                // `<` `<` `=` tetap diterima.
-                let geser_dua = self.geser_tugas();
-                let op_tugas = if self.dua_token(&Tok::Kecil, &Tok::Kecil)
-                    && self.intip_n(2) == &Tok::Sama
-                    || self.dua_token(&Tok::Kecil, &Tok::KecilSama)
-                {
-                    Some(BinOp::GeserKiri)
-                } else if self.dua_token(&Tok::Besar, &Tok::Besar) && self.intip_n(2) == &Tok::Sama
-                    || self.dua_token(&Tok::Besar, &Tok::BesarSama)
-                {
-                    Some(BinOp::GeserKanan)
-                } else if self.dua_token(&Tok::Plus, &Tok::Sama) {
-                    Some(BinOp::Tambah)
-                } else if self.dua_token(&Tok::Minus, &Tok::Sama) {
-                    Some(BinOp::Kurang)
-                } else if self.dua_token(&Tok::Bintang, &Tok::Sama) {
-                    Some(BinOp::Kali)
-                } else if self.dua_token(&Tok::GarisMiring, &Tok::Sama) {
-                    Some(BinOp::Bagi)
-                } else if self.dua_token(&Tok::Persen, &Tok::Sama) {
-                    Some(BinOp::Sisa)
-                } else {
-                    None
-                };
-                if let Some(op) = op_tugas {
-                    self.maju();
-                    self.maju();
-                    if matches!(op, BinOp::GeserKiri | BinOp::GeserKanan) && !geser_dua {
-                        self.maju();
-                    }
-                    let nilai = self.ekspresi();
-                    self.makan(&Tok::TitikKoma);
-                    Some(self.tugas_majemuk(op, e, nilai, sp))
-                } else if self.makan(&Tok::Sama) {
-                    let nilai = self.ekspresi();
-                    self.makan(&Tok::TitikKoma);
-                    Some(Stmt::Tugas {
-                        target: e,
-                        nilai,
-                        span: sp,
-                    })
-                } else {
-                    self.makan(&Tok::TitikKoma);
-                    Some(Stmt::Ekspresi(e))
-                }
+                let s = self.ekspresi_atau_tugas();
+                self.makan(&Tok::TitikKoma);
+                Some(s)
             }
+        }
+    }
+
+    /// Ekspresi, `t = v`, atau `t op= v`, tanpa titik koma penutupnya.
+    pub(super) fn ekspresi_atau_tugas(&mut self) -> Stmt {
+        let sp = self.intip_span();
+        self.larang_compound += 1;
+        let e = self.ekspresi();
+        self.larang_compound -= 1;
+        // `<<=` dilex sebagai `<` `<=` (dua token); bentuk lama
+        // `<` `<` `=` tetap diterima.
+        let geser_dua = self.geser_tugas();
+        let op_tugas = if self.dua_token(&Tok::Kecil, &Tok::Kecil) && self.intip_n(2) == &Tok::Sama
+            || self.dua_token(&Tok::Kecil, &Tok::KecilSama)
+        {
+            Some(BinOp::GeserKiri)
+        } else if self.dua_token(&Tok::Besar, &Tok::Besar) && self.intip_n(2) == &Tok::Sama
+            || self.dua_token(&Tok::Besar, &Tok::BesarSama)
+        {
+            Some(BinOp::GeserKanan)
+        } else if self.dua_token(&Tok::Plus, &Tok::Sama) {
+            Some(BinOp::Tambah)
+        } else if self.dua_token(&Tok::Minus, &Tok::Sama) {
+            Some(BinOp::Kurang)
+        } else if self.dua_token(&Tok::Bintang, &Tok::Sama) {
+            Some(BinOp::Kali)
+        } else if self.dua_token(&Tok::GarisMiring, &Tok::Sama) {
+            Some(BinOp::Bagi)
+        } else if self.dua_token(&Tok::Persen, &Tok::Sama) {
+            Some(BinOp::Sisa)
+        } else {
+            None
+        };
+        if let Some(op) = op_tugas {
+            self.maju();
+            self.maju();
+            if matches!(op, BinOp::GeserKiri | BinOp::GeserKanan) && !geser_dua {
+                self.maju();
+            }
+            let nilai = self.ekspresi();
+            self.tugas_majemuk(op, e, nilai, sp)
+        } else if self.makan(&Tok::Sama) {
+            let nilai = self.ekspresi();
+            Stmt::Tugas {
+                target: e,
+                nilai,
+                span: sp,
+            }
+        } else {
+            Stmt::Ekspresi(e)
         }
     }
 

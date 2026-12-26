@@ -1,6 +1,5 @@
 //! Pemeriksaan ekspresi: tipe, operator, literal, proyeksi, dan pinjaman.
 
-use super::generik::urutan;
 use super::*;
 
 impl Pemeriksa<'_> {
@@ -198,7 +197,7 @@ impl Pemeriksa<'_> {
             Some(self.taksiran(&e.generik, &sendiri, harap, nilai()))
         });
         let mut pas = posisi.is_some() && tipe.len() == muatan.len();
-        for i in urutan(nilai()) {
+        for i in self.urutan(nilai()) {
             let (m, pola) = (&muatan[i], tipe.get(i));
             let (t, harap) = match (&mut tk, pola) {
                 (Some(tk), Some(p)) => {
@@ -292,6 +291,7 @@ impl Pemeriksa<'_> {
                     }
                     return self.ctx.hasil.clone();
                 }
+                self.kenali(n, e.span);
                 match self.cari(n).map(|v| (v.id, v.ty.clone(), v.dipindah)) {
                     Some((v_id, v_ty, v_dipindah)) => {
                         let konflik = if self.ctx.jangan_pindah == 0 || self.ctx.sebagai_dasar == 0
@@ -318,7 +318,10 @@ impl Pemeriksa<'_> {
                                 "E0321",
                             );
                         }
-                        if !self.s.boleh_salin(&v_ty) && self.ctx.jangan_pindah == 0 {
+                        if !self.s.boleh_salin(&v_ty)
+                            && self.ctx.jangan_pindah == 0
+                            && !self.tolak_pindah_tangkapan(e.span, n, n)
+                        {
                             if let Some(p) = self.pinjaman_aktif(v_id, n, "", false) {
                                 self.galat(
                                     e.span,
@@ -335,16 +338,24 @@ impl Pemeriksa<'_> {
                     }
                     None => {
                         if self.s.sig.contains_key(n) {
-                            self.galat(
-                                e.span,
-                                format!("`{}` adalah fungsi; panggil dengan `{}()`", n, n),
-                                "E0322",
-                            );
+                            let harap = match harap {
+                                None | Some(Ty::Param(_) | Ty::Galat) => None,
+                                Some(Ty::Fungsi(f)) => Some(HarapFungsi::dari(f)),
+                                Some(_) => {
+                                    self.galat(
+                                        e.span,
+                                        format!("`{n}` adalah fungsi; panggil dengan `{n}()`"),
+                                        "E0322",
+                                    );
+                                    return Ty::Galat;
+                                }
+                            };
+                            return self.nilai_fungsi(e, n, harap);
                         } else {
                             let saran = if self.s.ruang.modul_dikenal(self.berkas, n) {
                                 Some(format!("`{n}` adalah modul: tulis `{n}::nama`"))
                             } else if self.boleh_saran() {
-                                saran_terdekat(n, self.ctx.kd.semua_nama())
+                                saran_terdekat(n, self.semua_terlihat().into_iter())
                                     .map(|s| format!("mungkin maksud Anda `{s}`?"))
                             } else {
                                 None
@@ -389,7 +400,22 @@ impl Pemeriksa<'_> {
                     BinOp::Sama | BinOp::TidakSama => {
                         let (ta, tb) = self.dua_dibandingkan(a, b);
                         let setara = ta == tb;
-                        if !setara {
+                        if setara && self.s.memuat_fungsi(&ta) {
+                            let pesan = match ta {
+                                Ty::Fungsi(_) => "nilai fungsi tidak dapat dibandingkan".into(),
+                                _ => format!(
+                                    "`{}` memuat nilai fungsi, jadi tidak dapat dibandingkan",
+                                    ta.sebutan()
+                                ),
+                            };
+                            self.galat_saran(
+                                e.span,
+                                pesan,
+                                "E0415",
+                                "bandingkan hasil memanggilnya, atau bagian lain yang membedakannya"
+                                    .into(),
+                            );
+                        } else if !setara {
                             self.galat(
                                 e.span,
                                 format!(
@@ -519,18 +545,26 @@ impl Pemeriksa<'_> {
                     );
                 }
                 let sebutan = sebutan_tempat(&t.akar, &t.jalur);
+                if matches!(&t.ty, Ty::Fungsi(f) if f.pegang != Pegang::Milik) {
+                    self.galat_saran(
+                        e.span,
+                        format!("`{sebutan}` sendiri sudah pinjaman"),
+                        "E0370",
+                        format!("teruskan langsung: `{sebutan}`"),
+                    );
+                    return Ty::Galat;
+                }
                 if *ubah {
-                    if !t.ubah {
+                    if t.ubah {
+                        self.catat_ubah(&t.akar);
+                    } else {
                         let syarat = if t.lewat_ref {
                             format!("pinjaman `&ubah`, sedangkan `{}` pinjaman baca", t.akar)
                         } else {
                             "variabel `ubah`".to_string()
                         };
-                        self.galat(
-                            e.span,
-                            format!("`&ubah {}` memerlukan {}", sebutan, syarat),
-                            "E0332",
-                        );
+                        let pesan = format!("`&ubah {}` memerlukan {}", sebutan, syarat);
+                        self.galat_tetap(e.span, &t.akar, pesan, "E0332");
                     }
                     if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, false) {
                         self.galat(
@@ -744,9 +778,15 @@ impl Pemeriksa<'_> {
                         _ => None,
                     };
                     let elemen = lewat_elemen(dasar);
+                    let tangkapan = tempat_dasar.as_ref().filter(|_| lewat.is_none());
+                    let tangkapan = tangkapan.map(|t| t.akar.clone());
                     if elemen || lewat.is_some() && (lewat == Some(false) || jalur_medan.is_none())
                     {
                         self.tolak_pindah_isi(e, &ty_medan, lewat != Some(false));
+                    } else if tangkapan.is_some_and(|akar| {
+                        let sebutan = sebutan_tempat(&akar, jalur_medan.as_deref().unwrap_or(""));
+                        self.tolak_pindah_tangkapan(e.span, &akar, &sebutan)
+                    }) {
                     } else if let (Some(t), Some(jalur)) = (&tempat_dasar, &jalur_medan) {
                         if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, jalur, false) {
                             self.galat(
@@ -832,7 +872,7 @@ impl Pemeriksa<'_> {
                 let nilai = || medan.iter().map(|(mn, mv)| (mv, tipe_medan(mn)));
                 let sendiri = self.s.tipe_sendiri(nama, &info.generik);
                 let mut tk = sendiri.map(|t| self.taksiran(&info.generik, &t, harap, nilai()));
-                for i in urutan(nilai()) {
+                for i in self.urutan(nilai()) {
                     let (mn, mv) = &medan[i];
                     match info.indeks.get(mn) {
                         Some(i) => {
@@ -996,7 +1036,17 @@ impl Pemeriksa<'_> {
                 }
                 self.larik_literal(e, t0, *n, harap_elemen)
             }
-            ExprKind::Panggil { nama, args } => self.panggil(e, nama, args, harap),
+            ExprKind::Panggil { nama, lokal, args } => {
+                self.panggil(|s| s.panggil_dalam(e, nama, lokal.as_deref(), args, harap))
+            }
+            ExprKind::PanggilNilai { fungsi, args } => self.panggil(|s| {
+                let (t, tipe) = s.panggil_nilai(e, fungsi, args);
+                if let Some(tipe) = tipe {
+                    s.catat_dipanggil(e, None, 0, tipe);
+                }
+                t
+            }),
+            ExprKind::Closure(c) => self.closure_milik(e, c, harap),
             ExprKind::Jika(_) | ExprKind::Cocok(_) => self.percabangan_nilai(e, harap),
         }
     }

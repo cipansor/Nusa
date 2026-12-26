@@ -89,7 +89,7 @@ pub(super) fn alur_stmt(s: &Stmt) -> Alur {
 /// Alur ekspresi yang hasilnya langsung disimpan atau dikembalikan. Hanya di
 /// sana cabang `jika`/`cocok` boleh keluar lewat `kembali`, `henti`, atau
 /// `lanjut` (E0403), jadi ekspresi lain selalu jatuh ke pernyataan berikutnya.
-fn alur_nilai(e: &Expr) -> Alur {
+pub(super) fn alur_nilai(e: &Expr) -> Alur {
     match &e.kind {
         ExprKind::Jika(p) => alur_gabung(alur_blok(&p.maka), alur_blok(&p.lain)),
         ExprKind::Cocok(p) => p

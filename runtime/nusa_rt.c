@@ -306,6 +306,21 @@ void nusa_lepas_isi(void *blok, int64_t n, int64_t ukuran, void (*lepas)(void *)
     berjalan = 0;
 }
 
+/* Lingkungan closure di heap; tangkapannya menyusul. `lepas` null bila tidak
+ * ada tangkapan yang perlu dilepas. */
+typedef struct {
+    int64_t acuan;
+    void (*lepas)(void *);
+} nusa_env;
+
+/* Closure dapat menangkap closure lain, jadi pelepasannya ikut antrean. */
+void nusa_env_bebas(nusa_env *e) {
+    if (e->lepas)
+        nusa_lepas_isi(e, 1, 0, e->lepas);
+    else
+        free(e);
+}
+
 typedef struct {
     char *a, *b;
     int64_t sisa, ukuran;
@@ -359,6 +374,175 @@ int32_t nusa_teks_banding(const char *a, int64_t la, const char *b, int64_t lb) 
     int r = n ? memcmp(a, b, (size_t)n) : 0;
     if (r != 0) return (r > 0) - (r < 0);
     return (la > lb) - (la < lb);
+}
+
+/* ---- `d.urutkan()` ---- */
+
+/* 1 bila `a` harus mendahului `b`. */
+typedef int32_t (*nusa_mendahului)(void *a, void *b, void *env);
+
+#define NUSA_ELEMEN(p) (tunjuk ? *(void **)(p) : (void *)(p))
+
+/* Urutkan `n` elemen berukuran `u` di `a`, dengan `b` sebagai ruang kerja;
+ * hasilnya salah satu dari keduanya. `tunjuk`: elemennya penunjuk ke nilainya.
+ *
+ * Perbandingannya sama persis dengan `urut_gabung` di penafsir, sebab
+ * pembandingnya boleh mencetak atau menghitung. Banyaknya selalu O(n log n),
+ * dan letak yang disentuh tidak bergantung pada jawabannya: pembanding yang
+ * tidak konsisten hanya menghasilkan urutan yang aneh. */
+static inline __attribute__((always_inline)) char *nusa_urut_gabung(char *a, char *b, int64_t n,
+                                                                   size_t u, int tunjuk,
+                                                                   nusa_mendahului f, void *env) {
+    for (int64_t lebar = 1; lebar < n; lebar *= 2) {
+        for (int64_t awal = 0; awal < n; awal += 2 * lebar) {
+            int64_t tengah = awal + lebar < n ? awal + lebar : n;
+            int64_t akhir = awal + 2 * lebar < n ? awal + 2 * lebar : n;
+            char *p = a + (size_t)awal * u, *pt = a + (size_t)tengah * u;
+            char *q = pt, *qa = a + (size_t)akhir * u, *k = b + (size_t)awal * u;
+            if (q < qa && f(NUSA_ELEMEN(q), NUSA_ELEMEN(q - u), env)) {
+                while (p < pt && q < qa) {
+                    char **dari = f(NUSA_ELEMEN(q), NUSA_ELEMEN(p), env) ? &q : &p;
+                    memcpy(k, *dari, u);
+                    *dari += u;
+                    k += u;
+                }
+                memcpy(k, q, (size_t)(qa - q));
+                k += qa - q;
+                qa = pt;
+            }
+            memcpy(k, p, (size_t)(qa - p));
+        }
+        char *t = a;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+static void *nusa_ruang_kerja(int64_t n, size_t ukuran) {
+    size_t byte;
+    if (__builtin_mul_overflow((uint64_t)n, ukuran, &byte)) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    return nusa_kotak((int64_t)byte);
+}
+
+void nusa_urutkan(char *data, int64_t n, int64_t ukuran, nusa_mendahului f, void *env) {
+    if (n < 2) return;
+    size_t u = (size_t)ukuran;
+    char *b = nusa_ruang_kerja(n, u), *hasil;
+    switch (u) {
+    case 1: hasil = nusa_urut_gabung(data, b, n, 1, 0, f, env); break;
+    case 4: hasil = nusa_urut_gabung(data, b, n, 4, 0, f, env); break;
+    case 8: hasil = nusa_urut_gabung(data, b, n, 8, 0, f, env); break;
+    case 16: hasil = nusa_urut_gabung(data, b, n, 16, 0, f, env); break;
+    case 24: hasil = nusa_urut_gabung(data, b, n, 24, 0, f, env); break;
+    default: {
+        /* Elemen besar cukup dipindahkan sekali, setelah urutannya jadi. */
+        char **t = nusa_ruang_kerja(n, 2 * sizeof *t);
+        for (int64_t i = 0; i < n; i++) t[i] = data + (size_t)i * u;
+        char *urut = nusa_urut_gabung((char *)t, (char *)(t + n), n, sizeof *t, 1, f, env);
+        for (int64_t i = 0; i < n; i++) memcpy(b + (size_t)i * u, ((char **)urut)[i], u);
+        free(t);
+        hasil = b;
+    }
+    }
+    if (hasil != data) memcpy(data, hasil, (size_t)n * u);
+    free(b);
+}
+
+/* Tanpa pembanding tidak ada yang mengamati urutan perbandingannya. Pilihannya
+ * tanpa cabang, sebab pada data acak cabangnya tidak dapat ditebak. */
+#define NUSA_RUAS 12
+#define NUSA_URUT(nama, tipe, kecil)                                                 \
+    static void nama(tipe *data, int64_t n) {                                        \
+        for (int64_t awal = 0; awal < n; awal += NUSA_RUAS) {                        \
+            int64_t akhir = n - awal < NUSA_RUAS ? n : awal + NUSA_RUAS;             \
+            for (int64_t i = awal + 1; i < akhir; i++) {                             \
+                tipe x = data[i];                                                    \
+                int64_t j = i;                                                       \
+                for (; j > awal && kecil(x, data[j - 1]); j--) data[j] = data[j - 1]; \
+                data[j] = x;                                                         \
+            }                                                                        \
+        }                                                                            \
+        if (n <= NUSA_RUAS) return;                                                  \
+        tipe *b0 = nusa_ruang_kerja(n, sizeof *b0), *a = data, *b = b0;              \
+        for (int64_t lebar = NUSA_RUAS; lebar < n; lebar *= 2) {                     \
+            for (int64_t awal = 0; awal < n; awal += 2 * lebar) {                    \
+                int64_t pt = awal + lebar < n ? awal + lebar : n;                    \
+                int64_t qa = awal + 2 * lebar < n ? awal + 2 * lebar : n;            \
+                int64_t p = awal, q = pt, k = awal;                                  \
+                if (q < qa && kecil(a[q], a[q - 1])) {                               \
+                    while (p < pt && q < qa) {                                       \
+                        int dari_q = kecil(a[q], a[p]);                              \
+                        b[k++] = a[dari_q ? q : p];                                  \
+                        q += dari_q;                                                 \
+                        p += !dari_q;                                                \
+                    }                                                                \
+                    memcpy(b + k, a + q, (size_t)(qa - q) * sizeof *a);              \
+                    k += qa - q;                                                     \
+                    qa = pt;                                                         \
+                }                                                                    \
+                memcpy(b + k, a + p, (size_t)(qa - p) * sizeof *a);                  \
+            }                                                                        \
+            tipe *t = a;                                                             \
+            a = b;                                                                   \
+            b = t;                                                                   \
+        }                                                                            \
+        if (a != data) memcpy(data, a, (size_t)n * sizeof *a);                       \
+        free(b0);                                                                    \
+    }
+
+typedef struct {
+    const char *p;
+    int64_t n;
+    void *pemilik;
+} nusa_teks_urut;
+
+#define NUSA_KECIL(x, y) ((x) < (y))
+#define NUSA_TEKS_KECIL(x, y) (nusa_teks_banding((x).p, (x).n, (y).p, (y).n) < 0)
+NUSA_URUT(nusa_urut_bil, int64_t, NUSA_KECIL)
+NUSA_URUT(nusa_urut_nat, uint64_t, NUSA_KECIL)
+NUSA_URUT(nusa_urut_bil32, int32_t, NUSA_KECIL)
+NUSA_URUT(nusa_urut_pecah, double, NUSA_KECIL)
+NUSA_URUT(nusa_urut_teks, nusa_teks_urut, NUSA_TEKS_KECIL)
+
+/* `acak` membalik bit tanda untuk `bil8`, supaya urutannya seperti tak
+ * bertanda. */
+static void nusa_urut_byte(uint8_t *data, int64_t n, uint8_t acak) {
+    int64_t banyak[256] = {0};
+    for (int64_t i = 0; i < n; i++) banyak[data[i] ^ acak]++;
+    for (int b = 0; b < 256; b++) {
+        if (banyak[b]) memset(data, b ^ acak, (size_t)banyak[b]);
+        data += banyak[b];
+    }
+}
+
+static int32_t nusa_pecah_mendahului(void *a, void *b, void *env) {
+    (void)env;
+    return *(double *)a < *(double *)b;
+}
+
+/* Dari yang terkecil; `jenis` menurut `Codegen::urutkan`. */
+void nusa_urutkan_biasa(void *data, int64_t n, int32_t jenis) {
+    if (n < 2) return;
+    switch (jenis) {
+    case 0: nusa_urut_bil(data, n); break;
+    case 1: nusa_urut_nat(data, n); break;
+    case 2: nusa_urut_bil32(data, n); break;
+    case 3: nusa_urut_byte(data, n, 0x80); break;
+    case 4: nusa_urut_byte(data, n, 0); break;
+    case 5:
+        /* NaN tidak punya urutan: hasilnya harus sama dengan penafsir. */
+        for (int64_t i = 0; i < n; i++) {
+            double x = ((double *)data)[i];
+            if (x != x) {
+                nusa_urutkan(data, n, sizeof x, nusa_pecah_mendahului, NULL);
+                return;
+            }
+        }
+        nusa_urut_pecah(data, n);
+        break;
+    default: nusa_urut_teks(data, n); break;
+    }
 }
 
 void nusa_baris(void) { putchar('\n'); }

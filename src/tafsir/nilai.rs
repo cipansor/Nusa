@@ -12,6 +12,7 @@
 //! [`Wadah`] dibongkar tanpa rekursi: senarai sejuta simpul tidak menghabiskan
 //! tumpukan saat dilepas.
 
+use super::kode::Kode;
 pub(crate) use super::teks::Teks;
 use std::cell::RefCell;
 use std::ops::Deref;
@@ -24,6 +25,40 @@ pub(crate) struct Sel(Rc<RefCell<Nilai>>);
 /// Penyimpanan elemen wadah.
 #[derive(Clone)]
 pub(crate) struct Wadah(Rc<RefCell<Vec<Nilai>>>);
+
+/// Nilai fungsi: kode dan tangkapannya, yang tidak pernah berubah. Salinannya
+/// berbagi isi yang sama.
+#[derive(Clone)]
+pub(crate) struct NilaiFungsi(Rc<IsiFungsi>);
+
+pub(crate) struct IsiFungsi {
+    pub kode: Rc<Kode>,
+    pub fungsi: u32,
+    pub tangkapan: Box<[Nilai]>,
+}
+
+impl NilaiFungsi {
+    pub fn baru(kode: Rc<Kode>, fungsi: u32, tangkapan: Box<[Nilai]>) -> NilaiFungsi {
+        NilaiFungsi(Rc::new(IsiFungsi {
+            kode,
+            fungsi,
+            tangkapan,
+        }))
+    }
+
+    /// Tangkapannya, bila tidak ada pemegang lain.
+    fn sendiri(&mut self) -> Option<&mut [Nilai]> {
+        Rc::get_mut(&mut self.0).map(|f| &mut *f.tangkapan)
+    }
+}
+
+impl Deref for NilaiFungsi {
+    type Target = IsiFungsi;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 impl Sel {
     /// Isinya, bila tidak ada pemegang lain.
@@ -95,9 +130,22 @@ impl Drop for Wadah {
     }
 }
 
+impl Drop for NilaiFungsi {
+    #[inline]
+    fn drop(&mut self) {
+        // Closure dapat menangkap closure lain, sepanjang apa pun rantainya.
+        if let Some(isi) = self.sendiri() {
+            if isi.iter().any(berisi) {
+                bongkar(isi);
+            }
+        }
+    }
+}
+
 /// Nilai yang memegang nilai lain.
 fn berisi(v: &Nilai) -> bool {
     match v {
+        Nilai::Fungsi(f) => !f.tangkapan.is_empty(),
         Nilai::Varian { muatan, .. } => muatan.is_some(),
         v => bukan_skalar(v),
     }
@@ -135,6 +183,7 @@ fn keluarkan_isi(v: &mut Nilai, antre: &mut Vec<Nilai>) {
             let isi = d.sendiri().map(|v| v.as_mut_slice());
             isi.filter(|v| v.first().is_some_and(bukan_skalar))
         }
+        Nilai::Fungsi(f) => f.sendiri(),
         Nilai::Struk { medan: isi, .. }
         | Nilai::Varian {
             muatan: Some(isi), ..
@@ -184,6 +233,7 @@ pub(crate) enum Nilai {
     /// ([`crate::analisis::Sema::dikotakkan`]). Tidak pernah keluar sebagai
     /// nilai program.
     Kotak(Sel),
+    Fungsi(NilaiFungsi),
     Kosong,
 }
 

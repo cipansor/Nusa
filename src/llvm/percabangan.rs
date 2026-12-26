@@ -93,6 +93,31 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// `e` sebagai pernyataan yang tidak menghasilkan apa pun: akhir badan
+    /// closure `|x| cetak(x)`, juga bila berupa `jika` atau `cocok`.
+    pub(super) fn buang_nilai(&mut self, e: &Expr) {
+        let mulai = self.ctx.slot_pakai.len();
+        let sisa = self.ctx.sisa.len();
+        let dasar = match &e.kind {
+            ExprKind::Jika(p) => &p.kond,
+            ExprKind::Cocok(p) => &p.nilai,
+            _ => e,
+        };
+        let bahaya = self.berbahaya(dasar);
+        let bahaya = std::mem::replace(&mut self.ctx.bahaya, bahaya);
+        self.ctx.cabang_disimpan = false;
+        match &e.kind {
+            ExprKind::Jika(p) => self.jika(&p.kond, &p.maka, Some(&p.lain), None),
+            ExprKind::Cocok(p) => self.cocok(&p.nilai, &p.kasus, p.lainnya.as_ref(), None),
+            _ => {
+                self.ekspresi(e);
+            }
+        }
+        self.kuras(sisa);
+        self.ctx.bahaya = bahaya;
+        self.lepas_sementara(mulai);
+    }
+
     pub(super) fn hitung_bahaya(&mut self, e: &Expr, t: Option<&Tujuan>) {
         if t.is_some_and(|t| t.disimpan) {
             self.ctx.bahaya = self.berbahaya(e);
@@ -115,8 +140,10 @@ impl<'a> Codegen<'a> {
         for s in &b.stmts {
             self.stmt(s);
         }
-        if let (Some(n), Some(t)) = (&b.nilai, tujuan) {
-            self.isi_cabang(n, t);
+        match (&b.nilai, tujuan) {
+            (Some(n), Some(t)) => self.isi_cabang(n, t),
+            (Some(n), None) => self.buang_nilai(n),
+            (None, _) => {}
         }
         self.keluar();
         self.lepas_sementara(mulai);

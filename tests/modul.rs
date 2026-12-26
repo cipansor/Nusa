@@ -237,8 +237,8 @@ fn galat_modul_jelas_dan_tunggal() {
         ),
         (
             "impor \"a\"\nfungsi utama() { cetak(a::sama) }",
-            "E0216",
-            &["`a::sama` adalah fungsi", "`a::sama(…)`"],
+            "E0356",
+            &["tipe `fungsi() -> bil`", "panggil dengan `(…)`"],
         ),
         (
             "impor \"a\"\nfungsi utama() { cetak(a::Titik(1)) }",

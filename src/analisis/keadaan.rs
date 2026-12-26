@@ -292,6 +292,14 @@ impl Keadaan {
         self.jurnal.push(Jejak::Deklarasi { nama, lama });
     }
 
+    /// Deklarasikan `v` di lingkup terluar. Tidak dijurnal: tangkapan closure
+    /// tetap berlaku setelah cabang yang pertama kali menyebutnya selesai.
+    pub(super) fn deklarasi_dasar(&mut self, nama: String, v: Var) {
+        if let Some(l) = self.lingkup.first_mut() {
+            l.insert(nama, v);
+        }
+    }
+
     fn status(&self, l: usize, nama: &str) -> Option<Status> {
         self.lingkup.get(l)?.get(nama).map(|v| Status {
             id: v.id,

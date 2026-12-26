@@ -187,6 +187,13 @@ pub(crate) enum Konversi {
     },
 }
 
+/// Medan literal struk atau muatan varian, menurut urutan dihitungnya.
+pub(super) struct Isi {
+    pub(super) nilai: Box<[E]>,
+    /// Tempat tiap nilai, bila bukan berurutan dari nol.
+    pub(super) letak: Option<Box<[usize]>>,
+}
+
 /// Ekspresi.
 pub(crate) enum E {
     Bulat(i64),
@@ -254,13 +261,12 @@ pub(crate) enum E {
     },
     StrukLit {
         nama: Rc<str>,
-        /// Medan dalam urutan deklarasi; `None` bila tidak diberikan.
-        medan: Box<[Option<E>]>,
+        medan: Isi,
     },
     Varian {
         nama: Rc<str>,
         indeks: usize,
-        muatan: Box<[E]>,
+        muatan: Isi,
     },
     /// Muatan varian yang disimpan di kotaknya sendiri.
     Kotak(Box<E>),
@@ -273,6 +279,10 @@ pub(crate) enum E {
         /// Jumlah argumen kurang dari parameter (galat setelah evaluasi).
         kurang: bool,
     },
+    /// Closure, atau nama fungsi sebagai nilai.
+    Closure(Box<BuatClosure>),
+    /// Panggilan lewat nilai fungsi.
+    PanggilNilai(Box<PanggilNilai>),
     Bawaan(Box<Bawaan>),
     /// `jika` dan `cocok` di dalam ekspresi. Yang hasilnya langsung disimpan
     /// diturunkan menjadi pernyataan, lihat `Penurun::tanam`.
@@ -341,13 +351,36 @@ pub(crate) enum JenisP {
     Lain(Box<E>),
 }
 
-/// Argumen pemanggilan fungsi.
+pub(crate) struct BuatClosure {
+    pub fungsi: u32,
+    /// Isi slot sesudah parameter, menurut urutannya.
+    pub tangkapan: Box<[Arg]>,
+}
+
+pub(crate) struct PanggilNilai {
+    pub fungsi: E,
+    pub args: Box<[Arg]>,
+}
+
+/// Argumen pemanggilan fungsi, atau tangkapan closure.
 pub(crate) enum Arg {
     /// Parameter nilai: disalin, kecuali parameter irisan yang memandang
     /// penyimpanan pemanggil.
     Nilai { e: E, irisan: bool },
     /// Parameter rujukan: sel tempat asal dipakai bersama.
     Sel(P),
+    /// Closure dibuat setelah argumen lainnya dievaluasi.
+    Closure(BuatClosure),
+}
+
+pub(crate) enum CaraUrut {
+    /// Dari yang terkecil.
+    Biasa(JenisBanding),
+    Fungsi {
+        pembanding: E,
+        /// Elemennya dipinjamkan ke pembanding, bukan disalin.
+        rujukan: bool,
+    },
 }
 
 pub(crate) enum Bawaan {
@@ -389,6 +422,10 @@ pub(crate) enum Bawaan {
         i: E,
         j: E,
         baris: u32,
+    },
+    Urutkan {
+        sel: P,
+        cara: CaraUrut,
     },
     Gagal(E),
     Sistem {
@@ -548,4 +585,6 @@ pub(crate) struct Kode {
     pub utama: Option<u32>,
     /// Lihat [`crate::sintaks::ast::Prog::berkas`].
     pub berkas: Vec<String>,
+    /// Rentang baris global tiap potongan masukan REPL: `(mulai, jumlah)`.
+    pub peta_baris: Vec<(u32, u32)>,
 }

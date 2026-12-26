@@ -150,7 +150,7 @@ impl<'a> Codegen<'a> {
     /// Alamat tempat `e` sendiri, walau isinya sebuah pinjaman.
     fn tempat_mentah(&mut self, e: &Expr) -> String {
         match &e.kind {
-            ExprKind::Var(n) => match self.cari(n) {
+            ExprKind::Var(n) if !self.sema.fungsi_nilai.contains_key(&e.id) => match self.cari(n) {
                 Some(l) => l.ptr,
                 None => "%rusak".into(),
             },
@@ -538,6 +538,7 @@ impl<'a> Codegen<'a> {
         match t {
             Ty::Ref { ubah: true, .. } => true,
             Ty::Ref { dalam, .. } => self.dapat_mengubah(dalam),
+            Ty::Fungsi(t) => t.pegang == Pegang::Ubah,
             // Konservatif: struk dapat memuat rujukan.
             Ty::Nama(n) => self
                 .sema

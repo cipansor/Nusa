@@ -18,7 +18,7 @@ impl<'a> Codegen<'a> {
     /// Banyak skalar di dalam `ty` (jenuh, minimal 1).
     fn bobot(&self, ty: &Ty) -> u64 {
         match ty {
-            Ty::Irisan(_) => 2,
+            Ty::Irisan(_) | Ty::Fungsi(_) => 2,
             Ty::Teks | Ty::Daftar(_) => 3,
             Ty::Array(d, n) => self.bobot(d).saturating_mul(*n as u64).max(1),
             Ty::Nama(n) => {

@@ -4,14 +4,14 @@
 use super::*;
 
 /// Metode yang mengubah `Daftar<T>` penerimanya.
-const METODE_UBAH: &[&str] = &["tambah", "sisip", "hapus", "keluarkan", "tukar"];
+const METODE_UBAH: &[&str] = &["tambah", "sisip", "hapus", "keluarkan", "tukar", "urutkan"];
 
 impl Pemeriksa<'_> {
     pub(super) fn metode_ubah(&mut self, e: &Expr, args: &[Expr], nama: &str) -> Ty {
         // Banyak argumen selain penerimanya.
         let (sedikit, banyak) = match nama {
             "tambah" | "hapus" => (1, 1),
-            "keluarkan" => (0, 1),
+            "keluarkan" | "urutkan" => (0, 1),
             _ => (2, 2),
         };
         let dapat = args.len().saturating_sub(1);
@@ -48,12 +48,11 @@ impl Pemeriksa<'_> {
             Ty::Ref { ubah, .. } => *ubah,
             _ => tempat.ubah,
         };
-        if !boleh_ubah && tempat.ty != Ty::Galat {
-            self.galat(
-                args[0].span,
-                format!("metode `{}` memerlukan penerima `ubah`", nama),
-                "E0383",
-            );
+        if boleh_ubah {
+            self.catat_ubah(&tempat.akar);
+        } else if tempat.ty != Ty::Galat {
+            let pesan = format!("metode `{}` memerlukan penerima `ubah`", nama);
+            self.galat_tetap(args[0].span, &tempat.akar, pesan, "E0383");
         }
         if let Some(p) = self.pinjaman_aktif(tempat.id, &tempat.akar, &tempat.jalur, false) {
             self.galat(
@@ -110,7 +109,9 @@ impl Pemeriksa<'_> {
             }
         };
         let wadah = Some(&tempat);
-        if nama == "tambah" {
+        if nama == "urutkan" {
+            self.pembanding(e, args.get(1), &elemen);
+        } else if nama == "tambah" {
             let t1 = self.elemen_masuk(&args[1], &elemen, wadah);
             if !self.cocok(&elemen, &t1) {
                 self.galat(
@@ -169,6 +170,24 @@ impl Pemeriksa<'_> {
         }
     }
 
+    /// Argumen `d.urutkan(|a, b| …)`: benar bila `a` harus mendahului `b`.
+    /// Tanpa itu elemennya diurutkan dari yang terkecil.
+    fn pembanding(&mut self, e: &Expr, a: Option<&Expr>, elemen: &Ty) {
+        let Some(a) = a else {
+            if !self.angka(elemen) && !matches!(elemen, Ty::Teks | Ty::Huruf | Ty::Galat) {
+                let pesan = format!(
+                    "`urutkan()` tanpa pembanding hanya untuk angka, `huruf`, dan `teks`, bukan `{}`",
+                    elemen.sebutan()
+                );
+                let saran = "sebutkan urutannya, mis. `d.urutkan(|a, b| a.nilai < b.nilai)`";
+                self.galat_saran(e.span, pesan, "E0416", saran.into());
+            }
+            return;
+        };
+        let t = Ty::Fungsi(Box::new(self.s.tipe_pembanding(elemen)));
+        self.argumen_semua("urutkan", std::slice::from_ref(a), &[t], &Ty::Kosong);
+    }
+
     /// Tempat wadah pada argumen pertama `tambah(&ubah d, x)`.
     fn tempat_wadah(&mut self, a: &Expr) -> Option<Tempat> {
         match &a.kind {
@@ -190,7 +209,10 @@ impl Pemeriksa<'_> {
         if !mengandung_pinjaman(elemen) {
             return t;
         }
-        let langsung = wadah.filter(|w| !w.lewat_ref && !matches!(w.ty, Ty::Ref { .. }));
+        // Umur wadah di luar closure tidak terlihat dari dalamnya.
+        let langsung = wadah.filter(|w| {
+            !w.lewat_ref && !matches!(w.ty, Ty::Ref { .. }) && !self.ditangkap(&w.akar)
+        });
         let Some((akar, batas)) =
             langsung.and_then(|w| Some((w.akar.clone(), self.cari(&w.akar)?.kedalaman)))
         else {
@@ -273,16 +295,12 @@ impl Pemeriksa<'_> {
     /// * Fungsi tidak pernah mengembalikan pinjaman, sehingga pinjaman
     ///   sementara milik argumen berakhir bersama panggilannya
     ///   (`cetak(f(&ubah d), panjang(d))` sah).
-    pub(super) fn panggil(
-        &mut self,
-        e: &Expr,
-        nama: &str,
-        args: &[Expr],
-        harap: Option<&Ty>,
-    ) -> Ty {
+    /// * Closure yang ditulis sebagai argumen boleh meminjam variabel di
+    ///   sekitarnya karena alasan yang sama.
+    pub(super) fn panggil(&mut self, isi: impl FnOnce(&mut Self) -> Ty) -> Ty {
         let awal = self.ctx.kd.posisi_jurnal();
         let fase = self.ctx.dua_fase.len();
-        let t = self.panggil_dalam(e, nama, args, harap);
+        let t = isi(self);
         let pesanan: Vec<_> = self.ctx.dua_fase.drain(fase..).collect();
         for (id, pos, span, akar) in &pesanan {
             // Pesanan lain atas variabel yang sama sudah dilaporkan saat
@@ -324,7 +342,9 @@ impl Pemeriksa<'_> {
     /// `h(&r, r)` tidak membuat dua jalan ke data yang sama, terutama irisan
     /// yang menunjuk ke isi daftar yang sedang dapat ditumbuhkan.
     pub(super) fn pinjam_ulang_argumen(&mut self, a: &Expr, t: &Ty, p: &Ty) {
-        if !mengandung_ref_ubah(t) || matches!(a.kind, ExprKind::Alamat { .. }) {
+        if !mengandung_ref_ubah(t)
+            || matches!(a.kind, ExprKind::Alamat { .. } | ExprKind::Closure(_))
+        {
             return;
         }
         let Some(tp) = self.tempat(a) else {
@@ -336,6 +356,9 @@ impl Pemeriksa<'_> {
             return;
         };
         let eksklusif = mengandung_ref_ubah(p);
+        if eksklusif {
+            self.catat_ubah(&tp.akar);
+        }
         if let Some(lain) = self.pinjaman_aktif(tp.id, &tp.akar, &tp.jalur, !eksklusif) {
             let (bentuk, kode) = if eksklusif {
                 ("&ubah", "E0333")
@@ -543,7 +566,7 @@ impl Pemeriksa<'_> {
 
     /// Periksa argumen panggilan yang sudah ditolak. Tidak ada yang berpindah,
     /// supaya kesalahannya tidak merembet ke pemakaian berikutnya.
-    fn buang(&mut self, args: &[Expr]) {
+    pub(super) fn buang(&mut self, args: &[Expr]) {
         self.ctx.jangan_pindah += 1;
         for a in args {
             self.eks(a, Some(&Ty::Galat));
@@ -574,7 +597,11 @@ impl Pemeriksa<'_> {
                 "E0355",
             );
         }
-        if self.cocok(p, t) || pinjaman_jadi_irisan(p, t) || diteruskan_sebagai_baca(a, p, t) {
+        if self.cocok(p, t)
+            || pinjaman_jadi_irisan(p, t)
+            || diteruskan_sebagai_baca(a, p, t)
+            || closure::fungsi_dipinjamkan(p, t)
+        {
             return;
         }
         let pesan = format!(
@@ -585,6 +612,22 @@ impl Pemeriksa<'_> {
             p.sebutan()
         );
         match (p, t) {
+            (Ty::Fungsi(x), Ty::Fungsi(y)) if x.sebentuk(y) => self.galat_saran(
+                a.span,
+                pesan,
+                "E0355",
+                match x.pegang {
+                    Pegang::Milik => "fungsi ini hanya dipinjam; terima juga sebagai `fungsi(…)` tanpa `&`, atau ubah parameter tujuannya menjadi `&fungsi(…)`",
+                    _ => "fungsi ini dapat mengubah variabel lain; parameter tujuannya harus `&ubah fungsi(…)`",
+                }
+                .into(),
+            ),
+            (Ty::Fungsi(x), Ty::Ref { dalam, .. })
+                if matches!(&**dalam, Ty::Fungsi(y) if x.sebentuk(y)) =>
+            {
+                let saran = "tulis nama fungsinya saja, tanpa `&`".into();
+                self.galat_saran(a.span, pesan, "E0355", saran)
+            }
             (Ty::Irisan(x), Ty::Daftar(y)) if x == y => self.galat_saran(
                 a.span,
                 pesan,
@@ -601,10 +644,30 @@ impl Pemeriksa<'_> {
         }
     }
 
+    /// Periksa argumen `nama(args)` untuk parameter bertipe `params`, menurut
+    /// urutan mengevaluasinya. Banyaknya sudah diperiksa.
+    pub(super) fn argumen_semua(&mut self, nama: &str, args: &[Expr], params: &[Ty], hasil: &Ty) {
+        for i in urutan_nilai(args) {
+            let a = &args[i];
+            match params.get(i) {
+                Some(p) => {
+                    let simpan = std::mem::take(&mut self.ctx.jangan_pindah);
+                    let t = self.eks_argumen(a, p);
+                    self.ctx.jangan_pindah = simpan;
+                    self.argumen_masuk(nama, i, a, &t, p, hasil);
+                }
+                None => {
+                    self.eks(a, None);
+                }
+            }
+        }
+    }
+
     pub(super) fn panggil_dalam(
         &mut self,
         e: &Expr,
         nama_awal: &str,
+        lokal: Option<&str>,
         args: &[Expr],
         harap: Option<&Ty>,
     ) -> Ty {
@@ -612,6 +675,12 @@ impl Pemeriksa<'_> {
         let metode = nama.starts_with("__metode__");
         if metode {
             nama = nama.trim_start_matches("__metode__").to_string();
+        }
+        if metode || lokal.is_some() {
+            let medan = metode.then_some(nama.as_str());
+            if let Some(t) = self.panggil_lokal(e, lokal, medan, args) {
+                return t;
+            }
         }
         nama = bawaan_kanonik(&nama).to_string();
         if metode {
@@ -625,7 +694,7 @@ impl Pemeriksa<'_> {
         if metode && !nama_bawaan(&nama) {
             // `geometri.luas(x)`: titik hanya untuk metode sebuah nilai.
             if let Some(ExprKind::Var(m)) = args.first().map(|a| &a.kind) {
-                if self.cari(m).is_none() && self.s.ruang.modul_dikenal(self.berkas, m) {
+                if self.tipe_terlihat(m).is_none() && self.s.ruang.modul_dikenal(self.berkas, m) {
                     let pesan = format!("`{m}` adalah modul, bukan nilai");
                     let saran =
                         format!("titik hanya untuk metode sebuah nilai; tulis `{m}::{nama}(…)`");
@@ -641,6 +710,15 @@ impl Pemeriksa<'_> {
                     .chain(Pustaka::SEMUA.into_iter().map(Pustaka::nama))
             };
             let pesan = format!("tipe tidak punya metode `{}`", nama);
+            // `buat().f(x)` dengan `f` medan berisi fungsi.
+            self.buang(args);
+            let penerima = args.first().and_then(|a| self.s.tipe.get(&a.id));
+            let medan = penerima.and_then(|t| self.s.tipe_medan(t, &nama));
+            if matches!(medan, Some(Ty::Fungsi(_))) {
+                let saran = format!("untuk memanggil fungsi di medannya, tulis `(….{nama})(…)`");
+                self.galat_saran(e.span, pesan, "E0352", saran);
+                return Ty::Galat;
+            }
             let saran = self
                 .boleh_saran()
                 .then(|| saran_terdekat(&nama, semua()))
@@ -653,17 +731,25 @@ impl Pemeriksa<'_> {
                 ),
             };
             self.galat_saran(e.span, pesan, "E0352", saran);
-            self.buang(args);
             return Ty::Galat;
         }
         if !nama_bawaan(&nama) {
             let sig = match self.s.sig.get(&nama).cloned() {
                 Some(s) => s,
+                None if lokal.is_some_and(|n| self.tipe_terlihat(n).is_some()) => {
+                    let n = lokal.unwrap_or_default();
+                    let t = self.tipe_terlihat(n).map(Ty::sebutan).unwrap_or_default();
+                    let pesan = format!("`{n}` bertipe `{t}`, bukan fungsi");
+                    self.galat(e.span, pesan, "E0110");
+                    self.buang(args);
+                    return Ty::Galat;
+                }
                 None => {
                     let pustaka = Pustaka::dari_nama(&nama).map(Pustaka::contoh);
                     let daftar = match nama.as_str() {
                         "keluarkan" => Some("d.keluarkan(i)"),
                         "tukar" => Some("d.tukar(i, j)"),
+                        "urutkan" => Some("d.urutkan()"),
                         _ => None,
                     };
                     let contoh = pustaka.or(daftar.map(String::from));
@@ -721,20 +807,7 @@ impl Pemeriksa<'_> {
                 self.buang(args);
                 return Ty::Galat;
             }
-            for (i, a) in args.iter().enumerate() {
-                match sig.params.get(i) {
-                    Some(p) => {
-                        let simpan = self.ctx.jangan_pindah;
-                        self.ctx.jangan_pindah = 0;
-                        let t = self.eks(a, Some(p));
-                        self.ctx.jangan_pindah = simpan;
-                        self.argumen_masuk(&nama, i, a, &t, p, &sig.hasil);
-                    }
-                    None => {
-                        self.eks(a, None);
-                    }
-                }
-            }
+            self.argumen_semua(&nama, args, &sig.params, &sig.hasil);
             if !self.probe_pindah {
                 self.s.panggil.insert(e.id, Panggilan::Fungsi(nama));
             }
@@ -769,11 +842,15 @@ impl Pemeriksa<'_> {
                                 | Ty::Huruf
                         )
                     {
-                        self.galat(
-                            a.span,
-                            format!("`{}` tidak dapat mencetak tipe `{}`", nama, t.sebutan()),
-                            "E0356",
-                        );
+                        let pesan =
+                            format!("`{}` tidak dapat mencetak tipe `{}`", nama, t.sebutan());
+                        match t {
+                            Ty::Fungsi(_) => {
+                                let saran = "yang dapat dicetak hasilnya: panggil dengan `(…)`";
+                                self.galat_saran(a.span, pesan, "E0356", saran.into());
+                            }
+                            _ => self.galat(a.span, pesan, "E0356"),
+                        }
                     }
                 }
                 Ty::Kosong

@@ -28,7 +28,7 @@ impl Sema {
         match t {
             Ty::Bil8 | Ty::Nat8 | Ty::Huruf | Ty::Log => (1, 1),
             Ty::Bil32 => (4, 4),
-            Ty::Irisan(_) => (16, 8),
+            Ty::Irisan(_) | Ty::Fungsi(_) => (16, 8),
             Ty::Teks | Ty::Daftar(_) => (24, 8),
             Ty::Kosong | Ty::Galat => (0, 1),
             Ty::Bil | Ty::Nat | Ty::Pecah | Ty::Ref { .. } | Ty::Param(_) | Ty::Terap(..) => (8, 8),
@@ -492,18 +492,44 @@ impl Sema {
                 )
             })
         };
+        let fungsi = |d: &Ty| {
+            let dipinjam = matches!(d, Ty::Fungsi(f) if f.pegang != Pegang::Milik);
+            dipinjam.then(|| {
+                "fungsi yang dipinjam hanya dapat menjadi parameter; tulis `fungsi(…)` tanpa `&` untuk menyimpannya"
+                    .to_string()
+            })
+        };
         match t {
             Ty::Array(d, _) => self
                 .alasan_tipe(d)
+                .or_else(|| fungsi(d))
                 .or_else(|| pinjaman(d))
                 .or_else(|| self.alasan_ukuran(t)),
-            Ty::Irisan(d) => self.alasan_tipe(d).or_else(|| pinjaman(d)),
+            Ty::Irisan(d) => {
+                let alasan = self.alasan_tipe(d).or_else(|| fungsi(d));
+                alasan.or_else(|| pinjaman(d))
+            }
             Ty::Ref { dalam, .. } if matches!(**dalam, Ty::Ref { .. }) => Some(
                 "pinjaman atas pinjaman tidak diperlukan: `&` pada sebuah pinjaman meminjam isinya"
                     .into(),
             ),
-            Ty::Ref { dalam, .. } => self.alasan_tipe(dalam),
-            Ty::Daftar(d) => self.alasan_tipe(d).or_else(|| {
+            Ty::Ref { dalam, .. } => self.alasan_tipe(dalam).or_else(|| fungsi(dalam)),
+            Ty::Fungsi(f) => {
+                let isi = f.params.iter().chain([&f.hasil]);
+                isi.into_iter().find_map(|t| self.alasan_tipe(t)).or_else(|| {
+                    if f.params.contains(&Ty::Kosong) {
+                        Some("parameternya tidak boleh `kosong`; fungsi tanpa parameter ditulis `fungsi()`".into())
+                    } else if mengandung_pinjaman(&f.hasil) {
+                        Some(format!(
+                            "hasilnya `{}` hanya meminjam, dan yang dipinjam dapat berakhir lebih dulu",
+                            f.hasil.sebutan()
+                        ))
+                    } else {
+                        None
+                    }
+                })
+            }
+            Ty::Daftar(d) => self.alasan_tipe(d).or_else(|| fungsi(d)).or_else(|| {
                 if mengandung_irisan(d) {
                     Some("`Daftar<T>` tidak boleh berisi irisan: irisan tidak boleh hidup lebih lama dari pemiliknya".into())
                 } else if mengandung_ref_ubah(d) {
@@ -601,23 +627,7 @@ impl Sema {
         boleh_takaman: bool,
         izinkan_ekspresi: bool,
     ) {
-        let mut ctx = FungsiCtx {
-            hasil: f.hasil.clone(),
-            kd: Keadaan::baru(),
-            id_berikut: 0,
-            jangan_pindah: 0,
-            sebagai_dasar: 0,
-            dalam_selama: 0,
-            dalam_jamin: false,
-            dalam_kontrak: false,
-            keluar_loop: Vec::new(),
-            disimpan: None,
-            kosong: Vec::new(),
-            ada_terpindah: false,
-            ikatan_kasus: HashMap::new(),
-            dua_fase: Vec::new(),
-            jumlah_param: f.params.len() as u64,
-        };
+        let mut ctx = FungsiCtx::baru(f.hasil.clone(), f.params.len() as u64);
         for p in &f.params {
             ctx.id_berikut += 1;
             ctx.kd.deklarasi(
@@ -696,6 +706,7 @@ pub(super) fn nama_tipe(t: &Ty) -> Option<&str> {
 pub(super) fn mengandung_ref_ubah(t: &Ty) -> bool {
     match t {
         Ty::Ref { ubah: true, .. } => true,
+        Ty::Fungsi(t) => t.pegang == Pegang::Ubah,
         Ty::Array(d, _) => mengandung_ref_ubah(d),
         Ty::Terap(_, isi) => isi.iter().any(mengandung_ref_ubah),
         _ => false,
@@ -711,13 +722,14 @@ pub(super) fn mengandung_irisan(t: &Ty) -> bool {
     }
 }
 
-/// Nilai yang menunjuk ke memori milik pihak lain: pinjaman `&`/`&ubah`
-/// dan irisan `[T]`. Nilai seperti ini tidak boleh hidup lebih lama dari
+/// Nilai yang menunjuk ke memori milik pihak lain: pinjaman `&`/`&ubah`,
+/// irisan `[T]`, dan fungsi yang dipinjam. Nilai seperti ini tidak boleh hidup lebih lama dari
 /// pemiliknya, jadi tidak boleh disimpan di medan struk atau dikembalikan
 /// (kecuali parameter irisan yang diteruskan kembali).
 pub(super) fn mengandung_pinjaman(t: &Ty) -> bool {
     match t {
         Ty::Ref { .. } | Ty::Irisan(_) => true,
+        Ty::Fungsi(t) => t.pegang != Pegang::Milik,
         Ty::Array(d, _) | Ty::Daftar(d) => mengandung_pinjaman(d),
         Ty::Terap(_, isi) => isi.iter().any(mengandung_pinjaman),
         _ => false,

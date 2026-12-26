@@ -579,8 +579,31 @@ fn dalamnya(t: &Ty) -> usize {
         Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => {
             1 + dalamnya(d)
         }
+        Ty::Fungsi(t) => {
+            let params = t.params.iter().map(dalamnya).max();
+            1 + params.unwrap_or(0).max(dalamnya(&t.hasil))
+        }
         _ => 0,
     }
+}
+
+/// `&F` dengan `F` sebuah alias untuk tipe fungsi berarti `&fungsi(…)`, sama
+/// seperti bila isinya ditulis langsung.
+fn rujuk_alias(t: &mut Ty) {
+    if let Ty::Ref { ubah, dalam } = t {
+        if let Ty::Fungsi(f) = &mut **dalam {
+            if f.pegang == Pegang::Milik {
+                f.pegang = if *ubah { Pegang::Ubah } else { Pegang::Baca };
+                *t = std::mem::replace(dalam, Ty::Kosong);
+            }
+        }
+    }
+}
+
+/// Tipe fungsi boleh menyebut tipe yang sama berkali-kali, jadi lewat alias
+/// panjangnya dapat berlipat ganda di setiap tingkat.
+fn terlalu_panjang(t: &Ty) -> bool {
+    matches!(t, Ty::Fungsi(_)) && t.sebutan().len() > NAMA_TERAP_MAKS
 }
 
 /// Lapisan tipe terbanyak yang boleh terkumpul lewat alias.
@@ -613,8 +636,23 @@ impl Gudang {
     /// Ganti alias bernomor di `t` dengan tipe yang dirujuknya.
     fn isi_alias(&mut self, t: &mut Ty, tipe: &[Ty]) -> bool {
         match t {
-            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => {
-                self.isi_alias(d, tipe)
+            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => self.isi_alias(d, tipe),
+            Ty::Ref { dalam: d, .. } => {
+                let alias = matches!(**d, Ty::Param(_));
+                let muat = self.isi_alias(d, tipe);
+                if alias {
+                    rujuk_alias(t);
+                }
+                muat
+            }
+            Ty::Fungsi(f) => {
+                let mut muat = f.params.iter_mut().all(|t| self.isi_alias(t, tipe));
+                muat &= self.isi_alias(&mut f.hasil, tipe);
+                if muat && terlalu_panjang(t) {
+                    *t = Ty::Galat;
+                    return false;
+                }
+                muat
             }
             Ty::Param(k) => {
                 *t = k.parse().map_or(Ty::Bil, |k: usize| tipe[k].clone());
@@ -727,6 +765,11 @@ struct Penyelesai<'a> {
     /// Hasil pencarian per nama, sehingga setiap nama yang salah dilaporkan
     /// sekali saja per berkas.
     memo: [HashMap<String, Option<Rujukan>>; 2],
+    /// Nama yang bukan fungsi, dari [`Penyelesai::fungsi_dikenal`].
+    bukan_fungsi: HashSet<String>,
+    /// Banyaknya variabel yang terlihat per nama, dan urutan deklarasinya.
+    lokal: HashMap<String, u32>,
+    urut_lokal: Vec<String>,
 }
 
 /// Galat yang masih diberi saran nama terdekat: mencarinya menelusuri semua
@@ -750,7 +793,51 @@ impl<'a> Penyelesai<'a> {
             gudang,
             diag,
             memo: Default::default(),
+            bukan_fungsi: HashSet::new(),
+            lokal: HashMap::new(),
+            urut_lokal: Vec::new(),
         }
+    }
+
+    /// Variabel `nama` terlihat sampai [`Self::tutup`].
+    fn kenalkan(&mut self, nama: &str) {
+        *self.lokal.entry(nama.to_string()).or_default() += 1;
+        self.urut_lokal.push(nama.to_string());
+    }
+
+    /// Akhiri semua variabel yang diperkenalkan sejak banyaknya `awal`.
+    fn tutup(&mut self, awal: usize) {
+        for nama in self.urut_lokal.drain(awal..) {
+            if let Some(n) = self.lokal.get_mut(&nama) {
+                *n -= 1;
+            }
+        }
+    }
+
+    fn ada_lokal(&self, nama: &str) -> bool {
+        self.lokal.get(nama).is_some_and(|n| *n > 0)
+    }
+
+    /// `nama` terlihat sebagai fungsi di berkas ini. Tidak melaporkan apa pun.
+    fn fungsi_dikenal(&mut self, nama: &str) -> bool {
+        if let Some(r) = self.memo[Ranah::Fungsi as usize].get(nama) {
+            return r.is_some();
+        }
+        if self.bukan_fungsi.contains(nama) {
+            return false;
+        }
+        let dikenal = !matches!(self.ruang.cari(self.m, Ranah::Fungsi, nama), Cari::Tidak);
+        if !dikenal {
+            self.bukan_fungsi.insert(nama.to_string());
+        }
+        dikenal
+    }
+
+    /// `m::f` tanpa kurung: fungsi milik sebuah modul sebagai nilai.
+    fn fungsi_modul(&self, modul: &str, nama: &str) -> Option<String> {
+        let t = (*self.ruang.lingkup[self.m].modul.get(modul)?)?;
+        let ada = self.ruang.isi[t].punya(Ranah::Fungsi, nama) && !self.punya_varian(modul);
+        ada.then(|| self.ruang.dalam(t, nama))
     }
 
     fn galat(&mut self, span: Span, pesan: String, kode: &str, saran: Option<String>) {
@@ -918,8 +1005,21 @@ impl<'a> Penyelesai<'a> {
     // Tanpa `_`: tipe baru yang lupa ditelusuri menjadi galat kompilasi.
     fn tipe(&mut self, t: &mut Ty, span: Span) {
         match t {
-            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => {
-                self.tipe(d, span)
+            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => self.tipe(d, span),
+            Ty::Ref { dalam: d, .. } => {
+                let alias = matches!(**d, Ty::Nama(_));
+                self.tipe(d, span);
+                if alias {
+                    rujuk_alias(t);
+                }
+            }
+            Ty::Fungsi(f) => {
+                f.params.iter_mut().for_each(|t| self.tipe(t, span));
+                self.tipe(&mut f.hasil, span);
+                if terlalu_panjang(t) {
+                    self.galat(span, pesan_panjang("tipe `fungsi(…)`"), "E0408", None);
+                    *t = Ty::Galat;
+                }
             }
             Ty::Nama(n) => {
                 let n = std::mem::take(n);
@@ -1081,32 +1181,55 @@ impl<'a> Penyelesai<'a> {
                 self.tipe(&mut p.ty, p.span);
             }
             self.tipe(&mut f.hasil, f.span);
-            for e in f.perlu.iter_mut().chain(&mut f.jamin) {
+            f.params.iter().for_each(|p| self.kenalkan(&p.nama));
+            for e in &mut f.perlu {
                 self.ekspresi(e);
             }
+            let awal = self.urut_lokal.len();
+            self.kenalkan("hasil");
+            for e in &mut f.jamin {
+                self.ekspresi(e);
+            }
+            self.tutup(awal);
             self.blok(&mut f.badan);
+            self.tutup(0);
         }
     }
 
     // Tanpa `_`: simpul baru yang lupa ditelusuri menjadi galat kompilasi.
     fn blok(&mut self, b: &mut Block) {
+        let awal = self.urut_lokal.len();
         for s in &mut b.stmts {
             self.pernyataan(s);
         }
         if let Some(n) = &mut b.nilai {
             self.ekspresi(n);
         }
+        self.tutup(awal);
+    }
+
+    /// Badan loop dengan variabelnya.
+    fn badan_loop(&mut self, nama: &str, badan: &mut Block) {
+        let awal = self.urut_lokal.len();
+        self.kenalkan(nama);
+        self.blok(badan);
+        self.tutup(awal);
     }
 
     fn pernyataan(&mut self, s: &mut Stmt) {
         match s {
             Stmt::Ikat {
-                ty, nilai, span, ..
+                nama,
+                ty,
+                nilai,
+                span,
+                ..
             } => {
                 if let Some(t) = ty {
                     self.tipe(t, *span);
                 }
                 self.ekspresi(nilai);
+                self.kenalkan(nama);
             }
             Stmt::Tugas { target, nilai, .. } => {
                 self.ekspresi(target);
@@ -1134,6 +1257,7 @@ impl<'a> Penyelesai<'a> {
                 self.blok(badan);
             }
             Stmt::UntukRentang {
+                nama,
                 dari,
                 sampai,
                 badan,
@@ -1141,11 +1265,13 @@ impl<'a> Penyelesai<'a> {
             } => {
                 self.ekspresi(dari);
                 self.ekspresi(sampai);
-                self.blok(badan);
+                self.badan_loop(nama, badan);
             }
-            Stmt::UntukIsi { wadah, badan, .. } => {
+            Stmt::UntukIsi {
+                nama, wadah, badan, ..
+            } => {
                 self.ekspresi(wadah);
-                self.blok(badan);
+                self.badan_loop(nama, badan);
             }
             Stmt::Tegas { kond, pesan, .. } => {
                 self.ekspresi(kond);
@@ -1168,8 +1294,10 @@ impl<'a> Penyelesai<'a> {
     fn cocok(&mut self, nilai: &mut Expr, kasus: &mut [Kasus], lainnya: &mut Option<Block>) {
         self.ekspresi(nilai);
         for k in kasus {
+            let awal = self.urut_lokal.len();
             self.pola(&mut k.pola);
             self.blok(&mut k.badan);
+            self.tutup(awal);
         }
         if let Some(b) = lainnya {
             self.blok(b);
@@ -1190,8 +1318,9 @@ impl<'a> Penyelesai<'a> {
                     self.pola(p);
                 }
             }
+            // Mungkin nama varian; pemeriksa yang membedakannya.
+            JenisPola::Nama(n) => self.kenalkan(n),
             JenisPola::Abai
-            | JenisPola::Nama(_)
             | JenisPola::Bulat(_)
             | JenisPola::Huruf(_)
             | JenisPola::Log(_)
@@ -1202,7 +1331,7 @@ impl<'a> Penyelesai<'a> {
     fn ekspresi(&mut self, e: &mut Expr) {
         let span = e.span;
         match &mut e.kind {
-            ExprKind::Panggil { nama, args } => {
+            ExprKind::Panggil { nama, lokal, args } => {
                 for a in args.iter_mut() {
                     self.ekspresi(a);
                 }
@@ -1219,8 +1348,33 @@ impl<'a> Penyelesai<'a> {
                         muatan,
                     };
                 } else if !nama.starts_with("__metode__") {
-                    self.fungsi(nama, span);
+                    if self.ada_lokal(nama) {
+                        *lokal = Some(nama.as_str().into());
+                    }
+                    if lokal.is_none() || self.fungsi_dikenal(nama) {
+                        self.fungsi(nama, span);
+                    }
                 }
+            }
+            ExprKind::PanggilNilai { fungsi, args } => {
+                self.ekspresi(fungsi);
+                for a in args {
+                    self.ekspresi(a);
+                }
+            }
+            ExprKind::Closure(c) => {
+                let awal = self.urut_lokal.len();
+                for p in &mut c.params {
+                    if let Some(t) = &mut p.ty {
+                        self.tipe(t, p.span);
+                    }
+                }
+                if let Some(t) = &mut c.hasil {
+                    self.tipe(t, span);
+                }
+                c.params.iter().for_each(|p| self.kenalkan(&p.nama));
+                self.blok(&mut c.badan);
+                self.tutup(awal);
             }
             ExprKind::StrukLit { nama, medan } => {
                 self.tipe_bernama(nama, span);
@@ -1233,6 +1387,12 @@ impl<'a> Penyelesai<'a> {
                 varian,
                 muatan,
             } => {
+                if muatan.is_empty() {
+                    if let Some(f) = self.fungsi_modul(enumerasi, varian) {
+                        e.kind = ExprKind::Var(f);
+                        return;
+                    }
+                }
                 self.enumerasi(enumerasi, varian, span);
                 for m in muatan {
                     self.ekspresi(m);
@@ -1276,8 +1436,13 @@ impl<'a> Penyelesai<'a> {
                 self.blok(&mut p.lain);
             }
             ExprKind::Cocok(p) => self.cocok(&mut p.nilai, &mut p.kasus, &mut p.lainnya),
-            ExprKind::Var(_)
-            | ExprKind::Bil(_)
+            // Nama fungsi yang tidak dipanggil adalah nilai fungsinya.
+            ExprKind::Var(nama) => {
+                if !self.ada_lokal(nama) && self.fungsi_dikenal(nama) {
+                    self.fungsi(nama, span);
+                }
+            }
+            ExprKind::Bil(_)
             | ExprKind::Huruf(_)
             | ExprKind::Pecah(_)
             | ExprKind::Teks(_)

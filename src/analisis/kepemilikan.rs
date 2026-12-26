@@ -55,6 +55,9 @@ impl Pemeriksa<'_> {
             return;
         };
         let sebutan = sebutan_tempat(&t.akar, &t.jalur);
+        if !t.lewat_ref && self.tolak_pindah_tangkapan(e.span, &t.akar, &sebutan) {
+            return;
+        }
         let elemen = t.jalur.contains('[');
         if elemen || t.lewat_ref && !t.ubah {
             let dari = if elemen {
@@ -108,6 +111,7 @@ impl Pemeriksa<'_> {
             );
         }
         self.tandai_pindah(n, "", e.span);
+        self.catat_ubah(n);
         self.catat_kosong(n, e.span);
         if !self.probe_pindah {
             self.s.pindah.insert(e.id);
@@ -475,6 +479,7 @@ impl Pemeriksa<'_> {
     pub(super) fn tempat(&mut self, e: &Expr) -> Option<Tempat> {
         match &e.kind {
             ExprKind::Var(n) => {
+                self.kenali(n, e.span);
                 let v = self.cari(n)?;
                 let (id, ty, ubah) = (v.id, v.ty.clone(), v.ubah);
                 self.catat_tipe(e.id, ty.clone());

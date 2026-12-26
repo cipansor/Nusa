@@ -44,6 +44,19 @@ pub(super) struct NilaiCabang {
     disimpan: bool,
     /// REPL hanya menampilkan hasilnya: kepemilikannya tidak berpindah.
     lihat: bool,
+    /// Di ujung badan closure: cabangnya boleh tidak menghasilkan nilai.
+    boleh_kosong: bool,
+}
+
+impl NilaiCabang {
+    /// Cabang tanpa nilai diterima, bila cabang lain juga begitu.
+    fn terima_kosong(&mut self) -> bool {
+        let boleh = self.boleh_kosong && self.tipe.as_ref().is_none_or(|t| *t == Ty::Kosong);
+        if boleh {
+            self.tipe = Some(Ty::Kosong);
+        }
+        boleh
+    }
 }
 
 impl Pemeriksa<'_> {
@@ -102,7 +115,11 @@ impl Pemeriksa<'_> {
             _ => nilai,
         };
         let galat = self.s.diag.len();
-        let akar = akar_tempat(nilai).filter(|n| self.cari(n).is_some());
+        let akar = akar_tempat(nilai);
+        if let Some(n) = akar {
+            self.kenali(n, nilai.span);
+        }
+        let akar = akar.filter(|n| self.cari(n).is_some());
         let lihat = u32::from(akar.is_some());
         self.ctx.jangan_pindah += lihat;
         let t = self.eks(nilai, None);
@@ -252,6 +269,7 @@ impl Pemeriksa<'_> {
             tipe: None,
             disimpan: self.ctx.disimpan.take() == Some(e.id),
             lihat: self.izinkan_ekspresi && self.ctx.jangan_pindah > 0,
+            boleh_kosong: self.ctx.boleh_kosong.take() == Some(e.id),
         };
         // Isi cabangnya berdiri sendiri: konteks yang hanya melihat nilai
         // (`(jika … { d } lain { e }).panjang()`) tetap menerima nilai utuh,
@@ -296,7 +314,7 @@ impl Pemeriksa<'_> {
             n.disimpan = true;
         }
         let Some(nilai) = &b.nilai else {
-            if jatuh {
+            if jatuh && !n.terima_kosong() {
                 self.galat_saran(
                     b.span,
                     "cabang ini tidak menghasilkan nilai".into(),
@@ -308,14 +326,16 @@ impl Pemeriksa<'_> {
             return;
         };
         self.ctx.disimpan = n.disimpan.then_some(nilai.id);
+        self.ctx.boleh_kosong = n.boleh_kosong.then_some(nilai.id);
         self.ctx.jangan_pindah += u32::from(n.lihat);
         let galat = self.s.diag.len();
         let t = self.eks_nilai(nilai, n.harap.as_ref());
         self.ctx.jangan_pindah -= u32::from(n.lihat);
         self.ctx.disimpan = None;
+        self.ctx.boleh_kosong = None;
         if t == Ty::Kosong {
             // Tidak dilaporkan lagi bila ekspresinya sendiri sudah galat.
-            if self.s.diag.len() == galat {
+            if !n.terima_kosong() && self.s.diag.len() == galat {
                 self.galat_saran(
                     nilai.span,
                     "cabang ini tidak menghasilkan nilai: ekspresi terakhirnya bertipe `kosong`"

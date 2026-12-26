@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod alur;
+mod closure;
 mod deklarasi;
 mod ekspresi;
 mod generik;
@@ -23,7 +24,9 @@ mod pernyataan;
 pub mod pola;
 mod rekursif;
 
-use alur::{alur_blok, alur_stmt, selalu_kembali};
+use alur::{alur_blok, alur_nilai, alur_stmt, selalu_kembali};
+pub use closure::{urutan_nilai, Cara, Dipanggil, InfoClosure, Tangkapan};
+use closure::{DiClosure, HarapFungsi};
 use deklarasi::{mengandung_pinjaman, mengandung_ref_ubah, nama_tipe};
 use generik::Pabrik;
 use keadaan::{Delta, Gabungan, Keadaan, Tanda};
@@ -75,7 +78,7 @@ pub enum Ikatan {
 }
 
 impl Sema {
-    fn memo(&self) -> std::sync::MutexGuard<'_, HashMap<String, [Option<bool>; 2]>> {
+    fn memo(&self) -> std::sync::MutexGuard<'_, HashMap<String, [Option<bool>; 3]>> {
         self.memo_sifat.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -107,7 +110,7 @@ impl Sema {
                 Ikatan::Rujuk { ubah: true }
             }
             Ty::Ref { ubah: true, .. } => Ikatan::Salin,
-            _ if !agregat && *muatan != Ty::Teks => Ikatan::Salin,
+            _ if !agregat && !matches!(muatan, Ty::Teks | Ty::Fungsi(_)) => Ikatan::Salin,
             Ty::Ref { .. } if !salin => Ikatan::Rujuk { ubah: false },
             Ty::Ref { .. } => Ikatan::Pandang,
             _ if !salin => Ikatan::Pindah,
@@ -154,6 +157,8 @@ pub enum Panggilan {
     Bawaan(String),
     /// Metode `teks`: `s.cari(x)`.
     Pustaka(Pustaka),
+    /// Lewat nilai fungsi, lihat [`Sema::dipanggil`].
+    Nilai,
 }
 
 pub struct Sema {
@@ -198,10 +203,18 @@ pub struct Sema {
     /// `x + 1`, `x = v`, atau `&x` dengan `x: &ubah bil`. [`Sema::tipe`]
     /// mencatat tipe isinya, bukan tipe pinjamannya.
     pub baca_lewat: HashSet<u32>,
+    /// Closure menurut `Expr::id`-nya.
+    pub closure: HashMap<u32, Arc<InfoClosure>>,
+    /// Panggilan lewat nilai fungsi, menurut `Expr::id`-nya.
+    pub dipanggil: HashMap<u32, Arc<Dipanggil>>,
+    /// Nama fungsi yang dipakai sebagai nilai, menurut `Expr::id`-nya.
+    pub fungsi_nilai: HashMap<u32, String>,
+    /// Nomor terkecil yang sudah dipakai ekspresi buatan analisis.
+    id_sintetis: u32,
     /// Memo sifat tipe bernama (dapat disalin, memuat heap). Tanpa memo, setiap pemakaian variabel struk menelusuri
     /// semua medannya, dan struk bersarang berbentuk DAG eksponensial.
     /// Dikosongkan setiap kali deklarasi tipe bertambah.
-    memo_sifat: std::sync::Mutex<HashMap<String, [Option<bool>; 2]>>,
+    memo_sifat: std::sync::Mutex<HashMap<String, [Option<bool>; 3]>>,
     /// Tipe yang saling memuat, lihat [`Sema::dikotakkan`].
     memo_komponen: std::sync::Mutex<rekursif::Komponen>,
     /// Memo (ukuran, perataan) struk dan enumerasi dalam byte.
@@ -213,6 +226,7 @@ pub struct Sema {
 enum Sifat {
     Salin,
     Heap,
+    Fungsi,
 }
 
 #[derive(Clone, Debug)]
@@ -304,6 +318,35 @@ struct FungsiCtx {
     /// Parameter mendapat id `1..=jumlah_param`; dipakai untuk memastikan
     /// irisan yang dikembalikan memang parameter, bukan memori lokal.
     jumlah_param: u64,
+    /// Ekspresi di ujung badan closure: `jika`/`cocok` di sana boleh tidak
+    /// menghasilkan nilai.
+    boleh_kosong: Option<u32>,
+    /// Closure yang badannya sedang diperiksa, bila bukan fungsi biasa.
+    closure: Option<DiClosure>,
+}
+
+impl FungsiCtx {
+    fn baru(hasil: Ty, jumlah_param: u64) -> Self {
+        FungsiCtx {
+            hasil,
+            kd: Keadaan::baru(),
+            id_berikut: 0,
+            jangan_pindah: 0,
+            sebagai_dasar: 0,
+            dalam_selama: 0,
+            dalam_jamin: false,
+            dalam_kontrak: false,
+            keluar_loop: Vec::new(),
+            disimpan: None,
+            kosong: Vec::new(),
+            ada_terpindah: false,
+            ikatan_kasus: HashMap::new(),
+            dua_fase: Vec::new(),
+            jumlah_param,
+            boleh_kosong: None,
+            closure: None,
+        }
+    }
 }
 
 /// Pinjaman `&ubah` yang isinya dipindahkan keluar di `span`.
@@ -474,6 +517,10 @@ pub fn periksa(
         pohon: HashMap::new(),
         sisa_pola: pola::ANGGARAN_PROGRAM,
         baca_lewat: HashSet::new(),
+        closure: HashMap::new(),
+        dipanggil: HashMap::new(),
+        fungsi_nilai: HashMap::new(),
+        id_sintetis: u32::MAX,
         memo_sifat: Default::default(),
         memo_komponen: Default::default(),
         memo_ukuran: Default::default(),

@@ -2,7 +2,7 @@
 //! Tanpa pustaka LLVM di sisi kompiler: berkas .ll dihasilkan lalu
 //! dirakit oleh `llc`/`clang`. Kompiler tetap kecil dan cepat dibangun.
 
-use crate::analisis::{Sema, StrukInfo};
+use crate::analisis::{urutan_nilai, Sema, StrukInfo};
 use crate::ruang::nama_aman;
 use crate::sintaks::ast::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -12,6 +12,7 @@ mod agregat;
 mod banding;
 mod ekspresi;
 mod enumerasi;
+mod fungsi;
 mod panggilan;
 mod percabangan;
 mod pernyataan;
@@ -80,6 +81,9 @@ pub struct Codegen<'a> {
     tempat_siap: HashMap<u32, String>,
     /// Fungsi yang dipanggil fungsi yang sedang diturunkan.
     dipanggil: HashSet<String>,
+    /// Fungsi dan closure yang dipakai sebagai nilai, per simpul graf
+    /// panggilan untuk tipenya.
+    sebagai_nilai: BTreeMap<String, HashSet<String>>,
 }
 
 /// Fungsi pengguna yang sudah diturunkan. Prolog pemeriksa tumpukan disisipkan
@@ -604,6 +608,7 @@ impl<'a> Codegen<'a> {
             konst: Vec::new(),
             tempat_siap: HashMap::new(),
             dipanggil: HashSet::new(),
+            sebagai_nilai: BTreeMap::new(),
         }
     }
 
@@ -636,6 +641,7 @@ impl<'a> Codegen<'a> {
             }
             Ty::Daftar(d) => format!("d_{}", Self::mangle(d)),
             Ty::Nama(n) => format!("n_{}", nama_aman(n)),
+            Ty::Fungsi(_) => "f".into(),
         }
     }
 
@@ -650,6 +656,7 @@ impl<'a> Codegen<'a> {
             // `analisis::generik`.
             Ty::Kosong | Ty::Galat | Ty::Param(_) | Ty::Terap(..) => "void".into(),
             Ty::Teks => "%teks".into(),
+            Ty::Fungsi(_) => "%fungsi".into(),
             Ty::Array(d, n) => {
                 let d = self.llty(d);
                 format!("[{} x {}]", n, d)
@@ -740,44 +747,60 @@ impl<'a> Codegen<'a> {
         self.ctx.hasil = f.hasil.clone();
         self.ctx.nama = f.nama.clone();
         self.ctx.modul = f.modul;
-        let mut sig = Vec::new();
-        let hasil_besar = self.besar(&f.hasil);
-        if hasil_besar {
-            sig.push(format!("{} noalias %hasil", self.llty_nilai(&f.hasil)));
+        let params = f.params.iter().map(|p| (p.nama.as_str(), &p.ty));
+        let sig = self.param_ir(params, &f.hasil);
+        for s in &f.badan.stmts {
+            self.stmt(s);
         }
-        for p in &f.params {
-            let t = self.llty_nilai(&p.ty);
-            let pn = format!("%p.{}", p.nama);
+        self.tutup_fungsi(&f.nama, &simbol_fungsi(&f.nama), "define", &sig);
+    }
+
+    /// Ikat parameter fungsi yang sedang diturunkan; hasilnya tanda tangannya.
+    fn param_ir<'t>(
+        &mut self,
+        params: impl Iterator<Item = (&'t str, &'t Ty)>,
+        hasil: &Ty,
+    ) -> Vec<String> {
+        let mut sig = Vec::new();
+        if self.besar(hasil) {
+            sig.push(format!("{} noalias %hasil", self.llty_nilai(hasil)));
+        }
+        for (nama, ty) in params {
+            let t = self.llty_nilai(ty);
+            let pn = format!("%p.{}", nama);
             sig.push(format!("{} {}", t, pn));
             // Nilai pindah menjadi milik fungsi ini; nilai salin (termasuk
             // teksnya) tetap milik pemanggil selama panggilan.
-            let pemilik = self.perlu_bebas(&p.ty);
+            let pemilik = self.perlu_bebas(ty);
             // Parameter tidak dapat diubah dan pemanggil tidak menulis
             // cuplikannya selama panggilan, jadi agregat besar tanpa heap
             // dipakai langsung dari alamat yang dikirim.
-            let ptr = if self.besar(&p.ty) && !pemilik {
+            let ptr = if self.besar(ty) && !pemilik {
                 pn
             } else {
-                let lt = self.llty(&p.ty);
+                let lt = self.llty(ty);
                 let a = self.alloca(&lt);
-                self.simpan(&a, &p.ty, &pn);
+                self.simpan(&a, ty, &pn);
                 a
             };
             self.ikat(
-                &p.nama,
+                nama,
                 Lokal {
                     ptr,
-                    ty: p.ty.clone(),
+                    ty: ty.clone(),
                     pemilik,
                     daur: false,
                 },
             );
         }
-        for s in &f.badan.stmts {
-            self.stmt(s);
-        }
+        sig
+    }
+
+    /// Akhiri badan yang sedang diturunkan dan catat fungsinya.
+    fn tutup_fungsi(&mut self, nama: &str, simbol: &str, awalan: &str, sig: &[String]) {
+        let hasil = self.ctx.hasil.clone();
         if !self.ctx.buntu {
-            if f.hasil == Ty::Kosong {
+            if hasil == Ty::Kosong {
                 self.kembali(None);
             } else {
                 self.bebas_lingkup_dari(0);
@@ -788,17 +811,18 @@ impl<'a> Codegen<'a> {
         self.ctx.scope.clear();
         self.tutup_blok();
         self.tulis_blok_gagal();
-        let ret = if hasil_besar {
+        let ret = if self.besar(&hasil) {
             "void".to_string()
         } else {
-            self.llty(&f.hasil)
+            self.llty(&hasil)
         };
         self.fns.push(FungsiIr {
-            nama: f.nama.clone(),
+            nama: nama.to_string(),
             tanda: format!(
-                "define {} {}({}) {}",
+                "{} {} {}({}) {}",
+                awalan,
                 ret,
-                simbol_fungsi(&f.nama),
+                simbol,
                 sig.join(", "),
                 ATRIBUT
             ),
@@ -853,7 +877,7 @@ impl<'a> Codegen<'a> {
         // mesin tuan rumah, sehingga IR yang sama dapat dirakit di Linux,
         // macOS, x86-64, maupun AArch64.
         m.push('\n');
-        m.push_str("%teks = type { i8*, i64, i8* }\n");
+        m.push_str("%teks = type { i8*, i64, i8* }\n%fungsi = type { i8*, i8* }\n");
         let tipe_enum = self.tipe_enumerasi();
         m.push_str(&tipe_enum);
         let mut struk_urut: Vec<(String, Arc<StrukInfo>)> = self
@@ -946,6 +970,7 @@ impl<'a> Codegen<'a> {
         }
         m.push_str("@nusa.pisah = internal global i8 0\n");
         m.push_str(teks::HITUNGAN);
+        m.push_str(fungsi::HITUNGAN);
         m.push_str(&utama);
         m
     }
@@ -978,23 +1003,26 @@ impl<'a> Codegen<'a> {
 
     /// Fungsi yang ikut dalam siklus graf panggilan, seurut `fns`.
     fn rekursif(&self) -> Vec<bool> {
-        let idx: HashMap<&str, usize> = self
-            .fns
+        let fungsi = self.fns.iter().map(|f| (f.nama.as_str(), &f.dipanggil));
+        let nilai = self.sebagai_nilai.iter().map(|(n, f)| (n.as_str(), f));
+        let semua: Vec<_> = fungsi.chain(nilai).collect();
+        let idx: HashMap<&str, usize> = semua
             .iter()
             .enumerate()
-            .map(|(i, f)| (f.nama.as_str(), i))
+            .map(|(i, (nama, _))| (*nama, i))
             .collect();
-        let graf: Vec<Vec<usize>> = self
-            .fns
+        let graf: Vec<Vec<usize>> = semua
             .iter()
-            .map(|f| {
-                f.dipanggil
-                    .iter()
+            .map(|(_, tujuan)| {
+                let tujuan = tujuan.iter();
+                tujuan
                     .filter_map(|n| idx.get(n.as_str()).copied())
                     .collect()
             })
             .collect();
-        crate::graf::dalam_siklus(&graf)
+        let mut siklus = crate::graf::dalam_siklus(&graf);
+        siklus.truncate(self.fns.len());
+        siklus
     }
 
     fn ekstern(&self) -> String {
@@ -1027,6 +1055,9 @@ impl<'a> Codegen<'a> {
         s.push_str("declare void @nusa_daftar_hapus(i8**, i64*, i64, i8*, i64)\n");
         s.push_str("declare void @nusa_daftar_tukar(i8**, i64, i64, i64, i64)\n");
         s.push_str("declare void @nusa_daftar_bebas(i8*)\n");
+        s.push_str("declare void @nusa_urutkan(i8*, i64, i64, i32 (i8*, i8*, i8*)*, i8*)\n");
+        s.push_str("declare void @nusa_urutkan_biasa(i8*, i64, i32)\n");
+        s.push_str("declare void @nusa_env_bebas(i8*) cold\n");
         s.push_str("declare i8* @nusa_kotak(i64)\n");
         s.push_str("declare void @nusa_lepas_isi(i8*, i64, i64, void (i8*)*)\n");
         s.push_str("declare i32 @nusa_sama_isi(i8*, i64, i8*, i64, i64, i32 (i8*, i8*)*)\n");

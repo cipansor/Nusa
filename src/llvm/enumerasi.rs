@@ -156,7 +156,11 @@ impl<'a> Codegen<'a> {
         }
         let p = self.sementara(&ty);
         let pindah = self.ctx.jangan_pindah == 0 && self.perlu_bebas(&ty);
-        for (i, (m, t)) in muatan.iter().zip(info.muatan_varian(varian)).enumerate() {
+        let tipe = info.muatan_varian(varian);
+        for i in urutan_nilai(muatan) {
+            let (Some(m), Some(t)) = (muatan.get(i), tipe.get(i)) else {
+                continue;
+            };
             let v = self.ekspresi_lihat(m);
             let v = self.ubah_tipe(v, t);
             if pindah {

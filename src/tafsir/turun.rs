@@ -3,8 +3,10 @@
 use super::kode::*;
 use super::nilai::{Proyeksi, Teks};
 use crate::analisis::pola::{Simpul, Tuju, Uji};
-use crate::analisis::{bawaan_kanonik, Panggilan, Sema};
-use crate::sintaks::ast::{self, letak, BinOp, Expr, ExprKind, Prog, Stmt, Ty, UnOp};
+use crate::analisis::{bawaan_kanonik, urutan_nilai, Cara, Dipanggil, Panggilan, Sema, Tangkapan};
+use crate::sintaks::ast::{
+    self, letak, BinOp, Closure, Expr, ExprKind, Prog, Stmt, TipeFungsi, Ty, UnOp,
+};
 use crate::sistem::Sistem;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -20,6 +22,7 @@ pub(crate) fn turunkan(prog: &Prog, sema: &Sema) -> Kode {
         .position(|f| f.nama == "utama" && !f.luar)
         .map(|i| i as u32);
     let mut fungsi = Vec::with_capacity(prog.fungsi.len());
+    let mut closure = Vec::new();
     for f in &prog.fungsi {
         let mut t = Penurun {
             prog,
@@ -30,16 +33,13 @@ pub(crate) fn turunkan(prog: &Prog, sema: &Sema) -> Kode {
             slot: 0,
             antar: HashMap::new(),
             literal: HashMap::new(),
+            closure,
         };
         let mut params = Vec::with_capacity(f.params.len());
         for p in &f.params {
             let s = t.slot_baru(&p.nama);
             debug_assert_eq!(s as usize, params.len());
-            params.push(match &p.ty {
-                Ty::Ref { .. } => JenisParam::Rujukan,
-                Ty::Irisan(_) => JenisParam::Irisan,
-                _ => JenisParam::Biasa,
-            });
+            params.push(jenis_param(&p.ty));
         }
         let badan = t.blok(&f.badan);
         fungsi.push(Fungsi {
@@ -48,11 +48,22 @@ pub(crate) fn turunkan(prog: &Prog, sema: &Sema) -> Kode {
             params: params.into_boxed_slice(),
             badan,
         });
+        closure = t.closure;
     }
+    fungsi.append(&mut closure);
     Kode {
         fungsi,
         utama,
         berkas: prog.berkas.clone(),
+        peta_baris: Vec::new(),
+    }
+}
+
+fn jenis_param(t: &Ty) -> JenisParam {
+    match t {
+        Ty::Ref { .. } => JenisParam::Rujukan,
+        Ty::Irisan(_) => JenisParam::Irisan,
+        _ => JenisParam::Biasa,
     }
 }
 
@@ -65,6 +76,8 @@ struct Penurun<'a> {
     slot: u32,
     antar: HashMap<String, Rc<str>>,
     literal: HashMap<String, Teks>,
+    /// Badan semua closure sejauh ini. Indeksnya mengikuti fungsi biasa.
+    closure: Vec<Fungsi>,
 }
 
 fn tipe_tetap(t: &Ty) -> bool {
@@ -108,6 +121,16 @@ fn sajian(t: &Ty) -> Sajian {
         Ty::Nat | Ty::Nat8 => Sajian::Nat,
         Ty::Huruf => Sajian::Huruf,
         _ => Sajian::Biasa,
+    }
+}
+
+/// `nilai` menurut urutan dihitungnya, masing-masing dengan tempatnya.
+fn susun_isi(nilai: impl Iterator<Item = (usize, E)>) -> Isi {
+    let (letak, nilai): (Vec<usize>, Vec<E>) = nilai.unzip();
+    let berurutan = letak.iter().enumerate().all(|(i, l)| i == *l);
+    Isi {
+        nilai: nilai.into(),
+        letak: (!berurutan).then(|| letak.into()),
     }
 }
 
@@ -633,6 +656,15 @@ impl<'a> Penurun<'a> {
                 baris: letak(self.modul, e.span),
             })),
             ExprKind::Log(b) => E::Log(*b),
+            ExprKind::Var(_) if self.sema.fungsi_nilai.contains_key(&e.id) => {
+                match self.indeks.get(self.sema.fungsi_nilai[&e.id].as_str()) {
+                    Some(&fungsi) => E::Closure(Box::new(BuatClosure {
+                        fungsi,
+                        tangkapan: Box::new([]),
+                    })),
+                    None => galat("fungsi tidak ditemukan".into()),
+                }
+            }
             ExprKind::Var(n) => match self.cari(n) {
                 Some(s) => E::Var(s),
                 None => galat(format!("variabel `{}` tidak ada", n)),
@@ -697,17 +729,21 @@ impl<'a> Penurun<'a> {
                 let Some(info) = self.sema.struk.get(nama) else {
                     return galat(format!("struk `{}` tidak dikenal", nama));
                 };
-                // Urutan evaluasi mengikuti urutan medan di deklarasi struk.
-                let nilai: HashMap<&str, &Expr> =
-                    medan.iter().map(|(nm, me)| (nm.as_str(), me)).collect();
-                let isi: Vec<Option<E>> = info
-                    .medan
-                    .iter()
-                    .map(|(mn, _)| nilai.get(mn.as_str()).map(|me| self.simpan(me)))
-                    .collect();
+                if medan.len() != info.medan.len() {
+                    return galat(format!("medan `{}` tidak lengkap", nama));
+                }
+                let isi = urutan_nilai(medan.iter().map(|(_, m)| m)).into_iter();
+                let isi = isi.map(|i| {
+                    let (nama, nilai) = &medan[i];
+                    (
+                        info.indeks.get(nama).copied().unwrap_or(i),
+                        self.simpan(nilai),
+                    )
+                });
+                let medan = susun_isi(isi);
                 E::StrukLit {
                     nama: self.rc(nama),
-                    medan: isi.into_boxed_slice(),
+                    medan,
                 }
             }
             ExprKind::Varian {
@@ -725,24 +761,30 @@ impl<'a> Penurun<'a> {
                 let sema = self.sema;
                 let info = sema.enumerasi.get(enumerasi);
                 let tipe = info.map_or(&[][..], |e| e.muatan_varian(varian));
-                let mut isi = Vec::with_capacity(muatan.len());
-                for (i, m) in muatan.iter().enumerate() {
-                    let nilai = self.simpan(m);
+                let isi = urutan_nilai(muatan).into_iter().map(|i| {
+                    let nilai = self.simpan(&muatan[i]);
                     let kotak = tipe.get(i).is_some_and(|t| sema.dikotakkan(enumerasi, t));
-                    isi.push(match kotak {
+                    let nilai = match kotak {
                         true => E::Kotak(Box::new(nilai)),
                         false => nilai,
-                    });
-                }
+                    };
+                    (i, nilai)
+                });
+                let muatan = susun_isi(isi);
                 E::Varian {
                     nama: self.rc(enumerasi),
                     indeks,
-                    muatan: isi.into(),
+                    muatan,
                 }
             }
             ExprKind::Ulang { nilai, n } => E::Ulang(Box::new(self.simpan(nilai)), *n),
             ExprKind::ArrayLit(isi) => E::Larik(isi.iter().map(|x| self.simpan(x)).collect()),
             ExprKind::Panggil { args, .. } => self.panggil(e, args),
+            ExprKind::PanggilNilai { args, .. } => self.panggil(e, args),
+            ExprKind::Closure(c) => match self.closure(e, c) {
+                Some(b) => E::Closure(Box::new(b)),
+                None => galat("closure tidak dikenali".into()),
+            },
             ExprKind::Jika(p) => {
                 let kond = self.eks(&p.kond);
                 let mut turun = |b| {
@@ -797,17 +839,7 @@ impl<'a> Penurun<'a> {
         }
         if *ty == Ty::Log {
             let ta = self.tipe(a);
-            let jenis = match tanpa_ref(&ta) {
-                Ty::Teks => JenisBanding::Teks,
-                Ty::Pecah => JenisBanding::Pecah,
-                Ty::Log => JenisBanding::Log,
-                Ty::Nama(_) | Ty::Array(..) | Ty::Irisan(_) | Ty::Daftar(_) => {
-                    JenisBanding::Struktur
-                }
-                lain => JenisBanding::Bulat {
-                    bertanda: Num::dari(lain).bertanda,
-                },
-            };
+            let jenis = jenis_banding(tanpa_ref(&ta));
             let op = match op {
                 BinOp::Sama => OpBanding::Sama,
                 BinOp::TidakSama => OpBanding::TidakSama,
@@ -898,28 +930,126 @@ impl<'a> Penurun<'a> {
                     return galat(format!("fungsi `{}` tidak ditemukan", n));
                 };
                 let f = &self.prog.fungsi[fi as usize];
-                let n_param = f.params.len();
-                let mut hasil = Vec::with_capacity(n_param);
-                for (p, a) in f.params.iter().zip(args) {
-                    hasil.push(match &p.ty {
-                        Ty::Ref { .. } => Arg::Sel(self.tempat(a)),
-                        Ty::Irisan(_) => Arg::Nilai {
-                            e: self.eks(a),
-                            irisan: true,
-                        },
-                        _ => Arg::Nilai {
-                            e: self.eks(a),
-                            irisan: false,
-                        },
-                    });
-                }
+                let pasangan = f.params.iter().zip(args);
                 E::Panggil {
                     fungsi: fi,
-                    kurang: args.len() < n_param,
-                    args: hasil.into_boxed_slice(),
+                    kurang: args.len() < f.params.len(),
+                    args: pasangan.map(|(p, a)| self.argumen(a, &p.ty)).collect(),
                 }
             }
+            Some(Panggilan::Nilai) => {
+                let sema = self.sema;
+                let (Some(d), dasar) = (
+                    sema.dipanggil.get(&e.id),
+                    match &e.kind {
+                        ExprKind::PanggilNilai { fungsi, .. } => Some(&**fungsi),
+                        _ => None,
+                    },
+                ) else {
+                    return galat("pemanggilan tidak dikenali".into());
+                };
+                let Dipanggil {
+                    fungsi,
+                    lewati,
+                    tipe,
+                } = &**d;
+                let Some(fungsi) = fungsi.as_ref().or(dasar) else {
+                    return galat("pemanggilan tidak dikenali".into());
+                };
+                let fungsi = self.eks(fungsi);
+                let pasangan = tipe.params.iter().zip(&args[*lewati..]);
+                E::PanggilNilai(Box::new(PanggilNilai {
+                    fungsi,
+                    args: pasangan.map(|(p, a)| self.argumen(a, p)).collect(),
+                }))
+            }
             None => galat("pemanggilan tidak dikenali".into()),
+        }
+    }
+
+    /// Argumen `a` untuk parameter bertipe `t`.
+    fn argumen(&mut self, a: &'a Expr, t: &Ty) -> Arg {
+        if let ExprKind::Closure(c) = &a.kind {
+            if let Some(b) = self.closure(a, c) {
+                return Arg::Closure(b);
+            }
+        }
+        match jenis_param(t) {
+            JenisParam::Rujukan => Arg::Sel(self.tempat(a)),
+            jenis => Arg::Nilai {
+                e: self.eks(a),
+                irisan: jenis == JenisParam::Irisan,
+            },
+        }
+    }
+
+    /// Turunkan badan closure `e` menjadi fungsi tersendiri. Tangkapannya
+    /// menempati slot sesudah parameter.
+    fn closure(&mut self, e: &Expr, c: &'a Closure) -> Option<BuatClosure> {
+        let sema = self.sema;
+        let info = sema.closure.get(&e.id)?;
+        let tangkapan = info.tangkapan.iter();
+        let tangkapan = tangkapan.map(|t: &'a Tangkapan| match t.cara {
+            Cara::Pinjam => Arg::Sel(self.tempat(&t.sumber)),
+            Cara::Milik | Cara::Lihat => self.argumen(&t.sumber, &t.ty),
+        });
+        let tangkapan = tangkapan.collect();
+
+        let lingkup = std::mem::take(&mut self.lingkup);
+        let slot = std::mem::take(&mut self.slot);
+        self.masuk();
+        let TipeFungsi { params, hasil, .. } = &info.tipe;
+        for (p, _) in c.params.iter().zip(params) {
+            self.slot_baru(&p.nama);
+        }
+        // Parameter menutupi tangkapan yang bernama sama.
+        let param = std::mem::take(&mut self.lingkup);
+        self.masuk();
+        for t in &info.tangkapan {
+            self.slot_baru(&t.nama);
+        }
+        self.lingkup.extend(param);
+        self.masuk();
+        let mut badan: Vec<S> = c.badan.stmts.iter().map(|s| self.stmt(s)).collect();
+        if let Some(n) = &c.badan.nilai {
+            let akhir = |e| match hasil {
+                Ty::Kosong => S::Ekspresi { e, ty: Ty::Kosong },
+                _ => S::Kembali(Some(e)),
+            };
+            badan.push(match self.tanam(n, &akhir) {
+                Some(s) => s,
+                None => akhir(self.simpan(n)),
+            });
+        }
+        let jumlah_slot = self.slot;
+        self.lingkup = lingkup;
+        self.slot = slot;
+        let nama = self.rc("closure");
+        self.closure.push(Fungsi {
+            nama,
+            jumlah_slot,
+            params: params.iter().map(jenis_param).collect(),
+            badan: badan.into(),
+        });
+        Some(BuatClosure {
+            fungsi: (self.prog.fungsi.len() + self.closure.len() - 1) as u32,
+            tangkapan,
+        })
+    }
+
+    fn cara_urut(&mut self, args: &'a [Expr]) -> CaraUrut {
+        let t = self.tipe(&args[0]);
+        let elemen = match tanpa_ref(&t) {
+            Ty::Daftar(t) => &**t,
+            t => t,
+        };
+        match args.get(1) {
+            Some(f) => CaraUrut::Fungsi {
+                pembanding: self.eks(f),
+                rujukan: jenis_param(&self.sema.tipe_pembanding(elemen).params[0])
+                    == JenisParam::Rujukan,
+            },
+            None => CaraUrut::Biasa(jenis_banding(elemen)),
         }
     }
 
@@ -933,7 +1063,7 @@ impl<'a> Penurun<'a> {
         }
         let butuh = match nama {
             "cetak" | "tulis" | "daftar" => 0,
-            "panjang" | "gagal" | "keluarkan" => 1,
+            "panjang" | "gagal" | "keluarkan" | "urutkan" => 1,
             "ambil" | "tambah" | "hapus" => 2,
             "sisip" | "tukar" => 3,
             lain => return galat(format!("bawaan `{}` belum dikenal penafsir", lain)),
@@ -989,9 +1119,25 @@ impl<'a> Penurun<'a> {
                 j: self.eks(&args[2]),
                 baris,
             },
+            "urutkan" => Bawaan::Urutkan {
+                sel: self.tempat(&args[0]),
+                cara: self.cara_urut(args),
+            },
             _ => Bawaan::Gagal(self.eks(&args[0])),
         };
         E::Bawaan(Box::new(b))
+    }
+}
+
+fn jenis_banding(t: &Ty) -> JenisBanding {
+    match t {
+        Ty::Teks => JenisBanding::Teks,
+        Ty::Pecah => JenisBanding::Pecah,
+        Ty::Log => JenisBanding::Log,
+        Ty::Nama(_) | Ty::Array(..) | Ty::Irisan(_) | Ty::Daftar(_) => JenisBanding::Struktur,
+        lain => JenisBanding::Bulat {
+            bertanda: Num::dari(lain).bertanda,
+        },
     }
 }
 

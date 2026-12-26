@@ -116,6 +116,18 @@ fn ganti_sekilas(t: &Ty, nama: &[String], isi: &[Ty]) -> Option<Ty> {
             let a: Option<Vec<Ty>> = a.iter().map(|a| ganti_sekilas(a, nama, isi)).collect();
             Ty::Terap(d.clone(), a?)
         }
+        Ty::Fungsi(f) => {
+            let params: Option<Vec<Ty>> = f
+                .params
+                .iter()
+                .map(|t| ganti_sekilas(t, nama, isi))
+                .collect();
+            Ty::Fungsi(Box::new(TipeFungsi {
+                pegang: f.pegang,
+                params: params?,
+                hasil: ganti_sekilas(&f.hasil, nama, isi)?,
+            }))
+        }
         Ty::Irisan(_) | Ty::Ref { .. } => return None,
         _ => t.clone(),
     };
@@ -157,6 +169,11 @@ impl Sema {
                 ubah: *ubah,
                 dalam: dalam(d),
             },
+            Ty::Fungsi(f) => Ty::Fungsi(Box::new(TipeFungsi {
+                pegang: f.pegang,
+                params: f.params.iter().map(|t| *dalam(t)).collect(),
+                hasil: *dalam(&f.hasil),
+            })),
             Ty::Terap(dasar, args) => {
                 let args: Vec<Ty> = args.iter().map(|a| *dalam(a)).collect();
                 if args.contains(&Ty::Galat) {
@@ -651,7 +668,7 @@ impl Taksiran {
 /// meminjam apa pun: boleh diperiksa setelah argumen lain.
 fn bebas(a: &Expr) -> bool {
     match &a.kind {
-        ExprKind::Panggil { nama, args } => {
+        ExprKind::Panggil { nama, args, .. } => {
             args.is_empty() && !nama_bawaan(nama) || a.ikut_konteks()
         }
         ExprKind::Varian { muatan: isi, .. } | ExprKind::ArrayLit(isi) => isi.iter().all(bebas),
@@ -661,20 +678,27 @@ fn bebas(a: &Expr) -> bool {
     }
 }
 
-/// Urutan memeriksa nilai: yang tipenya pasti dulu, menurut urutan ditulis.
-pub(super) fn urutan<'a>(nilai: impl Iterator<Item = (&'a Expr, Option<&'a Ty>)>) -> Vec<usize> {
-    let (mut urut, mut nanti) = (Vec::new(), Vec::new());
-    for (i, (a, t)) in nilai.enumerate() {
-        match t.is_some_and(berparam) && bebas(a) {
-            true => nanti.push(i),
-            false => urut.push(i),
-        }
-    }
-    urut.append(&mut nanti);
-    urut
-}
-
 impl Pemeriksa<'_> {
+    /// Urutan memeriksa nilai: yang tipenya pasti dulu, menurut urutan
+    /// ditulis; lalu yang mengikuti konteks; lalu nama fungsi generik, yang
+    /// mengikuti tipe nilai lain. Closure paling akhir, juga saat berjalan,
+    /// lihat [`urutan_nilai`].
+    pub(super) fn urutan<'a>(
+        &self,
+        nilai: impl Iterator<Item = (&'a Expr, Option<&'a Ty>)>,
+    ) -> Vec<usize> {
+        let mut urut = [vec![], vec![], vec![], vec![]];
+        for (i, (a, t)) in nilai.enumerate() {
+            let k = match &a.kind {
+                ExprKind::Closure(_) => 3,
+                ExprKind::Var(n) if self.fungsi_generik(n) => 2,
+                _ => (t.is_some_and(berparam) && bebas(a)) as usize,
+            };
+            urut[k].push(i);
+        }
+        urut.concat()
+    }
+
     /// Mulai menyimpulkan parameter `nama` sebuah deklarasi yang memberi
     /// `hasil` dari `nilai`, di tempat yang mengharapkan `harap`.
     pub(super) fn taksiran<'a>(
@@ -709,7 +733,7 @@ impl Pemeriksa<'_> {
     pub(super) fn sekilas(&self, e: &Expr) -> Option<Ty> {
         Some(match &e.kind {
             ExprKind::Pecah(_) => Ty::Pecah,
-            ExprKind::Var(n) => match &self.cari(n)?.ty {
+            ExprKind::Var(n) => match self.tipe_terlihat(n)? {
                 Ty::Ref { dalam, .. } => (**dalam).clone(),
                 t => t.clone(),
             },
@@ -737,7 +761,11 @@ impl Pemeriksa<'_> {
                 Ty::Array(Box::new(elemen), isi.len())
             }
             ExprKind::Ulang { nilai, n } => Ty::Array(Box::new(self.sekilas(nilai)?), *n),
-            ExprKind::Panggil { nama, args } => {
+            ExprKind::Panggil { nama, args, lokal } => {
+                let lokal = lokal.as_deref().and_then(|n| self.tipe_terlihat(n));
+                if let Some(Ty::Fungsi(f)) = lokal {
+                    return Some(f.hasil.clone());
+                }
                 let sig = self.s.sig.get(nama)?;
                 let nilai = args.iter().zip(sig.params.iter().map(Some));
                 self.sekilas_terap(&sig.generik, &sig.hasil, nilai)?
@@ -812,6 +840,12 @@ impl Pemeriksa<'_> {
             | (Ty::Ref { dalam: a, .. }, Ty::Ref { dalam: b, .. }) => {
                 self.cocokkan(a, b, nama, isi)
             }
+            (Ty::Fungsi(a), Ty::Fungsi(b)) if a.params.len() == b.params.len() => {
+                let isi_a = a.params.iter().chain([&a.hasil]);
+                let isi_b = b.params.iter().chain([&b.hasil]);
+                let mut pasangan = isi_a.zip(isi_b);
+                pasangan.all(|(a, b)| self.cocokkan(a, b, nama, isi))
+            }
             // `&d` untuk parameter irisan, lihat `pinjaman_jadi_irisan`.
             (Ty::Irisan(a), Ty::Ref { dalam, .. }) => match &**dalam {
                 Ty::Daftar(b) | Ty::Irisan(b) | Ty::Array(b, _) => self.cocokkan(a, b, nama, isi),
@@ -824,14 +858,19 @@ impl Pemeriksa<'_> {
     /// Periksa `a` untuk tempat bertipe `pola`, sambil menyimpulkan
     /// parameternya. Kembaliannya tipe `a` dan tipe tempat itu.
     pub(super) fn taksir(&mut self, a: &Expr, pola: &Ty, tk: &mut Taksiran) -> (Ty, Ty) {
+        let fungsi = match pola {
+            Ty::Fungsi(f) => self.taksir_fungsi(a, f, tk),
+            _ => None,
+        };
         let t = match tk.untuk(pola, true) {
+            _ if fungsi.is_some() => fungsi.unwrap_or(Ty::Galat),
             Some(isi) => {
                 let harap = self.s.terapkan(pola, &tk.nama, &isi);
                 self.eks(a, Some(&harap))
             }
             // Tidak ada yang dapat dipelajari dari `daftar()`; bila tidak
             // tertolong argumen lain, `simpulkan` yang melaporkannya.
-            None if matches!(&a.kind, ExprKind::Panggil { nama, args } if nama == "daftar" && args.is_empty()) => {
+            None if matches!(&a.kind, ExprKind::Panggil { nama, args, .. } if nama == "daftar" && args.is_empty()) => {
                 Ty::Galat
             }
             None => match self.eks(a, None) {
@@ -921,7 +960,7 @@ impl Pemeriksa<'_> {
     ) -> Ty {
         let nilai = || args.iter().zip(sig.params.iter().map(Some));
         let mut tk = self.taksiran(&sig.generik, &sig.hasil, harap, nilai());
-        for i in urutan(nilai()) {
+        for i in self.urutan(nilai()) {
             let (a, pola) = (&args[i], &sig.params[i]);
             let simpan = std::mem::take(&mut self.ctx.jangan_pindah);
             let (t, p) = self.taksir(a, pola, &mut tk);
@@ -952,6 +991,82 @@ impl Pemeriksa<'_> {
             self.s.panggil.insert(e.id, Panggilan::Fungsi(salinan));
         }
         hasil
+    }
+
+    /// Closure atau nama fungsi generik `a` untuk parameter bertipe fungsi
+    /// `pola`, dengan tipe yang sudah tersimpulkan sejauh ini. `None` bila `a`
+    /// bukan keduanya.
+    fn taksir_fungsi(&mut self, a: &Expr, pola: &TipeFungsi, tk: &Taksiran) -> Option<Ty> {
+        let generik = match &a.kind {
+            ExprKind::Closure(_) => false,
+            ExprKind::Var(n) if self.fungsi_generik(n) => true,
+            _ => return None,
+        };
+        let mut satu = |t: &Ty| {
+            let isi = tk.untuk(t, true)?;
+            Some(self.s.terapkan(t, &tk.nama, &isi))
+        };
+        let harap = HarapFungsi {
+            pegang: pola.pegang,
+            params: pola.params.iter().map(&mut satu).collect(),
+            hasil: satu(&pola.hasil),
+        };
+        Some(match &a.kind {
+            ExprKind::Closure(c) => self.closure(a, c, Some(harap)),
+            ExprKind::Var(n) if generik => {
+                let t = self.nilai_fungsi(a, n, Some(harap));
+                self.catat_tipe(a.id, t.clone());
+                t
+            }
+            _ => return None,
+        })
+    }
+
+    /// Salinan fungsi generik `nama` yang dipakai sebagai nilai di `e`: nama,
+    /// parameter, dan hasilnya. `None` bila tipenya tidak dapat ditentukan
+    /// (sudah dilaporkan).
+    pub(super) fn salinan_nilai(
+        &mut self,
+        e: &Expr,
+        nama: &str,
+        sig: &Sig,
+        harap: Option<HarapFungsi>,
+    ) -> Option<(String, Vec<Ty>, Ty)> {
+        let mut isi = vec![None; sig.generik.len()];
+        if let Some(h) = harap.filter(|h| h.params.len() == sig.params.len()) {
+            let pola = sig.params.iter().chain([&sig.hasil]);
+            for (p, t) in pola.zip(h.params.iter().chain([&h.hasil])) {
+                if let Some(t) = t {
+                    self.cocokkan(p, t, &sig.generik, &mut isi);
+                }
+            }
+        }
+        if self.s.pabrik.rusak.contains(nama) {
+            return None;
+        }
+        let tk = Taksiran {
+            nama: sig.generik.clone(),
+            harap: vec![None; isi.len()],
+            oleh: vec![None; isi.len()],
+            meleset: false,
+            isi,
+        };
+        let sendiri = Ty::Fungsi(Box::new(TipeFungsi {
+            pegang: Pegang::Milik,
+            params: sig.params.clone(),
+            hasil: sig.hasil.clone(),
+        }));
+        let isi = self.simpulkan(e.span, nama, (&sendiri, &[]), tk)?;
+        let salinan = Ty::nama_terap(nama, &isi);
+        let Ty::Fungsi(t) = self.s.terapkan(&sendiri, &sig.generik, &isi) else {
+            return None;
+        };
+        if salinan.len() > NAMA_TERAP_MAKS || t.hasil == Ty::Galat {
+            self.tolak_panjang(e.span, nama);
+            return None;
+        }
+        let sah = self.minta(e.span, nama, &salinan, sig, isi, &t.hasil);
+        sah.then_some((salinan, t.params, t.hasil))
     }
 
     /// Minta salinan fungsi `nama` dengan `isi`. `false` bila tidak dapat

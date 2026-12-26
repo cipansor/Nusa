@@ -81,11 +81,12 @@ tamat:
 pub(super) const TABEL_HURUF: &str = "@nusa.huruf";
 
 impl<'a> Codegen<'a> {
-    /// Nilai `ty` memuat `teks` secara langsung (bukan lewat `Daftar`,
-    /// irisan, atau rujukan).
+    /// Nilai `ty` memuat `teks` atau `fungsi(…)`, yang keduanya berhitungan
+    /// rujukan, secara langsung (bukan lewat `Daftar`, irisan, atau rujukan).
     pub(super) fn berteks(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Teks => true,
+            Ty::Fungsi(t) => t.pegang == Pegang::Milik,
             Ty::Array(d, _) => self.berteks(d),
             Ty::Nama(n) => {
                 if let Some(&b) = self.berteks_memo.borrow().get(n) {
@@ -140,6 +141,16 @@ impl<'a> Codegen<'a> {
                 let p = self.tmp();
                 self.emit(&format!("{} = extractvalue %teks {}, 2", p, reg));
                 self.emit(&format!("call void @nusa.teks.{}(i8* {})", op.nama(), p));
+            }
+            Ty::Fungsi(_) => {
+                let p = self.tmp();
+                self.emit(&format!("{} = extractvalue %fungsi {}, 1", p, reg));
+                // Hitungannya di awal, seperti penyangga teks.
+                let f = match op {
+                    Rawat::Tahan => "teks.tahan",
+                    Rawat::Lepas => "env.lepas",
+                };
+                self.emit(&format!("call void @nusa.{}(i8* {})", f, p));
             }
             Ty::Daftar(d) if op == Rawat::Lepas => {
                 let t = self.llty(ty);
@@ -391,24 +402,25 @@ impl<'a> Codegen<'a> {
     /// atau menjalankan pernyataan di dalam cabangnya.
     pub(super) fn berbahaya(&self, e: &Expr) -> bool {
         let bahaya = std::cell::Cell::new(false);
+        // Badan closure dijalankan nanti, bukan di sini.
+        let closure = std::cell::Cell::new(false);
         let mut antre = vec![e];
         while let Some(e) = antre.pop() {
             e.telusuri_dangkal(
                 &mut |x| {
-                    if bahaya.get() || !matches!(x.kind, ExprKind::Panggil { .. }) {
-                        return;
+                    closure.set(matches!(x.kind, ExprKind::Closure(_)));
+                    let panggilan = matches!(
+                        x.kind,
+                        ExprKind::Panggil { .. } | ExprKind::PanggilNilai { .. }
+                    );
+                    if !bahaya.get() && panggilan {
+                        bahaya.set(self.panggilan_berbahaya(x));
                     }
-                    let Some(crate::analisis::Panggilan::Fungsi(n)) = self.sema.panggil.get(&x.id)
-                    else {
-                        return;
-                    };
-                    bahaya.set(self.sema.sig.get(n).is_some_and(|s| {
-                        s.params
-                            .iter()
-                            .any(|p| self.dapat_mengubah(p) || self.perlu_bebas(p))
-                    }));
                 },
                 &mut |b| {
+                    if closure.take() {
+                        return;
+                    }
                     if !b.stmts.is_empty() {
                         bahaya.set(true);
                     }
@@ -420,6 +432,20 @@ impl<'a> Codegen<'a> {
             }
         }
         false
+    }
+
+    fn panggilan_berbahaya(&self, e: &Expr) -> bool {
+        use crate::analisis::Panggilan;
+        let params = match self.sema.panggil.get(&e.id) {
+            Some(Panggilan::Fungsi(n)) => self.sema.sig.get(n).map(|s| &s.params),
+            Some(Panggilan::Nilai) => match self.sema.dipanggil.get(&e.id) {
+                Some(d) if d.tipe.pegang == Pegang::Ubah => return true,
+                d => d.map(|d| &d.tipe.params),
+            },
+            _ => None,
+        };
+        let mut params = params.into_iter().flatten();
+        params.any(|p| self.dapat_mengubah(p) || self.perlu_bebas(p))
     }
 
     /// `(byte, panjang, pemilik)` dari nilai teks.

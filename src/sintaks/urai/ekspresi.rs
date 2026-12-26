@@ -42,7 +42,7 @@ impl Pengurai<'_> {
     pub(super) fn atau(&mut self) -> Expr {
         let mut kiri = self.dan();
         loop {
-            if self.intip() == &Tok::Atau {
+            if matches!(self.intip(), Tok::Atau | Tok::PipaGanda) {
                 let sp = self.maju().1;
                 let kanan = self.dan();
                 let span = kiri.span.gabung(&kanan.span).gabung(&sp);
@@ -161,6 +161,14 @@ impl Pengurai<'_> {
                 }
                 t
             }
+            ExprKind::PanggilNilai { fungsi, args } => {
+                let mut t = self.tinggi_eks(fungsi);
+                for a in args {
+                    t = t.max(self.tinggi_eks(a));
+                }
+                t
+            }
+            ExprKind::Closure(c) => self.tinggi_blok(&c.badan),
             ExprKind::Jika(p) => {
                 let t = self.tinggi_eks(&p.kond);
                 t.max(self.tinggi_blok(&p.maka))
@@ -439,6 +447,11 @@ impl Pengurai<'_> {
         let mut e = self.utama();
         let mut panjang = 0u32;
         loop {
+            // Kurung di awal baris memulai pernyataan baru, bukan memanggil
+            // nilai di akhir baris sebelumnya.
+            if self.intip() == &Tok::LPar && self.awal_baris() {
+                return e;
+            }
             if matches!(self.intip(), Tok::LPar | Tok::LBracket | Tok::Titik) {
                 panjang += 1;
                 if panjang > RANTAI_POSTFIX_MAKS {
@@ -460,26 +473,25 @@ impl Pengurai<'_> {
             }
             match self.intip().clone() {
                 Tok::LPar => {
-                    // panggilan hanya sah untuk nama fungsi
                     let sp = self.maju().1;
                     let cetak = matches!(&e.kind, ExprKind::Var(n) if nama_cetak(n));
                     let args = self.argumen(cetak);
-                    let (nama, span) = match &e.kind {
-                        ExprKind::Var(n) => (n.clone(), e.span.gabung(&sp)),
-                        _ => {
-                            self.diag.push(Diagnostik::galat(
-                                self.berkas,
-                                e.span,
-                                "hanya nama fungsi yang dapat dipanggil".into(),
-                                "E0110",
-                            ));
-                            (String::new(), e.span.gabung(&sp))
-                        }
+                    let span = e.span.gabung(&sp);
+                    let kind = match e.kind {
+                        ExprKind::Var(nama) => ExprKind::Panggil {
+                            nama,
+                            lokal: None,
+                            args,
+                        },
+                        kind => ExprKind::PanggilNilai {
+                            fungsi: Box::new(Expr { kind, ..e }),
+                            args,
+                        },
                     };
                     e = Expr {
                         id: self.id_baru(),
                         span,
-                        kind: ExprKind::Panggil { nama, args },
+                        kind,
                     };
                 }
                 Tok::LBracket => {
@@ -531,6 +543,7 @@ impl Pengurai<'_> {
                             span,
                             kind: ExprKind::Panggil {
                                 nama: format!("__metode__{}", nama),
+                                lokal: None,
                                 args,
                             },
                         };
@@ -722,6 +735,7 @@ impl Pengurai<'_> {
                     span,
                     kind: ExprKind::Panggil {
                         nama: format!("{asal}::{nama}"),
+                        lokal: None,
                         args,
                     },
                 };
@@ -785,6 +799,71 @@ impl Pengurai<'_> {
             span,
             kind: ExprKind::Teks(s),
         }
+    }
+
+    /// `|a, b| nilai`, `|a: bil| -> bil { … }`, atau `|| …`.
+    fn closure(&mut self) -> Expr {
+        let sp = self.intip_span();
+        let mut params = Vec::new();
+        if self.maju().0 == Tok::Pipa {
+            while self.intip() != &Tok::Pipa {
+                let Some((nama, span)) = self.harap_ident("nama parameter closure") else {
+                    self.lompat_ke_batas();
+                    return self.eks_bil(0, sp);
+                };
+                let ty = self.makan(&Tok::TitikDua).then(|| self.tipe());
+                params.push(ParamClosure { nama, ty, span });
+                if !self.makan(&Tok::Koma) {
+                    break;
+                }
+            }
+            if self.harap(Tok::Pipa, "akhir parameter closure").is_none() {
+                self.lompat_ke_batas();
+                return self.eks_bil(0, sp);
+            }
+        }
+        let hasil = self.makan(&Tok::Panah).then(|| self.tipe());
+        let mut span = sp;
+        let awal = self.intip_span();
+        let satu = |s: Option<Stmt>| Block {
+            stmts: s.into_iter().collect(),
+            span: awal,
+            ..Default::default()
+        };
+        let percabangan = matches!(self.intip(), Tok::Jika | Tok::Cocok);
+        let badan = if hasil.is_some() || percabangan || self.intip() == &Tok::LBrace {
+            // Isi blok tidak lagi berada di kondisi atau tujuan yang memuat
+            // closure ini.
+            let larang_struk = std::mem::take(&mut self.larang_struk_lit);
+            let larang_compound = std::mem::take(&mut self.larang_compound);
+            let b = match percabangan && hasil.is_none() {
+                true => satu(self.stmt()),
+                false => self.blok(),
+            };
+            self.larang_struk_lit = larang_struk;
+            self.larang_compound = larang_compound;
+            b
+        } else {
+            // `|x| jumlah += x` tidak memerlukan kurung kurawal.
+            let s = self.ekspresi_atau_tugas();
+            span = span.gabung(match &s {
+                Stmt::Tugas { nilai: e, .. } | Stmt::Ekspresi(e) => &e.span,
+                _ => &awal,
+            });
+            satu(Some(s))
+        };
+        let badan = self.blok_bernilai(badan, true);
+        let e = Expr {
+            id: self.id_baru(),
+            span,
+            kind: ExprKind::Closure(Box::new(Closure {
+                params,
+                hasil,
+                badan,
+            })),
+        };
+        self.terlalu_tinggi(&e);
+        e
     }
 
     pub(super) fn utama(&mut self) -> Expr {
@@ -897,6 +976,7 @@ impl Pengurai<'_> {
                     kind: ExprKind::Var(nama),
                 }
             }
+            Tok::Pipa | Tok::PipaGanda => self.closure(),
             Tok::Jika | Tok::Cocok => self.percabangan_nilai(),
             lain => {
                 self.diag.push(Diagnostik::galat(

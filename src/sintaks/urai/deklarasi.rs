@@ -470,8 +470,14 @@ impl Pengurai<'_> {
             Tok::Amp | Tok::Dan => {
                 let ganda = self.maju().0 == Tok::Dan;
                 let ubah = self.makan(&Tok::Ubah);
+                let kurung = self.intip() == &Tok::LPar;
                 let dalam = self.tipe();
-                if ganda || matches!(dalam, Ty::Ref { .. }) {
+                let pinjaman = match &dalam {
+                    Ty::Ref { .. } => true,
+                    Ty::Fungsi(t) => t.pegang != Pegang::Milik,
+                    _ => false,
+                };
+                if ganda || pinjaman {
                     self.diag.push(
                         Diagnostik::galat(
                             self.berkas,
@@ -484,6 +490,12 @@ impl Pengurai<'_> {
                 }
                 match dalam {
                     dalam @ Ty::Ref { .. } => dalam,
+                    // `&fungsi(…)`; pinjaman ke tempat yang berisi fungsi
+                    // ditulis `&(fungsi(…))`.
+                    Ty::Fungsi(t) if !kurung && t.pegang == Pegang::Milik => {
+                        let pegang = if ubah { Pegang::Ubah } else { Pegang::Baca };
+                        Ty::Fungsi(Box::new(TipeFungsi { pegang, ..*t }))
+                    }
                     dalam => Ty::Ref {
                         ubah,
                         dalam: Box::new(dalam),
@@ -517,6 +529,33 @@ impl Pengurai<'_> {
                     self.harap(Tok::RBracket, "akhir tipe irisan");
                     Ty::Irisan(Box::new(dalam))
                 }
+            }
+            Tok::LPar => {
+                self.maju();
+                let t = self.tipe();
+                self.harap(Tok::RPar, "akhir tipe");
+                t
+            }
+            Tok::Fungsi => {
+                self.maju();
+                self.harap(Tok::LPar, "awal parameter tipe fungsi");
+                let mut params = Vec::new();
+                while !matches!(self.intip(), Tok::RPar | Tok::Selesai) {
+                    params.push(self.tipe());
+                    if !self.makan(&Tok::Koma) {
+                        break;
+                    }
+                }
+                self.harap(Tok::RPar, "akhir parameter tipe fungsi");
+                let hasil = match self.makan(&Tok::Panah) {
+                    true => self.tipe(),
+                    false => Ty::Kosong,
+                };
+                Ty::Fungsi(Box::new(TipeFungsi {
+                    pegang: Pegang::Milik,
+                    params,
+                    hasil,
+                }))
             }
             Tok::Ident(nama) => {
                 self.maju();

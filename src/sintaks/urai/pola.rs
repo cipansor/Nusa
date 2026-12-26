@@ -53,7 +53,7 @@ impl Pengurai<'_> {
             Tok::Titik2 | Tok::Titik2Sama => {
                 "rentang tidak dapat menjadi pola; beri nama nilainya, lalu bandingkan dengan `jika`"
             }
-            Tok::Atau => "satu `kasus` memuat satu pola; tulis `kasus` tersendiri untuk tiap pola",
+            Tok::Atau | Tok::Pipa | Tok::PipaGanda => "satu `kasus` memuat satu pola; tulis `kasus` tersendiri untuk tiap pola",
             Tok::Jika => "`kasus` tidak punya syarat tambahan; taruh `jika` di dalam isinya",
             _ => return true,
         };

@@ -276,6 +276,8 @@ impl<'a> Mesin<'a> {
                 args,
                 kurang,
             } => return self.panggil(*fungsi, args, *kurang),
+            E::Closure(b) => return self.closure_baru(b),
+            E::PanggilNilai(p) => return self.panggil_nilai(p),
             E::Bawaan(b) => return self.bawaan(b),
             E::Jika(p) => return self.pilih_jika(p),
             E::Cocok(p) => return self.pilih_cocok(p),
@@ -470,29 +472,34 @@ impl<'a> Mesin<'a> {
     }
 
     #[inline(never)]
-    fn muatan_baru(&mut self, muatan: &[E]) -> Hasil<Option<Rc<Vec<Nilai>>>> {
-        if muatan.is_empty() {
+    fn muatan_baru(&mut self, muatan: &Isi) -> Hasil<Option<Rc<Vec<Nilai>>>> {
+        if muatan.nilai.is_empty() {
             return Ok(None);
         }
-        let mut isi = Vec::with_capacity(muatan.len());
-        for m in muatan {
-            isi.push(self.eks_milik(m)?);
+        Ok(Some(Rc::new(self.isi_baru(muatan)?)))
+    }
+
+    fn isi_baru(&mut self, isi: &Isi) -> Hasil<Vec<Nilai>> {
+        let mut hasil = Vec::with_capacity(isi.nilai.len());
+        for x in &isi.nilai[..] {
+            hasil.push(self.eks_milik(x)?);
         }
-        Ok(Some(Rc::new(isi)))
+        let Some(letak) = &isi.letak else {
+            return Ok(hasil);
+        };
+        let mut urut = vec![Nilai::Kosong; hasil.len()];
+        for (v, i) in hasil.into_iter().zip(&letak[..]) {
+            urut[*i] = v;
+        }
+        Ok(urut)
     }
 
     #[inline(never)]
-    fn struk_baru(&mut self, nama: &Rc<str>, medan: &[Option<E>]) -> Hasil<Nilai> {
-        let mut isi = Vec::with_capacity(medan.len());
-        for m in medan {
-            isi.push(match m {
-                Some(x) => self.eks_milik(x)?,
-                None => Nilai::Kosong,
-            });
-        }
+    fn struk_baru(&mut self, nama: &Rc<str>, medan: &Isi) -> Hasil<Nilai> {
+        let medan = Rc::new(self.isi_baru(medan)?);
         Ok(Nilai::Struk {
             nama: nama.clone(),
-            medan: Rc::new(isi),
+            medan,
         })
     }
 

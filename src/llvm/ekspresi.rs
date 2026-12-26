@@ -34,6 +34,13 @@ impl<'a> Codegen<'a> {
                 let p = self.tempat_ptr(e);
                 self.ambil_dari(e, &p, t)
             }
+            ExprKind::Var(_) if self.sema.fungsi_nilai.contains_key(&e.id) => match &t {
+                Ty::Fungsi(tipe) => self.nilai_fungsi(&self.sema.fungsi_nilai[&e.id], tipe),
+                _ => Val {
+                    reg: "zeroinitializer".into(),
+                    ty: t,
+                },
+            },
             ExprKind::Var(n) => match self.cari(n) {
                 Some(l) => {
                     let reg = self.muat(&l.ptr, &l.ty);
@@ -160,24 +167,24 @@ impl<'a> Codegen<'a> {
                 let mut reg = "undef".to_string();
                 let pindah = self.ctx.jangan_pindah == 0 && self.perlu_bebas(&ty);
                 if let Some(info) = info {
-                    let nilai: HashMap<&str, &Expr> =
-                        medan.iter().map(|(n, v)| (n.as_str(), v)).collect();
-                    for (i, (mn, mty)) in info.medan.iter().enumerate() {
-                        let nil = nilai.get(mn.as_str()).copied();
-                        if let Some(v) = nil {
-                            let mut vv = self.ekspresi(v);
-                            vv = self.ubah_tipe(vv, mty);
-                            if pindah {
-                                self.miliki(&vv);
-                            }
-                            let mt = self.llty(mty);
-                            let r = self.tmp();
-                            self.emit(&format!(
-                                "{} = insertvalue {} {}, {} {}, {}",
-                                r, st, reg, mt, vv.reg, i
-                            ));
-                            reg = r;
+                    for m in urutan_nilai(medan.iter().map(|(_, v)| v)) {
+                        let (nm, v) = &medan[m];
+                        let Some(&i) = info.indeks.get(nm) else {
+                            continue;
+                        };
+                        let mty = &info.medan[i].1;
+                        let mut vv = self.ekspresi(v);
+                        vv = self.ubah_tipe(vv, mty);
+                        if pindah {
+                            self.miliki(&vv);
                         }
+                        let mt = self.llty(mty);
+                        let r = self.tmp();
+                        self.emit(&format!(
+                            "{} = insertvalue {} {}, {} {}, {}",
+                            r, st, reg, mt, vv.reg, i
+                        ));
+                        reg = r;
                     }
                 }
                 Val {
@@ -227,7 +234,9 @@ impl<'a> Codegen<'a> {
                 let r = self.lihat(&p, &t);
                 Val { reg: r, ty: t }
             }
-            ExprKind::Panggil { nama, args } => self.panggilan(e, nama, args),
+            ExprKind::Panggil { nama, args, .. } => self.panggilan(e, nama, args),
+            ExprKind::PanggilNilai { args, .. } => self.panggilan(e, "", args),
+            ExprKind::Closure(c) => self.closure(e, c),
         }
     }
 
@@ -252,12 +261,13 @@ impl<'a> Codegen<'a> {
         let st = self.llty(&ty);
         let p = self.sementara(&ty);
         let pindah = self.ctx.jangan_pindah == 0 && self.perlu_bebas(&ty);
-        let nilai: HashMap<&str, &Expr> = medan.iter().map(|(n, v)| (n.as_str(), v)).collect();
         if let Some(info) = self.sema.struk.get(nama).cloned() {
-            for (i, (mn, mt)) in info.medan.iter().enumerate() {
-                let Some(m) = nilai.get(mn.as_str()).copied() else {
+            for m in urutan_nilai(medan.iter().map(|(_, v)| v)) {
+                let (nm, m) = &medan[m];
+                let Some(&i) = info.indeks.get(nm) else {
                     continue;
                 };
+                let mt = &info.medan[i].1;
                 let v = self.ekspresi_lihat(m);
                 let v = self.ubah_tipe(v, mt);
                 if pindah {
