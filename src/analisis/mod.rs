@@ -31,6 +31,7 @@ use closure::{DiClosure, HarapFungsi};
 use deklarasi::{mengandung_pinjaman, mengandung_ref_ubah, nama_tipe};
 use generik::Pabrik;
 use keadaan::{Delta, Gabungan, Keadaan, Tanda};
+pub(crate) use panggilan::metode_mengubah;
 use percabangan::{Cabang, NilaiCabang};
 use pola::PohonCocok;
 

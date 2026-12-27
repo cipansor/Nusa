@@ -1700,3 +1700,124 @@ lemma a() jamin ack(4, 4) == 0 { }
         eprintln!("{nama}: {lama:?} {akhir}");
     }
 }
+
+/// Struk dan enumerasi besar, `cocok` yang panjang, dan banyak `kembali` di
+/// verifier: hanya bagian yang disentuh yang dibayar.
+#[test]
+fn struk_dan_enumerasi_linear_di_verifier() {
+    let deret = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    let struk = format!(
+        "struk S {{ {} }}\n",
+        deret(1_000, &|i| format!("m{i}: bil, "))
+    );
+    let utuh = format!("S {{ {} }}", deret(1_000, &|i| format!("m{i}: {i}, ")));
+    let varian = format!(
+        "enumerasi V {{ {} }}\n",
+        deret(1_000, &|i| format!("V{i}(bil), "))
+    );
+    let pohon = "enumerasi P { Daun, Cabang(P, bil, P) }\n";
+    let kasus = [
+        (
+            "medan",
+            format!(
+                "{struk}fungsi f(s: S) -> S jamin hasil.m0 == 1 dan hasil == hasil {{ ubah t = s\n{}kembali t }}\n",
+                deret(1_000, &|i| format!("t.m{i} = {}\n", i + 1)),
+            ),
+        ),
+        (
+            "utuh",
+            format!("{struk}fungsi f() -> S jamin hasil == {utuh} {{ kembali {utuh} }}\n"),
+        ),
+        (
+            "salinan",
+            format!(
+                "{struk}fungsi f(s: S) {{\n{}}}\n",
+                deret(100, &|i| format!("ubah a{i} = s\na{i}.m{i} = 1\ntegas a{i} == a{i}\n")),
+            ),
+        ),
+        (
+            "varian",
+            format!(
+                "{varian}fungsi f(v: V) -> bil jamin hasil >= 0 {{ kembali cocok v {{ {} }} }}\n",
+                deret(1_000, &|i| format!("kasus V{i}(_) {{ {i} }} ")),
+            ),
+        ),
+        (
+            "kembali",
+            format!(
+                "{varian}fungsi f(v: V) -> V jamin hasil == v {{ cocok v {{ {} }} }}\n",
+                deret(1_000, &|i| format!("kasus V{i}(a) {{ kembali V::V{i}(a) }} ")),
+            ),
+        ),
+        (
+            "tulis",
+            format!(
+                "{varian}fungsi f(v: V) {{ ubah x = v; cocok &ubah x {{ {} }} tegas x == x }}\n",
+                deret(1_000, &|i| format!("kasus V{i}(a) {{ a = {i} }} ")),
+            ),
+        ),
+        (
+            "berurutan",
+            format!(
+                "enumerasi E {{ Kosong, Satu(bil) }}\nfungsi f(e: E) -> bil jamin hasil >= 0 {{ ubah c = e; ubah x = 0\n{}kembali x }}\n",
+                deret(1_000, &|i| format!(
+                    "cocok &ubah c {{ kasus Satu(n) {{ n = {i}; x = n }} lainnya {{ x = 1 }} }}\n"
+                )),
+            ),
+        ),
+        (
+            "bilangan",
+            format!(
+                "fungsi f(n: bil) -> bil jamin hasil >= 0 {{ kembali cocok n {{ {} lainnya {{ 0 }} }} }}\n",
+                deret(3_000, &|i| format!("kasus {i} {{ n }} ")),
+            ),
+        ),
+        (
+            "tipe",
+            format!(
+                "struk S0 {{ x: bil }}\n{}fungsi f(s: S300, t: S300) {{ ubah u = s; u = t; tegas u == t }}\n",
+                deret(300, &|i| format!("struk S{} {{ s: S{i} }}\n", i + 1)),
+            ),
+        ),
+        (
+            // Tiap lapis memuat lapis sebelumnya dua kali: 2^14 bilangan.
+            "tipe_bercabang",
+            format!(
+                "struk S0 {{ x: bil }}\n{}fungsi f(s: S14, t: S14) {{ ubah u = s; u = t; tegas u == t }}\n",
+                deret(14, &|i| format!("struk S{} {{ a: S{i}, b: S{i} }}\n", i + 1)),
+            ),
+        ),
+        (
+            "induksi",
+            format!(
+                "{pohon}fungsi c(p: &P) -> P {{ kembali cocok p {{ kasus Daun {{ P::Daun }} kasus Cabang(a, m, b) {{ P::Cabang(c(b), m, c(a)) }} }} }}
+lemma l(p: &P) jamin c(&c(p)) == p {{ cocok p {{ kasus Cabang(a, _, b) {{\n{}}} lainnya {{ }} }} }}\n",
+                deret(200, &|_| "l(a); l(b)\n".into()),
+            ),
+        ),
+        (
+            "larik",
+            format!(
+                "struk T {{ x: bil, y: bil }}\nfungsi f(a: [T; 400]) {{ ubah b = a\n{}tegas b[0].x >= 0 }}\n",
+                deret(1_000, &|i| format!("b[{}].x = {i}\n", i % 400)),
+            ),
+        ),
+    ];
+    for (nama, isi) in kasus {
+        let f = tulis(
+            &format!("bentuk_{nama}.ns"),
+            &format!("{isi}fungsi utama() {{ }}\n"),
+        );
+        let (o, lama) = jalankan_terukur(&["bukti", f.to_str().unwrap()]);
+        let keluar = String::from_utf8_lossy(&o.stdout);
+        if !keluar.contains("ringkasan") {
+            assert!(galat(&o).contains("z3"), "{nama}: {}", galat(&o));
+            return;
+        }
+        let akhir = keluar.lines().last().unwrap_or_default();
+        assert!(o.status.success(), "{nama}: {akhir}");
+        assert!(akhir.contains(" 0 fungsi dilewati"), "{nama}: {akhir}");
+        assert!(lama < BATAS, "{nama}: {lama:?}");
+        eprintln!("{nama}: {lama:?} {akhir}");
+    }
+}

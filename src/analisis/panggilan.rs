@@ -6,6 +6,11 @@ use super::*;
 /// Metode yang mengubah `Daftar<T>` penerimanya.
 const METODE_UBAH: &[&str] = &["tambah", "sisip", "hapus", "keluarkan", "tukar", "urutkan"];
 
+/// Metode bawaan `nama` mengubah penerimanya.
+pub(crate) fn metode_mengubah(nama: &str) -> bool {
+    METODE_UBAH.contains(&nama)
+}
+
 impl Pemeriksa<'_> {
     pub(super) fn metode_ubah(&mut self, e: &Expr, args: &[Expr], nama: &str) -> Ty {
         // Banyak argumen selain penerimanya.

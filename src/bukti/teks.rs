@@ -4,8 +4,11 @@
 //! punya *identitas*, simbol bulat di `Nl::term`, yang ikut disalin bersama
 //! nilainya. Tiga fungsi SMT tak tertafsir bekerja atas identitas itu, jadi
 //! `jika s.bisa_bil() { s sebagai bil }` terbukti aman selama kedua `s` nilai
-//! yang sama. Dua teks berbeda tidak boleh berbagi identitas; teks yang
-//! asalnya tidak dikenal mendapat identitas segar.
+//! yang sama. Teks yang asalnya tidak dikenal mendapat identitas segar.
+//!
+//! Setiap fakta harus benar bila identitas diartikan sebagai nomor isinya:
+//! dua teks beridentitas sama persis bila isinya sama. Karena itu `a == b`
+//! adalah kesamaan identitasnya.
 
 use super::*;
 use crate::pustaka::{self, Pustaka};
@@ -16,20 +19,48 @@ const BILANGAN: &str = "teks.bilangan";
 const NILAI: &str = "teks.nilai";
 /// Dapat dibaca sebagai `pecah`; setiap [`BILANGAN`] juga dapat.
 const PECAHAN: &str = "teks.pecahan";
+const PANJANG: &str = "teks.panjang";
+/// Nomor literal; dua literal berbeda isinya berbeda.
+const LITERAL: &str = "teks.literal";
 
-impl Vc<'_> {
+impl<'a> Vc<'a> {
     /// Teks baru yang tidak dikenal isinya.
     pub(super) fn teks_nl(&mut self, panjang: String) -> Nl {
-        Nl {
-            term: self.segar("teks", &Ty::Teks),
-            ty: Ty::Teks,
-            panjang: Some(panjang),
-            rentang: None,
+        Nl::baru(self.segar("teks", &Ty::Teks), Ty::Teks).berpanjang(Some(panjang))
+    }
+
+    /// `(teks.panjang id)`.
+    pub(super) fn panjang_isi(&mut self, id: &str) -> String {
+        let f = self.fungsi_smt(PANJANG.into(), &["Int"], "Int");
+        format!("({f} {id})")
+    }
+
+    /// Catat bahwa panjang yang diketahui dari `n` adalah panjang isinya,
+    /// supaya masih diketahui setelah `n` disimpan di dalam nilai lain.
+    pub(super) fn tautkan_panjang(&mut self, n: &Nl) {
+        let (Ty::Teks, Some(l)) = (&n.ty, &n.panjang) else {
+            return;
+        };
+        let isi = self.panjang_isi(&n.term);
+        if *l != isi && self.model.sekali(format!("{isi} {l}")) {
+            self.skrip.push_str(&format!("(assert (= {isi} {l}))\n"));
         }
     }
 
     pub(super) fn literal_teks(&mut self, t: &str) -> Nl {
+        let panjang = Some(t.len().to_string());
+        // Suku SMT tidak pernah diawali kutip.
+        let kunci = format!("\"{t}");
+        if let Some(id) = self.atom_suku.get(&kunci) {
+            return Nl::baru(id.clone(), Ty::Teks).berpanjang(panjang);
+        }
         let nl = self.teks_nl(t.len().to_string());
+        let nomor = self.atom_suku.len();
+        self.atom_suku.insert(kunci, nl.term.clone());
+        self.model.catat_pasti(&nl.term);
+        let f = self.fungsi_smt(LITERAL.into(), &["Int"], "Int");
+        self.skrip
+            .push_str(&format!("(assert (= ({f} {}) {nomor}))\n", nl.term));
         if pustaka::bisa_pecah(t.as_bytes()) {
             self.deklarasi_teks();
             self.skrip
@@ -128,15 +159,14 @@ impl Vc<'_> {
             return self.buram("pecah", ty);
         }
         let nilai = format!("({} {})", NILAI, id);
-        Nl {
-            term: self.definisi("nilai_teks", ty, nilai),
-            ty: ty.clone(),
-            panjang: None,
-            rentang: (!self.spek).then(|| batas128(ty)),
-        }
+        let nilai = self.definisi("nilai_teks", ty, nilai);
+        Nl::baru(nilai, ty.clone()).berentang(match self.spek {
+            true => Some(TAK_BERBATAS),
+            false => Some(batas128(ty)),
+        })
     }
 
-    pub(super) fn pustaka(&mut self, f: Pustaka, args: &[Expr], j: &mut Jalur) -> Nl {
+    pub(super) fn pustaka(&mut self, f: Pustaka, args: &'a [Expr], j: &mut Jalur) -> Nl {
         let mut nilai: Vec<Nl> = args.iter().map(|a| self.eks(a, j)).collect();
         match (f, nilai.as_mut_slice()) {
             (Pustaka::Cari, [s, q]) => {
@@ -162,12 +192,7 @@ impl Vc<'_> {
     }
 
     fn logika(term: String) -> Nl {
-        Nl {
-            term,
-            ty: Ty::Log,
-            panjang: None,
-            rentang: None,
-        }
+        Nl::baru(term, Ty::Log)
     }
 
     /// Panjang operan sambungan atau argumen pustaka: `huruf` satu byte.

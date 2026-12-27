@@ -1118,17 +1118,16 @@ fungsi utama() -> bil {
 }
 
 #[test]
-fn bebas_jaga_menolak_muatan_enum_yang_belum_dimodelkan() {
+fn bebas_jaga_menolak_isi_daftar_yang_belum_dimodelkan() {
     let d = dir("bebas-jaga-muatan");
     let f = tulis(
         &d,
         "program.ns",
         r#"
-enumerasi Pesan { Angka(bil) }
 fungsi utama() -> bil {
-    ub jumlah: bil = 0;
-    ub total: bil = 10;
-    cetak(Pesan::Angka(total / jumlah))
+    ub angka: Daftar<bil> = daftar();
+    angka.tambah(0);
+    cetak(10 / angka[0])
     kembali 0
 }
 "#,
@@ -1623,7 +1622,7 @@ fn bukti_kontrak_yang_menyebut_diri_sendiri() {
     let d = dir("bukti-kontrak-rekursif");
     for (i, (jamin, benar)) in [
         ("panjang(satu(x)) == panjang(hasil)", true),
-        ("satu(x)[0] == x", false),
+        ("satu(x)[0] == x", true),
         ("satu(x)[0] == x + 1", false),
         ("satu(x)[0] == satu(x + 1)[0]", false),
     ]
@@ -1750,7 +1749,7 @@ fungsi utama() -> bil { kembali 0 }
 }
 
 #[test]
-fn bukti_kesamaan_pecah_dan_irisan_bersarang_dilewati() {
+fn bukti_kesamaan_pecah_dan_irisan_bersarang_tidak_terbukti() {
     if !ada_z3() {
         return;
     }
@@ -1770,7 +1769,7 @@ fungsi utama() -> bil { kembali 0 }
     let o = jalankan(&["bukti", f.to_str().unwrap()]);
     assert!(!o.status.success());
     let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
-    assert!(gabung.contains("belum dimodelkan"), "{gabung}");
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
 
     let f = tulis(
         &d,
@@ -1788,7 +1787,7 @@ fungsi utama() -> bil { kembali 0 }
     let o = jalankan(&["bukti", f.to_str().unwrap()]);
     assert!(!o.status.success());
     let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
-    assert!(gabung.contains("belum dimodelkan"), "{gabung}");
+    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
 }
 
 #[test]
@@ -1837,7 +1836,7 @@ fungsi utama() -> bil { kembali 0 }
 }
 
 #[test]
-fn bukti_jamin_koleksi_tidak_diasumsikan_di_pemanggil() {
+fn bukti_jamin_koleksi_berlaku_di_pemanggil() {
     if !ada_z3() {
         return;
     }
@@ -1854,6 +1853,7 @@ fungsi f() -> [bil; 1]
 fungsi utama() -> bil {
     ub a: [bil; 1] = f();
     tegas a[0] == 7
+    tegas a[0] == 8
     kembali 0
 }
 "#,
@@ -1862,7 +1862,8 @@ fungsi utama() -> bil {
     assert!(!o.status.success());
     let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
     assert!(gabung.contains("[ok] f"), "{gabung}");
-    assert!(gabung.contains("TAK TERBUKTI"), "{gabung}");
+    assert!(gabung.contains(" terbukti  baris 9    `tegas`"), "{gabung}");
+    assert!(gabung.contains("TAK TERBUKTI baris 10"), "{gabung}");
 }
 
 #[test]

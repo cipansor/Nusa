@@ -13,9 +13,11 @@ const PESAN_ANGGARAN: &str =
     "anggaran waktu verifikasi habis (atur NUSA_BUKTI_DETIK untuk menambah)";
 
 /// Simbol yang ditampilkan paling banyak per contoh penyangkal.
-const MAKS_SIMBOL_MODEL: usize = 16;
+pub(super) const MAKS_SIMBOL_MODEL: usize = 16;
+/// Suku yang ditelusuri untuk mencarinya.
+const MAKS_TELUSUR_MODEL: usize = 4 * MAKS_SIMBOL_MODEL;
 
-impl Vc<'_> {
+impl<'a> Vc<'a> {
     /// Catat kewajiban bukti: `harus` berlaku di bawah kondisi jalur `pc`.
     /// Pemeriksaan ditulis ke skrip fungsi dan diputuskan sekaligus saat
     /// fungsi selesai dieksekusi (satu proses Z3 per fungsi, inkremental).
@@ -61,19 +63,27 @@ impl Vc<'_> {
     /// simbol di definisi konstanta segar yang dipakainya.
     fn simbol_model(&self, harus: &str) -> Vec<String> {
         let mut hasil: Vec<String> = Vec::new();
+        let mut dilihat: HashSet<String> = HashSet::new();
         let mut antre = vec![harus.to_string()];
         while let Some(teks) = antre.pop() {
             for t in teks.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
-                if hasil.len() >= MAKS_SIMBOL_MODEL {
+                if hasil.len() >= MAKS_SIMBOL_MODEL || dilihat.len() >= MAKS_TELUSUR_MODEL {
                     return hasil;
                 }
-                if !self.simbol.contains(t) || hasil.iter().any(|x| x == t) {
+                let anak = self.model.anak.get(t);
+                let (tampil, arti) = (self.simbol.contains(t), self.arti.get(t));
+                if !tampil && arti.is_none() && anak.is_none() || !dilihat.insert(t.to_string()) {
                     continue;
                 }
-                hasil.push(t.to_string());
-                if let Some(d) = self.arti.get(t) {
-                    antre.push(d.clone());
+                if tampil {
+                    // Muatan baru berarti bila variannya diketahui.
+                    let varian = self.model.varian_pemuat(t);
+                    hasil.extend(varian.filter(|v| dilihat.insert(v.clone())));
+                    hasil.push(t.to_string());
                 }
+                // Struk dan enumerasi ditampilkan lewat isinya.
+                antre.extend(arti.cloned());
+                antre.extend(anak.map(|a| a.join(" ")));
             }
         }
         hasil
@@ -110,7 +120,10 @@ impl Vc<'_> {
                 continue;
             }
             t.hasil = h;
-            t.model = m;
+            t.model = match h {
+                Hasil::Gagal => m.and_then(|m| self.model.sebutkan(&m, self.sema)),
+                _ => m,
+            };
         }
     }
 
@@ -118,36 +131,16 @@ impl Vc<'_> {
     /// tipenya dan `perlu`.
     pub(super) fn keadaan_awal(&mut self) -> Jalur {
         let f = self.fungsi;
-        let mut env = Env::new();
-        let mut pc = Pc::default();
-        for p in &f.params {
-            let s = self.segar(&p.nama, &p.ty);
-            let panjang = match &p.ty {
-                Ty::Array(_, n) => Some(n.to_string()),
-                Ty::Irisan(_) => {
-                    let l = self.segar(&format!("{}_len", s), &Ty::Bil);
-                    pc.push(rentang_panjang(&l));
-                    Some(l)
-                }
-                lain => self.panjang_segar(&s, lain),
-            };
-            if let Some(d) = domain(&p.ty, &s) {
-                pc.push(d);
-            }
-            let nilai = Nl {
-                term: s,
-                ty: p.ty.clone(),
-                panjang,
-                rentang: None,
-            };
-            env.insert(p.nama.clone(), nilai.clone());
-            self.param_nilai.insert(p.nama.clone(), nilai);
-        }
         let mut j = Jalur {
-            env,
-            pc,
+            env: Env::new(),
+            pc: Pc::default(),
             hidup: true,
         };
+        for p in &f.params {
+            let nilai = self.sembarang(&p.nama, lihat(&p.ty), &mut j);
+            self.params.push(nilai.clone());
+            j.env.insert(p.nama.clone(), nilai);
+        }
         let lama_spek = self.spek_mulai();
         for e in &f.perlu {
             let n = self.eks(e, &mut j);
@@ -331,7 +324,7 @@ pub(super) fn jalankan_z3(
     hasil
 }
 
-/// `((x_1 5) (y_2 (- 3)))` menjadi `x_1 = 5, y_2 = -3`.
+/// Simpan jawaban `(get-value …)` untuk tugas `kini` yang tidak terbukti.
 fn selesaikan_model(
     hasil: &mut [(Hasil, Option<String>)],
     kini: Option<usize>,
@@ -339,46 +332,7 @@ fn selesaikan_model(
 ) {
     let teks = std::mem::take(model);
     let Some(k) = kini else { return };
-    if hasil[k].0 != Hasil::Gagal {
-        return;
-    }
-    let isi = teks.trim();
-    let isi = isi
-        .strip_prefix('(')
-        .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(isi);
-    let mut pasangan = Vec::new();
-    let mut tingkat = 0i32;
-    let mut mulai = None;
-    for (i, c) in isi.char_indices() {
-        match c {
-            '(' => {
-                if tingkat == 0 {
-                    mulai = Some(i + 1);
-                }
-                tingkat += 1;
-            }
-            ')' => {
-                tingkat -= 1;
-                if tingkat == 0 {
-                    if let Some(m) = mulai.take() {
-                        let p = isi[m..i].trim();
-                        if let Some((nama, nilai)) = p.split_once(char::is_whitespace) {
-                            let nilai = nilai.trim();
-                            let nilai =
-                                match nilai.strip_prefix("(- ").and_then(|s| s.strip_suffix(')')) {
-                                    Some(angka) => format!("-{}", angka),
-                                    None => nilai.to_string(),
-                                };
-                            pasangan.push(format!("{} = {}", nama, nilai));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if !pasangan.is_empty() {
-        hasil[k].1 = Some(pasangan.join(", "));
+    if hasil[k].0 == Hasil::Gagal {
+        hasil[k].1 = Some(teks);
     }
 }

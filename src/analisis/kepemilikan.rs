@@ -86,6 +86,12 @@ impl Pemeriksa<'_> {
         }
     }
 
+    /// Nilai yang dibaca di sini berpindah bila tidak dapat disalin. Kontrak
+    /// tidak pernah dijalankan, jadi nilai di sana hanya dilihat.
+    pub(super) fn memindahkan(&self) -> bool {
+        self.ctx.jangan_pindah == 0 && !self.ctx.dalam_kontrak
+    }
+
     /// Isi pinjaman `e` (bertipe `isi`) dipakai sebagai nilai tetapi tidak
     /// dapat disalin: ia berpindah keluar. Isi itu milik pihak lain, jadi
     /// tempatnya harus diisi lagi sebelum pinjamannya berakhir. Program tidak
@@ -122,7 +128,7 @@ impl Pemeriksa<'_> {
     /// dapat disalin. Wadahnya tidak boleh berlubang, dan elemen mana yang
     /// berpindah baru diketahui saat program berjalan.
     pub(super) fn larang_pindah_elemen(&mut self, span: Span, wadah: &Expr, t: &Ty) {
-        if self.ctx.jangan_pindah > 0 || self.s.boleh_salin(t) {
+        if !self.memindahkan() || self.s.boleh_salin(t) {
             return;
         }
         let tempat = self.tempat(wadah);

@@ -9,8 +9,8 @@ const NILAI_CABANG: &str = "jika";
 const MASUK: &str = "invarian berlaku saat masuk loop";
 const DIPERTAHANKAN: &str = "invarian dipertahankan oleh badan loop";
 
-impl Vc<'_> {
-    pub(super) fn blok(&mut self, b: &Block, j: &mut Jalur) {
+impl<'a> Vc<'a> {
+    pub(super) fn blok(&mut self, b: &'a Block, j: &mut Jalur) {
         if let Some(n) = self.isi_blok(b, j) {
             j.env.insert(NILAI_CABANG.into(), n);
         }
@@ -18,34 +18,20 @@ impl Vc<'_> {
 
     /// Jalankan `b`, lalu hitung nilainya selagi variabel di dalamnya masih
     /// terlihat.
-    fn isi_blok(&mut self, b: &Block, j: &mut Jalur) -> Option<Nl> {
-        self.pulih.push(Vec::new());
-        self.bayang.push(HashSet::new());
-        for s in &b.stmts {
-            if !j.hidup {
-                break;
-            }
-            self.stmt(s, j);
-        }
-        let nilai = b.nilai.as_ref().filter(|_| j.hidup);
-        let nilai = nilai.map(|n| self.eks(n, j));
-        if let Some(lama) = self.pulih.pop() {
-            for (n, v) in lama.into_iter().rev() {
-                match v {
-                    Some(v) => {
-                        j.env.insert(n, v);
-                    }
-                    None => {
-                        j.env.remove(&n);
-                    }
+    fn isi_blok(&mut self, b: &'a Block, j: &mut Jalur) -> Option<Nl> {
+        self.di_lingkup(Vec::new(), j, |vc, j| {
+            for s in &b.stmts {
+                if !j.hidup {
+                    break;
                 }
+                vc.stmt(s, j);
             }
-        }
-        self.bayang.pop();
-        nilai
+            let nilai = b.nilai.as_ref().filter(|_| j.hidup);
+            nilai.map(|n| vc.eks(n, j))
+        })
     }
 
-    fn jika(&mut self, kond: &Expr, maka: &Block, lain: Option<&Block>, j: &mut Jalur) {
+    fn jika(&mut self, kond: &'a Expr, maka: &'a Block, lain: Option<&'a Block>, j: &mut Jalur) {
         let k = self.eks(kond, j);
         let mut a = j.clone();
         a.pc.push(k.term.clone());
@@ -63,11 +49,24 @@ impl Vc<'_> {
     /// `jika … { a } lain { b }` sebagai nilai: tiap cabang menitipkan
     /// nilainya di lingkungannya, sehingga ikut digabung seperti variabel yang
     /// diubah kedua cabang.
-    pub(super) fn jika_nilai(&mut self, p: &JikaNilai, ty: &Ty, j: &mut Jalur) -> Nl {
+    pub(super) fn jika_nilai(&mut self, p: &'a JikaNilai, ty: &Ty, j: &mut Jalur) -> Nl {
+        self.nilai_cabang("jika", ty, j, |vc, j| {
+            vc.jika(&p.kond, &p.maka, Some(&p.lain), j)
+        })
+    }
+
+    /// Nilai yang dititipkan cabang-cabang yang dijalankan `isi`.
+    pub(super) fn nilai_cabang(
+        &mut self,
+        dasar: &str,
+        ty: &Ty,
+        j: &mut Jalur,
+        isi: impl FnOnce(&mut Self, &mut Jalur),
+    ) -> Nl {
         // Pinjaman yang disimpan di dalam cabang bukan argumen panggilan di
         // luarnya, lihat `pinjam_ubah`.
         let dipinjam = std::mem::take(&mut self.dipinjam_ubah);
-        self.jika(&p.kond, &p.maka, Some(&p.lain), j);
+        isi(self, j);
         self.dipinjam_ubah = dipinjam;
         let nilai = j.env.get(NILAI_CABANG).cloned();
         j.env.remove(NILAI_CABANG);
@@ -82,113 +81,34 @@ impl Vc<'_> {
                 n
             }
             _ => {
-                // Kedua cabang keluar: sisa ekspresinya tidak pernah dihitung.
+                // Semua cabang keluar: sisa ekspresinya tidak pernah dihitung.
                 j.pc.push("false".into());
-                self.buram("jika", ty)
+                self.buram(dasar, ty)
             }
         }
     }
 
-    pub(super) fn stmt(&mut self, st: &Stmt, j: &mut Jalur) {
+    pub(super) fn stmt(&mut self, st: &'a Stmt, j: &mut Jalur) {
         match st {
             Stmt::Ikat {
                 nama, nilai, ty, ..
             } => {
                 let mut n = self.eks(nilai, j);
-                let nilai_ty = n.ty.clone();
                 if let Some(t) = ty {
-                    n.ty = t.clone();
-                    if let Ty::Array(_, k) = t {
-                        n.panjang = Some(k.to_string());
-                    } else if n.panjang.is_none() {
-                        if let Ty::Array(_, k) = &nilai_ty {
-                            n.panjang = Some(k.to_string());
-                        }
-                    }
-                } else if let Ty::Array(_, k) = &n.ty {
-                    n.panjang = Some(k.to_string());
-                }
-                let lama = j.env.get(nama).cloned();
-                let sudah_bayang = self.bayang.iter().any(|f| f.contains(nama));
-                if !sudah_bayang && self.param_nilai.contains_key(nama) {
-                    if let Some(v) = lama.clone() {
-                        self.param_nilai.insert(nama.clone(), v);
-                    }
-                }
-                if let Some(frame) = self.pulih.last_mut() {
-                    frame.push((nama.clone(), lama));
-                }
-                if let Some(frame) = self.bayang.last_mut() {
-                    frame.insert(nama.clone());
+                    n = n.bertipe(t);
                 }
                 let n = self.simpan_atomik(nama, n);
-                j.env.insert(nama.clone(), n);
+                self.deklarasikan(nama.clone(), n, j);
             }
             // `r = v` lewat pinjaman: isi pemiliknya sudah dilupakan saat
             // dipinjam, dan `r` sendiri tetap pinjaman yang sama.
-            Stmt::Tugas { target, nilai, .. } if self.sema.baca_lewat.contains(&target.id) => {
-                self.eks(nilai, j);
-                self.eks(target, j);
+            Stmt::Tugas { target, nilai, .. } => {
+                // Urutan jalannya: nilai, indeks, baru wadahnya.
+                let v = self.eks(nilai, j);
+                if let (_, Some(t)) = self.telusuri(target, j) {
+                    self.tulis(&t, v, j);
+                }
             }
-            Stmt::Tugas { target, nilai, .. } => match &target.kind {
-                ExprKind::Var(nama) => {
-                    let mut n = self.eks(nilai, j);
-                    let nilai_ty = n.ty.clone();
-                    // Tipe deklarasi (mis. irisan) harus dipertahankan;
-                    // panjang tetap mengikuti nilai yang baru ditugaskan.
-                    if let Some(lama) = j.env.get(nama) {
-                        n.ty = lama.ty.clone();
-                        if let Ty::Array(_, k) = &n.ty {
-                            n.panjang = Some(k.to_string());
-                        } else if n.panjang.is_none() {
-                            if let Ty::Array(_, k) = &nilai_ty {
-                                n.panjang = Some(k.to_string());
-                            }
-                        }
-                    }
-                    let n = self.simpan_atomik(nama, n);
-                    j.env.insert(nama.clone(), n);
-                }
-                ExprKind::Indeks { dasar, indeks } => {
-                    if let ExprKind::Var(nama) = &dasar.kind {
-                        // Urutan jalannya: nilai, indeks, baru wadahnya.
-                        let v = self.eks(nilai, j);
-                        let i = self.eks(indeks, j);
-                        let dasar_n = match j.env.get(nama).cloned() {
-                            Some(x) => x,
-                            None => return,
-                        };
-                        let len = self.panj(dasar_n.clone());
-                        let pc = j.pc.clone();
-                        let desk = format!("batas indeks pada penugasan `{}[...]`", nama);
-                        if indeks_pasti(&i, &len) {
-                            self.tugas_pasti(desk, target.span.baris);
-                        } else {
-                            self.tugas(
-                                desk,
-                                target.span.baris,
-                                format!("(and (<= 0 {}) (< {} {}))", i.term, i.term, len),
-                                &pc,
-                            );
-                        }
-                        if matches!(dasar_n.ty, Ty::Ref { .. }) {
-                            // Isi pemiliknya sudah dilupakan saat dipinjam.
-                            return;
-                        }
-                        let baru = Nl {
-                            term: format!("(store {} {} {})", dasar_n.term, i.term, v.term),
-                            ty: dasar_n.ty.clone(),
-                            panjang: dasar_n.panjang.clone(),
-                            rentang: None,
-                        };
-                        let baru = self.simpan_atomik(nama, baru);
-                        j.env.insert(nama.clone(), baru);
-                    } else {
-                        self.tugas_bertingkat(target, nilai, j);
-                    }
-                }
-                _ => self.tugas_bertingkat(target, nilai, j),
-            },
             Stmt::Jika {
                 kond, maka, lain, ..
             } => {
@@ -201,10 +121,9 @@ impl Vc<'_> {
                 ..
             } => {
                 self.periksa_invarian(invarian, MASUK, j);
-                let mut diubah = ditugaskan(badan);
-                kumpul_pinjam(kond, &mut diubah, &HashSet::new());
+                let diubah = Diubah::oleh_blok(self.sema, badan).dan_ekspresi(self.sema, kond);
                 let mut h = j.clone();
-                self.havok_diubah(&mut h, &diubah, None);
+                self.havok_diubah(&mut h, &diubah);
                 self.anggap_invarian(invarian, &mut h);
                 let mut bj = h.clone();
                 let k = self.eks(kond, &mut bj);
@@ -243,18 +162,9 @@ impl Vc<'_> {
                 let mut h = j.clone();
                 h.pc.push(format!("(= {} {})", awal, a_term));
                 h.pc.push(format!("(= {} {})", akhir, b_term));
-                self.binder_mulai(nama, j);
                 let i_sym = self.segar(nama, &Ty::Bil);
                 let rentang_i = rentang_indeks(&a, &b, *inklusif);
-                h.env.insert(
-                    nama.clone(),
-                    Nl {
-                        term: i_sym.clone(),
-                        ty: Ty::Bil,
-                        panjang: None,
-                        rentang: rentang_i,
-                    },
-                );
+                let i_nl = Nl::baru(i_sym.clone(), Ty::Bil).berentang(rentang_i);
                 let batas = if *inklusif {
                     format!("(< {} (+ {} 1))", i_sym, akhir)
                 } else {
@@ -264,8 +174,8 @@ impl Vc<'_> {
                 for i in &inv {
                     h.pc.push(i.clone());
                 }
-                let diubah = ditugaskan(badan);
-                self.havok_diubah(&mut h, &diubah, Some(nama));
+                let diubah = Diubah::oleh_blok(self.sema, badan);
+                self.havok_diubah(&mut h, &diubah);
                 let mut bj = h.clone();
                 let kond = if *inklusif {
                     format!("(<= {} {})", i_sym, akhir)
@@ -273,7 +183,7 @@ impl Vc<'_> {
                     format!("(< {} {})", i_sym, akhir)
                 };
                 bj.pc.push(kond.clone());
-                self.binder_blok(nama, badan, &mut bj);
+                self.blok_dengan(nama, i_nl, badan, &mut bj);
                 for i in &inv {
                     self.tugas(
                         "invarian `untuk` dipertahankan".into(),
@@ -288,8 +198,7 @@ impl Vc<'_> {
                 // karena `i < akhir` bersama `i >= akhir` membuat asumsi palsu.
                 let mut keluar_ = j.clone();
                 keluar_.pc.push(format!("(= {} {})", akhir, b_term));
-                let diubah = ditugaskan(badan);
-                self.havok_diubah(&mut keluar_, &diubah, Some(nama));
+                self.havok_diubah(&mut keluar_, &diubah);
                 // Simbol keluar privat: jangan menimpa binding luar yang
                 // mungkin dibayangi oleh variabel loop.
                 let i_keluar = self.segar(nama, &Ty::Bil);
@@ -308,7 +217,7 @@ impl Vc<'_> {
                 badan,
                 ..
             } => {
-                let w = self.eks(wadah, j);
+                let w = self.eks_dasar(wadah, j);
                 if invarian.is_empty() && self.coba_unroll_isi(j, nama, &w, badan) {
                     return;
                 }
@@ -318,7 +227,7 @@ impl Vc<'_> {
                 // yang memenuhi invariannya. Wadahnya tidak berubah karena
                 // dipinjam selama iterasi.
                 let mut keluar_ = j.clone();
-                self.havok_diubah(&mut keluar_, &ditugaskan(badan), Some(nama));
+                self.havok_diubah(&mut keluar_, &Diubah::oleh_blok(self.sema, badan));
                 self.anggap_invarian(invarian, &mut keluar_);
                 let mut h = keluar_.clone();
                 h.pc.push(format!("(<= 0 {})", i_sym));
@@ -328,25 +237,12 @@ impl Vc<'_> {
                     h.pc.push(format!("(< {} {})", i_sym, len));
                 }
                 let el = match &w.ty {
-                    Ty::Array(t, _) | Ty::Irisan(t) => Nl {
-                        term: format!("(select {} {})", w.term, i_sym),
-                        ty: (**t).clone(),
-                        panjang: self.panjang_segar(nama, t),
-                        rentang: None,
-                    },
+                    Ty::Array(..) | Ty::Irisan(_) => self.elemen_larik(&w, &i_sym),
                     Ty::Teks => self.buram(nama, &Ty::Huruf),
-                    lain => {
-                        let t = match lain {
-                            Ty::Ref { dalam, .. } => elemen(dalam),
-                            lain => elemen(lain),
-                        };
-                        self.buram(nama, &t)
-                    }
+                    Ty::Ref { dalam, .. } => self.buram(nama, &elemen(dalam)),
+                    lain => self.buram(nama, &elemen(lain)),
                 };
-                self.binder_mulai(nama, j);
-                h.env.insert(nama.clone(), el);
-                self.binder_blok(nama, badan, &mut h);
-                pulihkan(&mut h.env, nama, &j.env);
+                self.blok_dengan(nama, el, badan, &mut h);
                 self.periksa_invarian(invarian, DIPERTAHANKAN, &h);
                 *j = keluar_;
             }
@@ -405,14 +301,19 @@ impl Vc<'_> {
             Stmt::Henti(_) | Stmt::Lanjut(_) => {
                 j.hidup = false;
             }
-            Stmt::Cocok { .. } => self.lewati_cocok(j),
+            Stmt::Cocok {
+                nilai,
+                kasus,
+                lainnya,
+                ..
+            } => self.cocok(nilai, kasus, lainnya.as_ref(), j),
             Stmt::Blok(b) | Stmt::Takaman(b) => self.blok(b, j),
         }
     }
 
     /// Setiap invarian berlaku di `j`; yang sudah dibuktikan boleh dipakai
     /// untuk yang berikutnya.
-    fn periksa_invarian(&mut self, invarian: &[Expr], desk: &str, j: &Jalur) {
+    fn periksa_invarian(&mut self, invarian: &'a [Expr], desk: &str, j: &Jalur) {
         if !j.hidup {
             return;
         }
@@ -431,7 +332,7 @@ impl Vc<'_> {
         self.spek_selesai(lama_spek);
     }
 
-    fn anggap_invarian(&mut self, invarian: &[Expr], j: &mut Jalur) {
+    fn anggap_invarian(&mut self, invarian: &'a [Expr], j: &mut Jalur) {
         let lama_spek = self.spek_mulai();
         for e in invarian {
             let t = self.eks(e, j);
@@ -451,8 +352,8 @@ impl Vc<'_> {
         nama: &str,
         [a, b]: [&Nl; 2],
         inklusif: bool,
-        invarian: &[Expr],
-        badan: &Block,
+        invarian: &'a [Expr],
+        badan: &'a Block,
         j: &mut Jalur,
     ) {
         let awal = self.definisi(&format!("{nama}_awal"), &Ty::Bil, Self::term_tertanda(a));
@@ -461,13 +362,9 @@ impl Vc<'_> {
             false => Self::term_tertanda(b),
         };
         let batas = self.definisi(&format!("{nama}_batas"), &Ty::Bil, batas);
-        let indeks = |term: String, rentang: Option<Rentang>| Nl {
-            term,
-            ty: Ty::Bil,
-            panjang: None,
-            rentang,
-        };
-        self.binder_mulai(nama, j);
+        let luar = j.env.get(nama).cloned();
+        let indeks =
+            |term: String, rentang: Option<Rentang>| Nl::baru(term, Ty::Bil).berentang(rentang);
         let mut masuk = j.clone();
         let rentang_awal = (a.ty == Ty::Bil).then(|| a.batas()).flatten();
         let i = indeks(awal.clone(), rentang_awal.or(Some(TAK_BERBATAS)));
@@ -475,42 +372,32 @@ impl Vc<'_> {
         self.periksa_invarian(invarian, MASUK, &masuk);
 
         let mut keluar = j.clone();
-        self.havok_diubah(&mut keluar, &ditugaskan(badan), Some(nama));
+        self.havok_diubah(&mut keluar, &Diubah::oleh_blok(self.sema, badan));
         let mut dalam = keluar.clone();
         let kini = self.segar(nama, &Ty::Bil);
         dalam.pc.push(format!("(<= {awal} {kini})"));
         dalam.pc.push(format!("(< {kini} {batas})"));
         let i = indeks(kini.clone(), rentang_indeks(a, b, inklusif));
-        dalam.env.insert(nama.into(), i);
-        self.anggap_invarian(invarian, &mut dalam);
-        self.binder_blok(nama, badan, &mut dalam);
-        let i = indeks(format!("(+ {kini} 1)"), Some(TAK_BERBATAS));
-        dalam.env.insert(nama.into(), i);
-        self.periksa_invarian(invarian, DIPERTAHANKAN, &dalam);
+        self.di_lingkup(vec![(nama.into(), i)], &mut dalam, |vc, j| {
+            vc.anggap_invarian(invarian, j);
+            vc.blok(badan, j);
+            let i = indeks(format!("(+ {kini} 1)"), Some(TAK_BERBATAS));
+            j.env.insert(nama.into(), i);
+            vc.periksa_invarian(invarian, DIPERTAHANKAN, j);
+        });
 
         let akhir = format!("(ite (<= {awal} {batas}) {batas} {awal})");
         let akhir = self.definisi(&format!("{nama}_akhir"), &Ty::Bil, akhir);
         let i = indeks(akhir, Some(TAK_BERBATAS));
         keluar.env.insert(nama.into(), i);
         self.anggap_invarian(invarian, &mut keluar);
-        pulihkan(&mut keluar.env, nama, &j.env);
+        pulihkan(&mut keluar.env, vec![(nama.into(), luar)]);
         *j = keluar;
     }
 
-    pub(super) fn lewati_cocok(&mut self, j: &mut Jalur) {
-        self.lewat = Some("`cocok` belum dimodelkan oleh verifier".into());
-        j.hidup = false;
-    }
-
-    /// Penugasan ke medan atau elemen bertingkat: batas indeks dan isi
-    /// barunya belum dimodelkan, jadi fungsinya tidak boleh dinyatakan
-    /// terbukti.
-    fn tugas_bertingkat(&mut self, target: &Expr, nilai: &Expr, j: &mut Jalur) {
-        self.eks(nilai, j);
-        self.eks(target, j);
-        self.lewat.get_or_insert_with(|| {
-            "penugasan ke medan atau elemen bertingkat belum dimodelkan oleh verifier".into()
-        });
+    /// `badan` dengan `nama` berisi `n`.
+    pub(super) fn blok_dengan(&mut self, nama: &str, n: Nl, badan: &'a Block, j: &mut Jalur) {
+        self.di_lingkup(vec![(nama.into(), n)], j, |vc, j| vc.blok(badan, j));
     }
 
     /// Gabungkan dua jalur yang bercabang dari kondisi `asal` pada kondisi
@@ -535,62 +422,7 @@ impl Vc<'_> {
                         // binding lokal cabang itu, tidak terlihat di luar.
                         continue;
                     };
-                    let term = if na.term == nb.term {
-                        na.term.clone()
-                    } else {
-                        let ite = format!("(ite {} {} {})", k, na.term, nb.term);
-                        self.definisi(&nama, &na.ty, ite)
-                    };
-                    let gabung_panjang = |vc: &mut Self, pa: &str, pb: &str| {
-                        vc.definisi(
-                            &format!("{}_panjang", nama),
-                            &Ty::Bil,
-                            format!("(ite {} {} {})", k, pa, pb),
-                        )
-                    };
-                    let panjang = match (&na.panjang, &nb.panjang) {
-                        (Some(pa), Some(pb)) if pa == pb => Some(pa.clone()),
-                        (Some(pa), Some(pb)) => Some(gabung_panjang(self, pa, pb)),
-                        (Some(pa), None) => match &nb.ty {
-                            Ty::Irisan(_) => {
-                                let l = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
-                                panjang_pc.push(rentang_panjang(&l));
-                                Some(gabung_panjang(self, pa, &l))
-                            }
-                            Ty::Array(_, n) => Some(n.to_string()),
-                            _ => None,
-                        },
-                        (None, Some(pb)) => match &na.ty {
-                            Ty::Irisan(_) => {
-                                let l = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
-                                panjang_pc.push(rentang_panjang(&l));
-                                Some(gabung_panjang(self, &l, pb))
-                            }
-                            Ty::Array(_, n) => Some(n.to_string()),
-                            _ => None,
-                        },
-                        (None, None) => match (&na.ty, &nb.ty) {
-                            (Ty::Irisan(_), Ty::Irisan(_)) => {
-                                let la = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
-                                let lb = self.segar(&format!("{}__gabung", nama), &Ty::Bil);
-                                panjang_pc.push(rentang_panjang(&la));
-                                panjang_pc.push(rentang_panjang(&lb));
-                                Some(gabung_panjang(self, &la, &lb))
-                            }
-                            (Ty::Array(_, n), _) | (_, Ty::Array(_, n)) => Some(n.to_string()),
-                            _ => None,
-                        },
-                    };
-                    let nl = Nl {
-                        term,
-                        ty: na.ty.clone(),
-                        panjang,
-                        rentang: if na.ty == nb.ty {
-                            rentang_hull(na.batas(), nb.batas())
-                        } else {
-                            None
-                        },
-                    };
+                    let nl = self.gabung_nilai(&nama, k, na, nb, &mut panjang_pc);
                     env.insert(nama, nl);
                 }
                 // asal /\ ((k /\ jalur a) \/ (~k /\ jalur b)): penjaga tiap
@@ -611,14 +443,6 @@ impl Vc<'_> {
                 }
             }
         }
-    }
-}
-
-/// Variabel `nama` kembali berarti seperti di `luar`.
-fn pulihkan(env: &mut Env, nama: &str, luar: &Env) {
-    match luar.get(nama) {
-        Some(v) => env.insert(nama.into(), v.clone()),
-        None => env.remove(nama),
     }
 }
 

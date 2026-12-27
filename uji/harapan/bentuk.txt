@@ -1,0 +1,3 @@
+pesanan 7, kembalian 5
+tinggi 2 dan 2
+akar 9

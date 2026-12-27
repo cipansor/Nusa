@@ -114,12 +114,12 @@ fn bila(k: &str, a: &str, b: &str) -> String {
     }
 }
 
-fn semua_angka(args: &[Nl]) -> bool {
-    let angka = |a: &Nl| a.konstan().is_some() || a.term == BENAR || a.term == SALAH;
-    !args.is_empty() && args.iter().all(angka)
-}
-
 impl<'a> Vc<'a> {
+    /// Seluruh argumennya sudah pasti, sampai ke isinya.
+    fn semua_pasti(&self, args: &[Nl]) -> bool {
+        !args.is_empty() && args.iter().all(|a| self.pasti(a))
+    }
+
     fn info(&self, i: usize) -> &'a Info {
         &self.logika[i]
     }
@@ -141,9 +141,7 @@ impl<'a> Vc<'a> {
     fn env_param(f: &Fungsi, args: &[Nl]) -> Env {
         let mut env = Env::new();
         for (p, a) in f.params.iter().zip(args) {
-            let mut a = a.clone();
-            a.ty = p.ty.clone();
-            env.insert(p.nama.clone(), a);
+            env.insert(p.nama.clone(), a.clone().bertipe(&p.ty));
         }
         env
     }
@@ -152,71 +150,76 @@ impl<'a> Vc<'a> {
     /// fakta global: rentangnya tidak ikut, karena itu hanya berlaku di jalur
     /// tempat ia dihitung.
     fn argumen_bukti(&mut self, p: &Param, a: &Nl, j: &mut Jalur) -> Nl {
-        let mut a = a.clone();
+        let mut a = self.jadikan_utuh(a);
         let mut rentang = None;
-        if let Some(k) = a.konstan().filter(|_| yg_bulat(&p.ty)) {
-            a.term = num(k);
+        let ty = lihat(&p.ty);
+        if let Some(k) = a.konstan().filter(|_| self.skalar_smt(ty)) {
+            a.term = suku_literal(k, ty);
             rentang = titik(k);
         }
-        if matches!(p.ty, Ty::Array(..) | Ty::Irisan(_)) {
+        if matches!(ty, Ty::Array(..) | Ty::Irisan(_)) {
             self.lengkapi_panjang(&mut a, j);
         }
         if a.term.len() > BATAS_ARGUMEN {
-            a.term = match self.atom_argumen.get(&a.term) {
-                Some(c) => c.clone(),
-                None => {
-                    let c = self.definisi(&p.nama, &p.ty, a.term.clone());
-                    self.atom_argumen.insert(a.term, c.clone());
-                    c
-                }
-            };
+            a.term = self.nama_suku(&p.nama, ty, &a.term);
         }
-        a.ty = p.ty.clone();
+        if *ty == Ty::Teks {
+            self.tautkan_panjang(&a);
+            a.panjang = Some(self.panjang_isi(&a.term));
+        }
         a.rentang = rentang;
-        a
+        a.bertipe(ty)
     }
 
-    /// Argumen panggilan `a` untuk parameter `p`. `&larik` membawa isi larik
-    /// itu saat dipanggil. Isi `Daftar` dan pinjaman yang disimpan tidak
-    /// dimodelkan, jadi menjadi larik sembarang.
-    pub(super) fn argumen(&mut self, a: &Expr, p: Option<&Ty>, j: &mut Jalur) -> Nl {
-        let mut n = match &a.kind {
-            ExprKind::Alamat { ubah: false, dasar } => {
-                let mut d = self.eks(dasar, j);
-                self.lengkapi_panjang(&mut d, j);
-                match larik_skalar(&d.ty) {
-                    true => d,
-                    false => Nl {
-                        term: "0".into(),
-                        ty: self.sema.tipe.get(&a.id).cloned().unwrap_or(Ty::Bil),
-                        rentang: None,
-                        ..d
-                    },
-                }
-            }
-            _ => self.eks(a, j),
+    /// Argumen panggilan `a` untuk parameter `p`. Isi `Daftar` dan pinjaman
+    /// `&ubah` tidak dimodelkan, jadi menjadi larik sembarang.
+    pub(super) fn argumen(&mut self, a: &'a Expr, p: Option<&Ty>, j: &mut Jalur) -> Nl {
+        let mut n = self.eks(a, j);
+        let Some(p) = p.map(lihat) else {
+            return n;
         };
-        if let Some(p @ (Ty::Array(..) | Ty::Irisan(_))) = p {
+        if matches!(p, Ty::Array(..) | Ty::Irisan(_)) {
             self.lengkapi_panjang(&mut n, j);
             if !matches!(n.ty, Ty::Array(..) | Ty::Irisan(_)) {
-                n.term = self.segar("isi", p);
+                let isi = self.segar_nilai("isi", p);
+                n = Nl::baru(isi, p.clone()).berpanjang(n.panjang);
             }
-            n.ty = p.clone();
         }
-        n
+        match matches!(p, Ty::Ref { .. }) {
+            true => n,
+            false => n.bertipe(p),
+        }
     }
 
     /// Fungsi yang hasilnya tidak diketahui apa-apanya, juga rentangnya:
     /// di kontrak ia tidak dijalankan, jadi tidak ada yang memotongnya.
     fn tak_diketahui(&mut self, nama: &str, hasil: &Ty) -> Nl {
-        let mut n = Nl {
-            term: self.segar(&format!("{}_nilai", nama), hasil),
-            ty: hasil.clone(),
-            panjang: None,
-            rentang: yg_bulat(hasil).then_some(TAK_BERBATAS),
+        let hasil = lihat(hasil);
+        let term = self.segar(&format!("{}_nilai", nama), hasil);
+        let panjang = self.panjang_segar(nama, hasil);
+        Nl::baru(term, hasil.clone())
+            .berpanjang(panjang)
+            .berentang(self.tak_terbatas(hasil))
+    }
+
+    /// Suku `f(…)` sebagai nilai bertipe `hasil`.
+    fn nilai_matematis(&mut self, suku: &str, hasil: &Ty) -> Nl {
+        let hasil = lihat(hasil);
+        // Tanpa hitungan, jadi selalu muat di tipenya. Di luar domain fungsinya
+        // nilainya boleh apa saja, termasuk yang muat.
+        if *hasil == Ty::Teks || self.banyak_varian(hasil).is_some() {
+            let syarat = self.syarat_tipe(hasil, suku);
+            if let Some(s) = syarat.filter(|_| self.model.sekali(format!("muat {suku}"))) {
+                self.skrip.push_str(&format!("(assert {s})\n"));
+            }
+        }
+        let panjang = match hasil {
+            Ty::Teks => Some(self.panjang_isi(suku)),
+            t => panjang_tipe(t),
         };
-        n.panjang = self.panjang_segar(nama, hasil);
-        n
+        Nl::baru(suku, hasil.clone())
+            .berpanjang(panjang)
+            .berentang(self.tak_terbatas(hasil))
     }
 
     /// Nilai matematis `f(args)`, beserta fakta yang sudah dibuktikan
@@ -246,36 +249,27 @@ impl<'a> Vc<'a> {
         if args.is_empty() {
             suku.clone_from(&nama);
         }
-        if self.fungsi_smt.insert(nama.clone()) {
+        if !self.fungsi_smt.contains(&nama) {
             let mut sorts = Vec::new();
             for p in &f.params {
-                sorts.push(sort(&p.ty));
-                if let Ty::Irisan(_) = p.ty {
+                sorts.push(self.sort(&p.ty));
+                if let Ty::Irisan(_) = lihat(&p.ty) {
                     sorts.push("Int".into());
                 }
             }
-            let baris = format!(
-                "(declare-fun {} ({}) {})\n",
-                nama,
-                sorts.join(" "),
-                sort(&f.hasil)
-            );
-            self.skrip.push_str(&baris);
+            let sorts: Vec<&str> = sorts.iter().map(|s| &**s).collect();
+            let hasil = self.sort(&f.hasil);
+            self.fungsi_smt(nama, &sorts, &hasil);
             self.antre_domain(i);
         }
-        let nl = Nl {
-            term: suku.clone(),
-            ty: f.hasil.clone(),
-            panjang: None,
-            rentang: yg_bulat(&f.hasil).then_some(TAK_BERBATAS),
-        };
+        let nl = self.nilai_matematis(&suku, &f.hasil);
         if info.definisi.is_err() {
             self.catat_buta(i);
             return nl;
         }
         // Yang disebut di dalam definisi lain hanya dibuka bila lebih sederhana
-        // daripadanya, atau bila argumennya sudah berupa angka.
-        let bebas = self.bukaan.asal.is_none() || semua_angka(&args);
+        // daripadanya, atau bila argumennya sudah pasti.
+        let bebas = self.bukaan.asal.is_none() || self.semua_pasti(&args);
         if !bebas && self.bukaan.asal.is_some_and(|asal| info.kelompok >= asal) {
             return nl;
         }
@@ -318,12 +312,7 @@ impl<'a> Vc<'a> {
         }
         let nama = self.nama_smt(i);
         for k in lo..=hi {
-            let a = Nl {
-                term: num(k),
-                ty: f.params[0].ty.clone(),
-                panjang: None,
-                rentang: titik(k),
-            };
+            let a = Nl::baru(num(k), f.params[0].ty.clone()).berentang(titik(k));
             self.bukaan.antre.push_back(Antrean {
                 fungsi: i,
                 suku: format!("({} {})", nama, a.term),
@@ -392,12 +381,7 @@ impl<'a> Vc<'a> {
         self.bukaan.disebut.insert(a.suku.clone(), fakta);
         if let (Some(sisa), true) = (cukup, penjaga != SALAH) {
             self.bukaan.anggaran = sisa;
-            let sendiri = Nl {
-                term: a.suku.clone(),
-                ty: f.hasil.clone(),
-                panjang: None,
-                rentang: yg_bulat(&f.hasil).then_some(TAK_BERBATAS),
-            };
+            let sendiri = self.nilai_matematis(&a.suku, &f.hasil);
             let (kembali, nilai) = self.nilai_blok(&f.badan.stmts, &mut j, &sendiri);
             j.env = Self::env_param(f, &a.args);
             let mut isi = vec![match (kembali.as_str(), nilai == a.suku) {
@@ -412,6 +396,9 @@ impl<'a> Vc<'a> {
                 for c in &f.jamin {
                     isi.push(self.eks(c, &mut j).term);
                 }
+            }
+            if info.hasil_muat(f) && self.punya_sah(&f.hasil) {
+                isi.extend(self.syarat_tipe(&f.hasil, &a.suku));
             }
             for i in isi.into_iter().filter(|i| i != BENAR) {
                 let baris = match penjaga.as_str() {
@@ -432,16 +419,16 @@ impl<'a> Vc<'a> {
 
     /// Syarat agar parameter `f` di `j.env` termasuk masukannya: muat di
     /// tipenya dan memenuhi `perlu`.
-    fn domain_argumen(&mut self, f: &Fungsi, j: &mut Jalur) -> String {
+    fn domain_argumen(&mut self, f: &'a Fungsi, j: &mut Jalur) -> String {
         let mut syarat = BENAR.to_string();
         for p in &f.params {
-            let Some(a) = j.env.get(&p.nama) else {
+            let Some(a) = j.env.get(&p.nama).cloned() else {
                 continue;
             };
             let s = match a.konstan() {
-                Some(k) if di_dalam(titik(k), batas128(&p.ty)) => continue,
+                Some(k) if di_dalam(titik(k), batas128(&a.ty)) => continue,
                 Some(_) => SALAH.into(),
-                None => match domain(&p.ty, &a.term) {
+                None => match self.syarat_tipe(&p.ty, &a.term.clone()) {
                     Some(s) => s,
                     None => continue,
                 },
@@ -459,7 +446,7 @@ impl<'a> Vc<'a> {
     }
 
     /// Suku logika sebuah klausa.
-    fn klausa(&mut self, e: &Expr, j: &mut Jalur) -> String {
+    fn klausa(&mut self, e: &'a Expr, j: &mut Jalur) -> String {
         let n = self.eks(e, j);
         match n.konstan() {
             Some(0) => SALAH.into(),
@@ -480,7 +467,16 @@ impl<'a> Vc<'a> {
                 }
                 Some(semua)
             }
-            Ukuran::Param(p) => j.env.get(&f.params[p].nama).map(|n| vec![n.term.clone()]),
+            Ukuran::Param(p) => {
+                let n = j.env.get(&f.params[p].nama).cloned();
+                n.map(|n| match self.bertingkat(&n.ty) {
+                    true => {
+                        let suku = self.utuh(&n);
+                        vec![self.besar(&n.ty, &suku)]
+                    }
+                    false => vec![n.term],
+                })
+            }
             Ukuran::Tidak => None,
         };
         self.spek_selesai(lama);
@@ -535,7 +531,7 @@ impl<'a> Vc<'a> {
     /// `(kembali, nilai)` sebuah badan definisi: kapan ia mengembalikan nilai,
     /// dan nilainya bila demikian. `gagal` dianggap mengembalikan suku itu
     /// sendiri, yaitu tidak mengatakan apa-apa tentangnya.
-    fn nilai_blok(&mut self, isi: &[Stmt], j: &mut Jalur, sendiri: &Nl) -> (String, String) {
+    fn nilai_blok(&mut self, isi: &'a [Stmt], j: &mut Jalur, sendiri: &Nl) -> (String, String) {
         let mut bagian: Vec<(String, String)> = Vec::new();
         for s in isi {
             let satu = match s {
@@ -544,16 +540,17 @@ impl<'a> Vc<'a> {
                 } => {
                     let mut n = self.eks(nilai, j);
                     if let Some(t) = ty {
-                        n.ty = t.clone();
-                    }
-                    if let Some(p) = panjang_tipe(&n.ty) {
-                        n.panjang = Some(p);
+                        n = n.bertipe(t);
                     }
                     let n = self.simpan_atomik(nama, n);
                     j.env.insert(nama.clone(), n);
                     continue;
                 }
-                Stmt::Kembali(Some(e), _) => (BENAR.into(), self.eks(e, j).term),
+                Stmt::Kembali(Some(e), _) => {
+                    let n = self.eks(e, j);
+                    self.tautkan_panjang(&n);
+                    (BENAR.into(), self.utuh(&n))
+                }
                 Stmt::Jika {
                     kond, maka, lain, ..
                 } => {
@@ -578,6 +575,20 @@ impl<'a> Vc<'a> {
                         _ => bila(&k, &a.1, &b.1),
                     };
                     (bila(&k, &a.0, &b.0), nilai)
+                }
+                Stmt::Cocok {
+                    nilai,
+                    kasus,
+                    lainnya,
+                    ..
+                } => {
+                    let env = j.env.clone();
+                    let lainnya = lainnya.as_ref();
+                    let isi = self.pilih_kasus(nilai, kasus, lainnya, false, j, |vc, b, c| {
+                        vc.nilai_blok(&b.stmts, c, sendiri)
+                    });
+                    j.env = env;
+                    self.nilai_kasus(isi, sendiri)
                 }
                 Stmt::Blok(b) => {
                     let env = j.env.clone();
@@ -606,6 +617,53 @@ impl<'a> Vc<'a> {
         (kembali, nilai)
     }
 
+    /// `(kembali, nilai)` sebuah `cocok` dari hasil setiap kasusnya.
+    fn nilai_kasus(
+        &mut self,
+        isi: Vec<(String, (String, String))>,
+        sendiri: &Nl,
+    ) -> (String, String) {
+        let mut hasil: Option<(String, String)> = None;
+        for (syarat, (kembali, nilai)) in isi.into_iter().rev() {
+            hasil = Some(match hasil {
+                None => (kembali, nilai),
+                Some((k, n)) => {
+                    // Nilai kasus yang tidak mengembalikan apa-apa tidak
+                    // pernah dipakai.
+                    let n = match (kembali.as_str(), k.as_str()) {
+                        (SALAH, _) => n,
+                        (_, SALAH) => nilai,
+                        _ => bila(&syarat, &nilai, &n),
+                    };
+                    let k = bila(&syarat, &kembali, &k);
+                    (
+                        self.pendekkan("kembali", &Ty::Log, k),
+                        self.pendekkan("nilai", &sendiri.ty, n),
+                    )
+                }
+            });
+        }
+        hasil.unwrap_or_else(|| (SALAH.into(), sendiri.term.clone()))
+    }
+
+    /// Suku `a` bila `k`, selain itu `b`, tanpa pernyataan di cabangnya.
+    pub(super) fn pilih(&mut self, k: &str, a: &Nl, b: &Nl, fakta: &mut Vec<String>) -> Nl {
+        match k {
+            BENAR => return a.clone(),
+            SALAH => return b.clone(),
+            _ => {}
+        }
+        if !self.skalar_smt(&a.ty) {
+            return self.gabung_nilai("nilai", k, a, b, fakta);
+        }
+        let rentang = match a.konstan().is_some() && a.konstan() == b.konstan() {
+            true => a.rentang,
+            false => rentang_hull(a.batas(), b.batas()),
+        };
+        let suku = self.pendekkan("nilai", &a.ty, bila(k, &a.term, &b.term));
+        Nl::baru(suku, a.ty.clone()).berentang(rentang)
+    }
+
     fn pendekkan(&mut self, dasar: &str, ty: &Ty, suku: String) -> String {
         match suku.len() > BATAS_SUKU {
             true => self.definisi(dasar, ty, suku),
@@ -615,14 +673,11 @@ impl<'a> Vc<'a> {
 
     /// `jika` di dalam kontrak: cabangnya hanya nilai, jadi hasilnya satu
     /// suku. Cabang yang pasti tidak diambil tidak dihitung.
-    pub(super) fn jika_kontrak(&mut self, p: &JikaNilai, ty: &Ty, j: &mut Jalur) -> Nl {
+    pub(super) fn jika_kontrak(&mut self, p: &'a JikaNilai, ty: &Ty, j: &mut Jalur) -> Nl {
         let (Some(maka), Some(lain)) = (&p.maka.nilai, &p.lain.nilai) else {
             return self.jika_nilai(p, ty, j);
         };
-        let sederhana = p.maka.stmts.is_empty()
-            && p.lain.stmts.is_empty()
-            && (yg_bulat(ty) || bool_ty(ty) || matches!(ty, Ty::Nama(_)));
-        if !sederhana {
+        if !p.maka.stmts.is_empty() || !p.lain.stmts.is_empty() {
             return self.jika_nilai(p, ty, j);
         }
         let k = self.eks(&p.kond, j);
@@ -648,17 +703,15 @@ impl<'a> Vc<'a> {
             let g: Vec<String> = fakta.iter().map(|(_, pc)| self.penjaga(pc)).collect();
             j.pc.push(format!("(or {} {})", g[0], g[1]));
         }
-        Nl {
-            term: bila(&k.term, &hasil[0].term, &hasil[1].term),
-            ty: hasil[0].ty.clone(),
-            panjang: None,
-            rentang: rentang_hull(hasil[0].batas(), hasil[1].batas()),
-        }
+        let mut fakta = Vec::new();
+        let n = self.pilih(&k.term, &hasil[0], &hasil[1], &mut fakta);
+        fakta.into_iter().for_each(|f| j.pc.push(f));
+        n
     }
 
     /// Lemma `nama(args)` sebagai pernyataan: `perlu`-nya dibuktikan, lalu
     /// `jamin`-nya diketahui.
-    pub(super) fn pakai_lemma(&mut self, nama: &str, args: &[Expr], baris: u32, j: &mut Jalur) {
+    pub(super) fn pakai_lemma(&mut self, nama: &str, args: &'a [Expr], baris: u32, j: &mut Jalur) {
         let Some(&i) = self.indeks_fungsi.get(nama) else {
             return;
         };
@@ -670,12 +723,14 @@ impl<'a> Vc<'a> {
         let mut nilai = Vec::with_capacity(args.len());
         for (p, a) in f.params.iter().zip(args) {
             let mut n = self.argumen(a, Some(&p.ty), j);
-            if yg_bulat(&p.ty) && !di_dalam(n.batas(), batas128(&p.ty)) {
+            if !self.muat(&n) {
                 let desk = format!("argumen `{}` muat di `{}`", p.nama, p.ty.sebutan());
-                let muat = domain(&p.ty, &n.term).unwrap_or_else(|| BENAR.into());
+                let suku = self.utuh(&n);
+                let muat = self.syarat_tipe(&p.ty, &suku);
                 let pc = j.pc.clone();
-                self.tugas(desk, baris, muat, &pc);
+                self.tugas(desk, baris, muat.unwrap_or_else(|| BENAR.into()), &pc);
                 n.rentang = None;
+                n = self.jadikan_utuh(&n);
             }
             n = self.simpan_atomik(&p.nama, n);
             nilai.push(n);
@@ -755,8 +810,9 @@ impl<'a> Vc<'a> {
     pub(super) fn jalankan_matematis(&mut self) {
         let f = self.fungsi;
         let info = self.info(self.indeks);
-        let mut j = self.keadaan_awal();
         self.bukaan.matematis = true;
+        self.model.struktural = info.struktural;
+        let mut j = self.keadaan_awal();
         self.bukaan.ukuran = self.ukuran(self.indeks, &mut j);
         let lama = self.spek_mulai();
         if f.lemma {
@@ -775,6 +831,16 @@ impl<'a> Vc<'a> {
     pub(super) fn periksa_jamin(&mut self, hasil: Option<Nl>, baris: u32, j: &mut Jalur) {
         let f = self.fungsi;
         let info = self.info(self.indeks);
+        if let (Some(h), true) = (&hasil, self.bukaan.matematis && info.hasil_muat(f)) {
+            // Supaya hasilnya boleh menjadi argumen fungsi lain di kontrak.
+            if self.punya_sah(&f.hasil) {
+                let desk = format!("hasil muat di `{}`", f.hasil.sebutan());
+                let suku = self.utuh(h);
+                let syarat = self.syarat_tipe(&f.hasil, &suku);
+                let pc = j.pc.clone();
+                self.tugas(desk, baris, syarat.unwrap_or_else(|| BENAR.into()), &pc);
+            }
+        }
         if f.jamin.is_empty() {
             return;
         }
@@ -789,24 +855,24 @@ impl<'a> Vc<'a> {
         }
         let lama = self.spek_mulai();
         let wajib = std::mem::replace(&mut self.bukaan.wajib_turun, false);
+        // Nama parameter berarti parameternya, walau di sini dibayangi.
         let mut jj = j.clone();
-        let mut args = Vec::new();
-        for p in &f.params {
-            let tersembunyi = self.bayang.iter().any(|b| b.contains(&p.nama));
-            let v = match tersembunyi {
-                true => self.param_nilai.get(&p.nama).cloned(),
-                false => j.env.get(&p.nama).cloned(),
-            };
-            if let Some(v) = v {
-                args.push(v.clone());
-                jj.env.insert(p.nama.clone(), v);
+        let mut args = Vec::with_capacity(f.params.len());
+        for (p, awal) in f.params.iter().zip(&self.params) {
+            // Yang tidak dibayangi mungkin sudah lebih sempit rentangnya.
+            let kini = j.env.get(&p.nama).filter(|v| v.term == awal.term);
+            args.push(kini.unwrap_or(awal).clone());
+            if kini.is_none() {
+                jj.env.insert(p.nama.clone(), awal.clone());
             }
         }
         if let Some(h) = &hasil {
             // Nilai yang dikembalikan adalah `f(parameter)` itu sendiri.
             if info.dipakai && info.murni {
                 let diri = self.sebut(self.indeks, &args, baris, &mut jj);
-                jj.pc.push(format!("(= {} {})", diri.term, h.term));
+                self.tautkan_panjang(h);
+                let h = self.utuh(h);
+                jj.pc.push(format!("(= {} {})", diri.term, h));
             }
             if !f.params.iter().any(|p| p.nama == "hasil") {
                 jj.env.insert("hasil".into(), h.clone());

@@ -598,8 +598,9 @@ impl Pengurai<'_> {
         }
     }
 
-    /// Ekspresi di dalam pembatas (`( )`, `[ ]`, argumen): literal struk
-    /// boleh lagi walau sedang di kondisi `jika`/`selama`, seperti Rust.
+    /// Ekspresi di dalam pembatas (`( )`, `[ ]`, argumen, isi medan): di sini
+    /// `{` sesudah sebuah nama selalu literal struk, juga di kondisi
+    /// `jika`/`selama`.
     pub(super) fn ekspresi_terkurung(&mut self) -> Expr {
         let larang = std::mem::take(&mut self.larang_struk_lit);
         let e = self.ekspresi();
@@ -721,12 +722,8 @@ impl Pengurai<'_> {
             span = span.gabung(&sp3);
         } else {
             let modul = self.modul.contains(&asal);
-            if self.intip() == &Tok::LBrace && self.larang_struk_lit == 0 {
-                let medan = matches!(self.intip_n(1), Tok::Ident(_))
-                    && matches!(self.intip_n(2), Tok::TitikDua);
-                if modul || medan {
-                    return self.struk_literal(format!("{asal}::{nama}"), span);
-                }
+            if self.awal_medan() || modul && self.awal_struk() {
+                return self.struk_literal(format!("{asal}::{nama}"), span);
             }
             if modul && self.makan(&Tok::LPar) {
                 let args = self.argumen(false);
@@ -753,6 +750,19 @@ impl Pengurai<'_> {
         }
     }
 
+    /// `{ medan:` di depan. Tidak ada blok yang berawal begitu, jadi ini
+    /// literal struk, juga di kondisi `jika` dan kontrak.
+    fn awal_medan(&self) -> bool {
+        self.intip() == &Tok::LBrace
+            && matches!(self.intip_n(1), Tok::Ident(_))
+            && self.intip_n(2) == &Tok::TitikDua
+    }
+
+    /// `{` sesudah sebuah nama membuka literal struk, bukan blok.
+    fn awal_struk(&self) -> bool {
+        self.intip() == &Tok::LBrace && self.larang_struk_lit == 0 || self.awal_medan()
+    }
+
     /// `nama { medan: nilai, … }`; `sp` adalah letak namanya.
     fn struk_literal(&mut self, nama: String, sp: Span) -> Expr {
         let awal = self.intip_span();
@@ -765,7 +775,7 @@ impl Pengurai<'_> {
                     break;
                 };
                 let nilai = if self.makan(&Tok::TitikDua) || self.makan(&Tok::Sama) {
-                    self.ekspresi()
+                    self.ekspresi_terkurung()
                 } else {
                     let sp2 = self.intip_span();
                     self.diag.push(Diagnostik::galat(
@@ -967,7 +977,7 @@ impl Pengurai<'_> {
                 if self.makan(&Tok::DuaTitik2) {
                     return self.jalur(nama, sp);
                 }
-                if self.intip() == &Tok::LBrace && self.larang_struk_lit == 0 {
+                if self.awal_struk() {
                     return self.struk_literal(nama, sp);
                 }
                 Expr {

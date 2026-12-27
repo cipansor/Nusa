@@ -83,6 +83,9 @@ pub struct PohonCocok {
     pub akar: Tuju,
     /// Nama yang diikat tiap kasus beserta tempat isinya.
     pub ikat: Vec<Vec<(String, u32)>>,
+    /// Tuntutan tiap kasus, dari luar ke dalam dan dari kiri ke kanan. Yang
+    /// pertama selalu tentang nilai itu sendiri.
+    pub uji: Vec<Vec<(u32, Uji)>>,
 }
 
 /// Kasus yang masih mungkin cocok di satu titik pohon. Uji sebelum `kursor`
@@ -120,8 +123,6 @@ pub(super) struct Terjemahan {
     /// tidak dilaporkan lagi.
     pub(super) nama_rusak: Vec<Vec<String>>,
     cari_tempat: HashMap<AsalTempat, u32>,
-    /// Tuntutan tiap kasus, dari luar ke dalam dan dari kiri ke kanan.
-    uji: Vec<Vec<(u32, Uji)>>,
 }
 
 impl Terjemahan {
@@ -180,16 +181,16 @@ impl Pemeriksa<'_> {
                 simpul: Vec::new(),
                 akar: Tuju::Lainnya,
                 ikat: Vec::with_capacity(kasus.len()),
+                uji: Vec::with_capacity(kasus.len()),
             },
             rusak: Vec::with_capacity(kasus.len()),
             nama_rusak: Vec::with_capacity(kasus.len()),
             cari_tempat: HashMap::new(),
-            uji: Vec::with_capacity(kasus.len()),
         };
         for k in kasus {
             t.pohon.ikat.push(Vec::new());
             t.nama_rusak.push(Vec::new());
-            t.uji.push(Vec::new());
+            t.pohon.uji.push(Vec::new());
             let sah = self.uraikan(&mut t, &k.pola, 0);
             if let (false, JenisPola::Nama(n), Some(l)) =
                 (sah, &k.pola.jenis, t.nama_rusak.last_mut())
@@ -294,7 +295,7 @@ impl Pemeriksa<'_> {
                 let Some(uji) = self.uji_literal(lain, &ty, p.span) else {
                     return false;
                 };
-                if let Some(l) = t.uji.last_mut() {
+                if let Some(l) = t.pohon.uji.last_mut() {
                     l.push((tempat, uji));
                 }
                 return true;
@@ -378,7 +379,7 @@ impl Pemeriksa<'_> {
             return None;
         }
         let varian = posisi as u32;
-        if let Some(l) = t.uji.last_mut() {
+        if let Some(l) = t.pohon.uji.last_mut() {
             l.push((tempat, Uji::Varian(varian)));
         }
         let mut sah = true;
@@ -482,9 +483,9 @@ struct Pembangun<'a> {
 
 impl<'a> Pembangun<'a> {
     fn baru(s: &'a Sema, t: &'a Terjemahan, lainnya: bool) -> Self {
-        let n = t.uji.len();
+        let n = t.pohon.uji.len();
         let mut uji_di = HashMap::new();
-        for (i, u) in t.uji.iter().enumerate() {
+        for (i, u) in t.pohon.uji.iter().enumerate() {
             uji_di.extend(u.iter().map(|(p, u)| ((*p, i as u32), u)));
         }
         let tambahan = ANGGARAN_DASAR.min(s.sisa_pola);
@@ -508,7 +509,11 @@ impl<'a> Pembangun<'a> {
     }
 
     fn uji(&self, b: Baris) -> Option<&'a (u32, Uji)> {
-        self.t.uji.get(b.kasus as usize)?.get(b.kursor as usize)
+        self.t
+            .pohon
+            .uji
+            .get(b.kasus as usize)?
+            .get(b.kursor as usize)
     }
 
     /// Lewati tuntutan yang sudah terpenuhi di jalur kini.
@@ -533,7 +538,7 @@ impl<'a> Pembangun<'a> {
 
     /// `false` bila anggarannya habis.
     fn bangun(&mut self) -> bool {
-        let kasus = 0..self.t.uji.len() as u32;
+        let kasus = 0..self.t.pohon.uji.len() as u32;
         let baris = kasus
             .filter(|k| !self.t.rusak[*k as usize])
             .chain(self.lainnya)

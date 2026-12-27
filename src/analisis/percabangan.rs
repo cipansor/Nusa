@@ -208,6 +208,7 @@ impl Pemeriksa<'_> {
             for (nama, ty) in ikat() {
                 let cara = self.s.ikatan(&t, k.id, ty);
                 match cara {
+                    Ikatan::Pindah if self.ctx.dalam_kontrak => {}
                     Ikatan::Pindah => c.pindah = Some(nilai),
                     Ikatan::Rujuk { .. } | Ikatan::Pandang => c.pinjam = dirujuk.clone(),
                     Ikatan::Salin => {}

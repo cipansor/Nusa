@@ -97,6 +97,16 @@ fungsi intip(x: &bil) -> bil { kembali x }
 fungsi bohong(x: &ubah bil) jamin salah { x = 100 }
 fungsi mundur(n: bil) -> bil { jika n == 0 { kembali 0 } kembali mundur(n - 1) + 1 }
 lemma bersyarat(n: bil) perlu n > 5 jamin n >= 6 { }
+struk T { x: bil, y: bil }
+struk K { t: T, d: [bil; 3], v: V }
+enumerasi G { Isi(T, V), Hampa }
+enumerasi P { Daun, Cabang(P, bil, P) }
+fungsi buatk(x: bil) -> K { kembali K { t: T { x: x, y: 1 }, d: [x, 1, 1], v: V::V1(x, [1, 1, 1]) } }
+fungsi setelk(k: &ubah K) -> bil { k.t.x = 100; kembali 0 }
+fungsi setelt(t: &ubah T) { t = T { x: 100, y: 100 } }
+fungsi v1(x: bil) -> V { kembali V::V1(x, [x, x, x]) }
+fungsi ragam(v: V) -> bil jamin hasil >= 0 dan hasil <= 2 { kembali cocok v { kasus V0 { 0 } kasus V1(_, _) { 1 } kasus V2(_) { 2 } } }
+fungsi tinggi(p: &P) -> bil { kembali cocok p { kasus Daun { 0 } kasus Cabang(a, _, _) { tinggi(a) + 1 } } }
 "#;
 
 /// Badan `utama()` yang melanggar penjaga saat dijalankan (`b` hanya dua
@@ -373,6 +383,32 @@ const PELANGGAR: &[&str] = &[
     "tetap k = b[1]; bersyarat(k); tegas k >= 6",
     "ubah k = 6; bersyarat(k); k = 2; cetak(b[k])",
     "jika b[0] == 1 { ubah k = 7; bersyarat(k); k = 1; tegas k >= 6 }",
+    // Struk, enumerasi bermuatan, dan `cocok`.
+    "ubah k = buatk(1); tetap _ = setelk(&ubah k); cetak(b[k.t.x])",
+    "ubah k = buatk(1); tetap n = k.t.x + setelk(&ubah k) + k.t.x; cetak(b[n - 1])",
+    "ubah k = buatk(1); setelt(&ubah k.t); tegas k.t.y == 1",
+    "ubah k = buatk(1); isi(&ubah k.d); cetak(b[k.d[0]])",
+    "ubah k = buatk(1); { tetap t = &ubah k.t; t.x = 5; } cetak(b[k.t.x])",
+    "ubah k = K { t: T { x: 1, y: 1 }, d: [1, 1, 1], v: V::V0 }; untuk i dalam 0..500 { k.t.x = i } cetak(b[k.t.x])",
+    "ubah k = K { t: T { x: 1, y: 1 }, d: [1, 1, 1], v: V::V0 }; k.t = T { x: k.t.y, y: 2 }; cetak(b[k.t.y])",
+    "ubah a = [T { x: 1, y: 1 }; 2]; ubah i = 1; a[i].x = 7; tegas a[1].x == a[0].x",
+    "ubah a = [T { x: 1, y: 1 }; 2]; a[b[0]].y = 2; cetak(b[a[1].y])",
+    "ubah v = V::V1(1, [1, 1, 1]); tetap _ = naik(&ubah v); cocok v { kasus V1(_, a) { cetak(b[a[0]]) } lainnya { } }",
+    "ubah v = V::V1(1, [1, 1, 1]); cocok &ubah v { kasus V1(n, _) { n = 5 } lainnya { } } cocok v { kasus V1(n, _) { cetak(b[n]) } lainnya { } }",
+    "ubah v = V::V1(1, [1, 1, 1]); untuk i dalam 0..500 { cocok &ubah v { kasus V1(n, _) { n += 1 } lainnya { } } } cocok v { kasus V1(n, _) { cetak(b[n]) } lainnya { } }",
+    "ubah v = V::V1(1, [1, 1, 1]); cocok &ubah v { kasus V1(_, a) { isi(a) } lainnya { } } cocok v { kasus V1(_, a) { cetak(b[a[0]]) } lainnya { } }",
+    "ubah g = G::Isi(T { x: 1, y: 1 }, V::V1(1, [1, 1, 1])); cocok &ubah g { kasus Isi(t, V1(n, _)) { t.x = 4; n = t.x } lainnya { } } cocok g { kasus Isi(_, V1(n, _)) { cetak(b[n]) } lainnya { } }",
+    "ubah x = 1; cocok &ubah x { kasus 1 { } lainnya { } } cocok v1(3) { kasus V1(n, _) { x = n } lainnya { } } cetak(b[x])",
+    "cocok v1(1) { kasus V0 { } kasus V1(1, a) { cetak(b[a[0] + 1]) } lainnya { } }",
+    "cocok v1(2) { kasus V1(1, _) { } kasus V1(n, _) { tegas n == 1 } lainnya { } }",
+    "cetak(b[ragam(v1(1)) + 1])",
+    "ubah x = 1; cocok W::B { kasus A { x = 0 } lainnya { x = 2 } } cetak(b[x])",
+    "tetap n = cocok v1(1) { kasus V1(m, _) { m + 1 } lainnya { 0 } }; cetak(b[n])",
+    "tetap k = 1; cocok v1(2) { kasus V1(k, _) { cetak(b[k]) } lainnya { } }",
+    "tetap p = P::Cabang(P::Cabang(P::Daun, 1, P::Daun), 1, P::Daun); cetak(b[tinggi(&p)])",
+    "ubah p = P::Daun; untuk i dalam 0..5 { p = P::Cabang(P::Daun, i, P::Daun) } tegas p == P::Daun",
+    "ubah p = P::Cabang(P::Daun, 1, P::Daun); cocok &ubah p { kasus Cabang(a, _, _) { a = P::Cabang(P::Daun, 1, P::Daun) } lainnya { } } cetak(b[tinggi(&p)])",
+    "untuk i dalam 0..3 { tegas v1(i) != V::V1(2, [2, 2, 2]) }",
 ];
 
 #[test]
@@ -445,6 +481,13 @@ fn pola_wajar_tetap_terbukti() {
         r#"jika bisa_tulis("a") { tulis_berkas("a", "{b[1]}"); tambah_berkas("a", "abc"[1..]) }"#,
         r#"tetap s = baca_berkas("LICENSE"); jika s.bisa_bil() { cetak(s sebagai bil) }"#,
         r#"tetap t = 5 sebagai teks; jika panjang(t) >= 2 { cetak(t[1..][0]) }"#,
+        "ubah k = buatk(1); tetap _ = setelk(&ubah k); jika k.t.x >= 0 dan k.t.x < 2 { cetak(b[k.t.x]) }",
+        "ubah k = buatk(7); k.t.x = 1; isi(&ubah k.d); cetak(b[k.t.x])",
+        "ubah k = buatk(7); k.t = T { x: 0, y: 1 }; untuk i dalam 0..500 invarian k.t.x == 0 { k.d[1] = i } cetak(b[k.t.x + k.t.y])",
+        "cetak(b[ragam(v1(1)) / 2])",
+        "cocok v1(1) { kasus V1(n, _) { jika n == 0 atau n == 1 { cetak(b[n]) } } lainnya { } }",
+        "tetap w = jika b[0] == 1 { W::A } lain { W::B }; cetak(b[cocok w { kasus A { 0 } kasus B { 1 } kasus C { 2 } }])",
+        "ubah p = P::Daun; untuk i dalam 0..5 { p = P::Cabang(P::Daun, i, P::Daun) } cocok p { kasus Cabang(_, n, _) { jika n == 1 { cetak(b[n]) } } kasus Daun { } }",
     ];
     let keluhan = paralel(WAJAR.len(), |k| {
         let f = kerja().join(format!("wajar{k}.ns"));

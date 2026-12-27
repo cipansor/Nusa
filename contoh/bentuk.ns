@@ -1,0 +1,108 @@
+// Struk, enumerasi, dan `cocok` yang terbukti benar untuk semua masukan:
+//
+//     nusa bukti contoh/bentuk.ns
+
+// ---------- pesanan ----------
+
+enumerasi Status { Baru, Dibayar(bil), Dikirim(bil, teks), Batal }
+
+struk Pesanan { nomor: bil, harga: bil, status: Status }
+
+// Kontrak boleh membandingkan struk dan enumerasi seutuhnya.
+fungsi bayar(p: Pesanan, uang: bil) -> Pesanan
+    jamin hasil == p
+        atau hasil == Pesanan { nomor: p.nomor, harga: p.harga, status: Status::Dibayar(uang) }
+{
+    jika p.status != Status::Baru atau uang < p.harga { kembali p }
+    ubah baru = p
+    baru.status = Status::Dibayar(uang)
+    kembali baru
+}
+
+// Atau membaca varian dan muatannya langsung dengan `cocok`.
+fungsi kembalian(p: &Pesanan) -> bil
+    perlu p.harga >= 0
+    jamin cocok p.status {
+        kasus Dibayar(uang) { hasil >= 0 dan (uang < p.harga atau p.harga + hasil == uang) }
+        lainnya { hasil == 0 }
+    }
+{
+    kembali cocok p.status {
+        kasus Dibayar(uang) { jika uang > p.harga { uang - p.harga } lain { 0 } }
+        lainnya { 0 }
+    }
+}
+
+// ---------- pohon ----------
+
+enumerasi Pohon { Daun, Cabang(Pohon, bil, Pohon) }
+
+// Tinggi dibatasi, jadi tidak pernah luber walau pohonnya besar sekali.
+fungsi tinggi(p: &Pohon) -> bil
+    jamin hasil >= 0 dan hasil <= 1000000
+{
+    cocok p {
+        kasus Daun { kembali 0 }
+        kasus Cabang(kiri, _, kanan) {
+            tetap a = tinggi(kiri)
+            tetap b = tinggi(kanan)
+            tetap t = jika a > b { a } lain { b }
+            kembali jika t < 1000000 { t + 1 } lain { t }
+        }
+    }
+}
+
+// `jamin`-nya terbukti dengan induksi: setiap anak lebih kecil daripada
+// pohonnya, jadi janji itu boleh dipakai untuk `cermin(kiri)`.
+fungsi cermin(p: &Pohon) -> Pohon
+    jamin tinggi(&hasil) == tinggi(p)
+{
+    kembali cocok p {
+        kasus Daun { Pohon::Daun }
+        kasus Cabang(kiri, n, kanan) { Pohon::Cabang(cermin(kanan), n, cermin(kiri)) }
+    }
+}
+
+lemma cermin_dua_kali(p: &Pohon)
+    jamin cermin(&cermin(p)) == p
+{
+    cocok p {
+        kasus Cabang(kiri, _, kanan) {
+            cermin_dua_kali(kiri)
+            cermin_dua_kali(kanan)
+        }
+        lainnya { }
+    }
+}
+
+// Mengubah isi varian di tempatnya.
+fungsi setel_akar(p: Pohon, nilai: bil) -> Pohon
+    jamin cocok hasil {
+        kasus Cabang(_, n, _) { n == nilai }
+        kasus Daun { p == Pohon::Daun }
+    }
+{
+    ubah baru = p
+    cocok &ubah baru {
+        kasus Cabang(_, n, _) { n = nilai }
+        lainnya { }
+    }
+    kembali baru
+}
+
+fungsi utama() {
+    tetap lunas = bayar(Pesanan { nomor: 7, harga: 45, status: Status::Baru }, 50)
+    cetak("pesanan {lunas.nomor}, kembalian {kembalian(&lunas)}")
+
+    tetap daun = Pohon::Cabang(Pohon::Daun, 1, Pohon::Daun)
+    tetap pohon = Pohon::Cabang(daun, 2, Pohon::Daun)
+    tetap balik = cermin(&pohon)
+    cermin_dua_kali(&pohon)
+    cetak("tinggi {tinggi(&pohon)} dan {tinggi(&balik)}")
+    tegas cermin(&balik) == pohon
+
+    cocok setel_akar(balik, 9) {
+        kasus Cabang(_, n, _) { cetak("akar {n}") }
+        lainnya { }
+    }
+}

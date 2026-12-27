@@ -9,21 +9,30 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
+mod bentuk;
+mod cocok;
+mod contoh;
 mod definisi;
+mod diubah;
 mod ekspresi;
 mod logika;
 mod pengulangan;
 mod pernyataan;
 mod peta;
 mod teks;
+mod tempat;
 mod z3;
 
 use peta::{Pc, Peta};
 
+use bentuk::{lihat, Bentuk, Isi, Model};
 use definisi::Bukaan;
+use diubah::Diubah;
 use ekspresi::indeks_pasti;
-use pengulangan::{ada_lompat, ditugaskan, kumpul_pinjam};
+use pengulangan::ada_lompat;
+use tempat::{Jejak, Langkah};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hasil {
@@ -110,13 +119,20 @@ impl Laporan {
 
 #[derive(Clone)]
 struct Nl {
+    /// Belum berlaku selama `isi` ada; lihat [`Vc::utuh`].
     term: String,
+    /// Tipe isinya: `&T` menjadi `T`, lihat [`lihat`].
     ty: Ty,
     panjang: Option<String>,
     /// Rentang nilai suku yang pasti di bawah kondisi jalur pemiliknya
     /// (analisis interval). `None` berarti rentang tipenya; titik berarti
     /// konstanta. Tugas yang sudah pasti dari rentang tidak dikirim ke Z3.
+    ///
+    /// Untuk struk dan enumerasi: `None` bila semua bilangan di dalamnya muat
+    /// di tipenya, dan [`TAK_BERBATAS`] bila mungkin tidak.
     rentang: Option<Rentang>,
+    /// Struk yang medannya disimpan satu per satu.
+    isi: Option<Rc<Isi>>,
 }
 
 /// Interval tertutup `[bawah, atas]` atas bilangan bulat matematis.
@@ -126,6 +142,37 @@ type Rentang = (i128, i128);
 const TAK_BERBATAS: Rentang = (i128::MIN, i128::MAX);
 
 impl Nl {
+    fn baru(term: impl Into<String>, ty: Ty) -> Self {
+        Nl {
+            term: term.into(),
+            ty,
+            panjang: None,
+            rentang: None,
+            isi: None,
+        }
+    }
+
+    fn berpanjang(mut self, panjang: Option<String>) -> Self {
+        self.panjang = panjang;
+        self
+    }
+
+    fn berentang(mut self, rentang: Option<Rentang>) -> Self {
+        self.rentang = rentang;
+        self
+    }
+
+    /// Nilai ini disimpan di tempat bertipe `t`, mis. larik sebagai irisan.
+    fn bertipe(mut self, t: &Ty) -> Self {
+        let asal = std::mem::replace(&mut self.ty, lihat(t).clone());
+        if let Some(p) = panjang_tipe(&self.ty) {
+            self.panjang = Some(p);
+        } else if self.panjang.is_none() {
+            self.panjang = panjang_tipe(&asal);
+        }
+        self
+    }
+
     /// Rentang nilai bila tipenya bulat atau logika.
     fn batas(&self) -> Option<Rentang> {
         if !yg_bulat(&self.ty) && !bool_ty(&self.ty) {
@@ -139,6 +186,19 @@ impl Nl {
             Some((a, b)) if a == b => Some(a),
             _ => None,
         }
+    }
+
+    /// Sukunya sendiri sebuah literal, jadi nilainya berlaku di semua jalur.
+    fn literal(&self) -> bool {
+        (self.konstan()).is_some_and(|k| self.term == suku_literal(k, &self.ty))
+    }
+}
+
+/// Suku literal bernilai `k` di tipe `t`.
+fn suku_literal(k: i128, t: &Ty) -> String {
+    match bool_ty(t) {
+        true => (k == 1).to_string(),
+        false => num(k),
     }
 }
 
@@ -379,14 +439,17 @@ struct Vc<'a> {
     skrip: String,
     /// Simbol yang dideklarasikan `segar` (untuk contoh penyangkal).
     simbol: HashSet<String>,
-    /// Fungsi tak tertafsir yang sudah dideklarasikan.
+    /// Fungsi tak tertafsir dan sort yang sudah dideklarasikan.
     fungsi_smt: HashSet<String>,
+    /// Sifat tipe bernama, dan nilai bertingkat yang sudah diuraikan.
+    bentuk: &'a Bentuk,
+    model: Model,
     /// Definisi konstanta segar (`c` -> suku), untuk memperjelas deskripsi
     /// tugas dan contoh penyangkal.
     arti: HashMap<String, String>,
-    /// Konstanta untuk argumen panjang fungsi yang disebut di kontrak, supaya
-    /// argumen yang sama menjadi suku yang sama.
-    atom_argumen: HashMap<String, String>,
+    /// Konstanta untuk suku panjang yang harus tetap satu nama di mana pun ia
+    /// disebut, mis. argumen fungsi di kontrak.
+    atom_suku: HashMap<String, String>,
     nomor_penjaga: u32,
     /// Jumlah tugas yang sudah pasti dari analisis interval.
     tugas_pasti: usize,
@@ -394,14 +457,16 @@ struct Vc<'a> {
     versi: HashMap<String, u32>,
     spek: bool,
     lewat: Option<String>,
-    pulih: Vec<Vec<(String, Option<Nl>)>>,
-    bayang: Vec<HashSet<String>>,
-    param_nilai: HashMap<String, Nl>,
+    /// Nama yang dideklarasikan setiap blok yang sedang berjalan, dan artinya
+    /// sebelum itu.
+    lingkup: Vec<Vec<(String, Option<Nl>)>>,
+    /// Nilai parameter. Parameter tidak dapat diubah, hanya dibayangi.
+    params: Vec<Nl>,
     bukaan: Bukaan,
     /// Variabel yang dipinjam `&ubah` sebagai argumen panggilan yang sedang
     /// dievaluasi (satu lapis per panggilan). Isinya tidak diketahui lagi
     /// setelah panggilan itu selesai.
-    dipinjam_ubah: Vec<Vec<String>>,
+    dipinjam_ubah: Vec<Vec<Jejak>>,
     unroll_budget: usize,
     /// Batas waktu keras untuk proses Z3 fungsi ini.
     tenggat: std::time::Instant,
@@ -425,7 +490,8 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
         .enumerate()
         .map(|(i, f)| (f.nama.clone(), i))
         .collect();
-    let logika = logika::telaah(prog, sema, &indeks_fungsi);
+    let bentuk = Bentuk::telaah(sema);
+    let logika = logika::telaah(prog, sema, &indeks_fungsi, &bentuk);
     for (i, f) in prog.fungsi.iter().enumerate() {
         if f.luar {
             continue;
@@ -468,10 +534,7 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
         };
         // Definisi dan programnya dibuktikan terpisah: definisi tidak boleh
         // memakai fakta yang hanya berlaku karena program sudah berjalan.
-        let bagian = [
-            f.lemma || info.matematis() && (info.rekursif || !f.jamin.is_empty()),
-            !f.lemma,
-        ];
+        let bagian = [f.lemma || info.dibuktikan(f), !f.lemma];
         for (matematis, _) in [true, false].into_iter().zip(bagian).filter(|b| b.1) {
             let mut vc = Vc {
                 sema,
@@ -483,17 +546,18 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
                 skrip: String::new(),
                 simbol: HashSet::new(),
                 fungsi_smt: HashSet::new(),
+                bentuk: &bentuk,
+                model: Model::baru(f.nomor.1 - f.nomor.0),
                 arti: HashMap::new(),
-                atom_argumen: HashMap::new(),
+                atom_suku: HashMap::new(),
                 nomor_penjaga: 0,
                 tugas_pasti: 0,
                 tugas: Vec::new(),
                 versi: HashMap::new(),
                 spek: false,
                 lewat: None,
-                pulih: Vec::new(),
-                bayang: Vec::new(),
-                param_nilai: HashMap::new(),
+                lingkup: Vec::new(),
+                params: Vec::new(),
                 bukaan: Bukaan::baru(f.nomor.1 - f.nomor.0),
                 dipinjam_ubah: Vec::new(),
                 unroll_budget: ANGGARAN_UNROLL,
@@ -555,55 +619,20 @@ fn anggaran_program() -> std::time::Duration {
     std::time::Duration::from_secs(detik)
 }
 
+/// Parameter dan hasil yang nilainya dapat dilacak. Isi `Daftar` dan `pecah`
+/// tidak diketahui, tetapi nilainya sendiri boleh disimpan dan diteruskan.
 fn boleh_verifikasi(t: &Ty) -> bool {
     match t {
-        Ty::Bil
-        | Ty::Bil32
-        | Ty::Bil8
-        | Ty::Nat
-        | Ty::Nat8
-        | Ty::Huruf
-        | Ty::Log
-        | Ty::Teks
-        | Ty::Kosong => true,
-        Ty::Array(d, _) => boleh_verifikasi(d),
-        Ty::Irisan(d) => boleh_verifikasi(d),
-        _ => false,
-    }
-}
-
-fn sort(t: &Ty) -> Cow<'static, str> {
-    match t {
-        Ty::Log => "Bool".into(),
-        Ty::Array(d, _) | Ty::Irisan(d) => match &**d {
-            Ty::Log => "(Array Int Bool)".into(),
-            Ty::Array(..) | Ty::Irisan(_) => format!("(Array Int {})", sort(d)).into(),
-            _ => "(Array Int Int)".into(),
-        },
-        _ => "Int".into(),
-    }
-}
-
-/// Larik (boleh bertingkat) yang elemen terdalamnya bulat atau `log`.
-fn larik_skalar(t: &Ty) -> bool {
-    match t {
-        Ty::Array(d, _) | Ty::Irisan(d) => yg_bulat(d) || bool_ty(d) || larik_skalar(d),
-        _ => false,
-    }
-}
-
-/// Nilai modelnya hanya nomor identitas (lihat `teks.rs`): tidak berarti
-/// apa-apa di contoh penyangkal.
-fn hanya_identitas(t: &Ty) -> bool {
-    match t {
-        Ty::Array(d, _) | Ty::Irisan(d) => hanya_identitas(d),
-        t => *t == Ty::Teks,
+        Ty::Array(d, _) | Ty::Irisan(d) => boleh_verifikasi(d),
+        Ty::Ref { ubah, dalam } => !ubah && boleh_verifikasi(dalam),
+        Ty::Fungsi(_) => false,
+        _ => true,
     }
 }
 
 /// Panjang yang sudah diketahui dari tipenya.
 fn panjang_tipe(t: &Ty) -> Option<String> {
-    match t {
+    match lihat(t) {
         Ty::Array(_, n) => Some(n.to_string()),
         _ => None,
     }
@@ -645,15 +674,9 @@ impl Vc<'_> {
         let v = self.versi.entry(bersih.clone()).or_insert(0);
         *v += 1;
         let s = format!("{}_{}", bersih, *v);
-        let srt = sort(ty);
+        let srt = self.sort(ty);
         self.deklarasi(&s, &srt);
-        if hanya_identitas(ty) {
-            self.simbol.remove(&s);
-        }
-        if matches!(ty, Ty::Array(_, _) | Ty::Irisan(_)) {
-            let l = format!("{}_len", s);
-            self.deklarasi(&l, "Int");
-        }
+        self.sajikan(&s, ty);
         s
     }
 
@@ -663,8 +686,10 @@ impl Vc<'_> {
     /// mustahil seperti hasil `bil8` bernilai 2^63 - 1.
     fn segar_nilai(&mut self, nama: &str, ty: &Ty) -> String {
         let s = self.segar(nama, ty);
-        if let Some(d) = domain(ty, &s) {
-            self.skrip.push_str(&format!("(assert {})\n", d));
+        if *lihat(ty) != Ty::Teks {
+            if let Some(d) = self.syarat_tipe(ty, &s) {
+                self.skrip.push_str(&format!("(assert {})\n", d));
+            }
         }
         s
     }
@@ -673,7 +698,7 @@ impl Vc<'_> {
     /// yang tidak negatif untuk teks. Fakta itu selalu benar, jadi boleh
     /// diasumsikan secara global.
     fn panjang_segar(&mut self, nama: &str, ty: &Ty) -> Option<String> {
-        if *ty != Ty::Teks {
+        if *lihat(ty) != Ty::Teks {
             return panjang_tipe(ty);
         }
         let l = self.segar(&format!("{}_panjang", nama), &Ty::Bil);
@@ -696,18 +721,13 @@ impl Vc<'_> {
         if atomik(&suku) || suku.contains("forall") {
             return suku;
         }
-        let srt = match ty {
-            t if yg_bulat(t) || bool_ty(t) || larik_skalar(t) || *t == Ty::Teks => sort(t),
-            _ => return suku,
-        };
+        let srt = self.sort(ty);
         let bersih = nama_simbol(dasar);
         let v = self.versi.entry(format!("{}__d", bersih)).or_insert(0);
         *v += 1;
         let c = format!("{}__d{}", bersih, *v);
         self.deklarasi(&c, &srt);
-        if hanya_identitas(ty) {
-            self.simbol.remove(&c);
-        }
+        self.sajikan(&c, ty);
         self.skrip
             .push_str(&format!("(assert (= {} {}))\n", c, suku));
         self.arti.insert(c.clone(), suku);
@@ -733,7 +753,7 @@ impl Vc<'_> {
                 token.clear();
             };
             for c in hasil.chars() {
-                if c.is_alphanumeric() || c == '_' {
+                if c.is_alphanumeric() || matches!(c, '_' | '.' | '!') {
                     token.push(c);
                 } else {
                     tutup(&mut token, &mut baru);
@@ -769,36 +789,41 @@ impl Vc<'_> {
         if n.panjang.is_some() {
             return;
         }
-        match &n.ty {
-            Ty::Array(_, k) => n.panjang = Some(k.to_string()),
+        let ty = n.ty.clone();
+        n.panjang = match ty {
             Ty::Irisan(_) => {
                 let l = self.segar(&format!("{}_panjang", n.term), &Ty::Bil);
                 j.pc.push(rentang_panjang(&l));
-                n.panjang = Some(l);
+                Some(l)
             }
-            ty => {
-                let ty = ty.clone();
-                n.panjang = self.panjang_segar("teks", &ty);
-            }
-        }
+            ty => self.panjang_segar("teks", &ty),
+        };
     }
 
-    fn binder_mulai(&mut self, nama: &str, j: &Jalur) {
-        let sudah_bayang = self.bayang.iter().any(|f| f.contains(nama));
-        if !sudah_bayang && self.param_nilai.contains_key(nama) {
-            if let Some(v) = j.env.get(nama).cloned() {
-                self.param_nilai.insert(nama.to_string(), v);
-            }
+    /// Jalankan `isi` di lingkup baru yang berisi `nama`, lalu kembalikan arti
+    /// nama-nama yang dibayanginya.
+    fn di_lingkup<T>(
+        &mut self,
+        nama: Vec<(String, Nl)>,
+        j: &mut Jalur,
+        isi: impl FnOnce(&mut Self, &mut Jalur) -> T,
+    ) -> T {
+        self.lingkup.push(Vec::new());
+        for (n, v) in nama {
+            self.deklarasikan(n, v, j);
         }
+        let hasil = isi(self, j);
+        if let Some(l) = self.lingkup.pop() {
+            pulihkan(&mut j.env, l);
+        }
+        hasil
     }
 
-    fn binder_blok(&mut self, nama: &str, badan: &Block, j: &mut Jalur) {
-        self.bayang.push(HashSet::new());
-        if let Some(f) = self.bayang.last_mut() {
-            f.insert(nama.to_string());
+    fn deklarasikan(&mut self, nama: String, n: Nl, j: &mut Jalur) {
+        if let Some(l) = self.lingkup.last_mut() {
+            l.push((nama.clone(), j.env.get(&nama).cloned()));
         }
-        self.blok(badan, j);
-        self.bayang.pop();
+        j.env.insert(nama, n);
     }
 
     fn tertanda(k: i128, t: &Ty) -> i128 {
@@ -854,6 +879,16 @@ impl Vc<'_> {
     }
 }
 
+/// Nama yang dideklarasikan sebuah lingkup kembali berarti seperti di luarnya.
+fn pulihkan(env: &mut Env, lama: Vec<(String, Option<Nl>)>) {
+    for (n, v) in lama.into_iter().rev() {
+        match v {
+            Some(v) => env.insert(n, v),
+            None => env.remove(&n),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Jalur {
     env: Env,
@@ -870,7 +905,7 @@ fn atomik(s: &str) -> bool {
 }
 
 fn elemen(t: &Ty) -> Ty {
-    match t {
+    match lihat(t) {
         Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => (**d).clone(),
         _ => Ty::Bil,
     }
@@ -953,10 +988,4 @@ fn bagi_t(a: &str, b: &str) -> String {
         a = a,
         b = b
     )
-}
-
-#[derive(Default)]
-struct Diubah {
-    seluruh: HashSet<String>,
-    elemen: HashSet<String>,
 }

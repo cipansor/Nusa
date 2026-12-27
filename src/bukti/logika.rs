@@ -8,7 +8,7 @@
 //!   rekursi) memiliki *definisi*: `f(x)` sama dengan isi badannya. Definisi
 //!   rekursif hanya bermakna bila rekursinya berakhir, jadi setiap panggilan
 //!   rekursifnya menjadi tugas "ukurannya berkurang" (lihat [`Ukuran`]).
-//! * Fungsi murni lain (memakai loop, `cocok`, …) hanya diketahui selalu
+//! * Fungsi murni lain (memakai loop, `Daftar`, …) hanya diketahui selalu
 //!   memberi hasil sama untuk argumen sama. `jamin`-nya tidak dipakai di
 //!   kontrak lain: ia berlaku bila fungsinya selesai, dan itu tidak
 //!   dibuktikan.
@@ -33,7 +33,8 @@ const DOMAIN_KECIL: i128 = 128;
 pub(super) enum Ukuran {
     /// Klausa `susut`.
     Ditulis,
-    /// Parameter bilangan yang tampaknya mengecil.
+    /// Parameter yang tampaknya mengecil: bilangan, atau bagian dari struk
+    /// atau enumerasi rekursif.
     Param(usize),
     Tidak,
 }
@@ -55,6 +56,8 @@ pub(super) struct Info {
     pub(super) kelompok_jalan: usize,
     pub(super) rekursif: bool,
     pub(super) ukuran: Ukuran,
+    /// Ada ukuran di kelompoknya yang berupa besarnya sebuah pohon.
+    pub(super) struktural: bool,
     /// Semua masukan yang memenuhi `perlu`, bila sedikit.
     pub(super) kecil: Option<Rentang>,
 }
@@ -65,9 +68,20 @@ impl Info {
         self.dipakai && self.definisi.is_ok()
     }
 
+    /// Definisinya punya sesuatu yang perlu dibuktikan sendiri.
+    pub(super) fn dibuktikan(&self, f: &Fungsi) -> bool {
+        self.matematis() && (self.rekursif || !f.jamin.is_empty())
+    }
+
     /// `jamin`-nya berlaku untuk nilai matematisnya.
     pub(super) fn jamin_matematis(&self) -> bool {
         self.matematis() && !self.sebagian
+    }
+
+    /// Nilai matematisnya terbukti muat di tipenya. Hanya struk, enumerasi,
+    /// dan larik yang diperiksa: bilangan di kontrak dihitung tanpa batas.
+    pub(super) fn hasil_muat(&self, f: &Fungsi) -> bool {
+        self.dibuktikan(f) && !self.sebagian
     }
 }
 
@@ -164,7 +178,7 @@ impl Pengumpul<'_> {
 }
 
 /// Simpul yang mencapai salah satu `awal` lewat `sisi`.
-fn mencapai(sisi: &[Vec<usize>], awal: Vec<bool>) -> Vec<bool> {
+pub(super) fn mencapai(sisi: &[Vec<usize>], awal: Vec<bool>) -> Vec<bool> {
     let mut balik = vec![Vec::new(); sisi.len()];
     for (v, ke) in sisi.iter().enumerate() {
         for &w in ke {
@@ -183,7 +197,12 @@ fn mencapai(sisi: &[Vec<usize>], awal: Vec<bool>) -> Vec<bool> {
     capai
 }
 
-pub(super) fn telaah(prog: &Prog, sema: &Sema, indeks: &HashMap<String, usize>) -> Vec<Info> {
+pub(super) fn telaah(
+    prog: &Prog,
+    sema: &Sema,
+    indeks: &HashMap<String, usize>,
+    bentuk: &Bentuk,
+) -> Vec<Info> {
     let sebutan: Vec<Sebutan> = prog
         .fungsi
         .iter()
@@ -201,11 +220,9 @@ pub(super) fn telaah(prog: &Prog, sema: &Sema, indeks: &HashMap<String, usize>) 
         .map(|(f, tak_tentu)| {
             !tak_tentu
                 && !f.lemma
-                && boleh_verifikasi(&f.hasil)
-                && skalar(sema, &f.hasil)
-                && f.params
-                    .iter()
-                    .all(|p| boleh_verifikasi(&p.ty) && (skalar(sema, &p.ty) || wadah(sema, &p.ty)))
+                && f.hasil != Ty::Kosong
+                && termodel(bentuk, &f.hasil)
+                && f.params.iter().all(|p| termodel(bentuk, &p.ty))
         })
         .collect();
     let mut info: Vec<Info> = Vec::with_capacity(prog.fungsi.len());
@@ -214,6 +231,7 @@ pub(super) fn telaah(prog: &Prog, sema: &Sema, indeks: &HashMap<String, usize>) 
         let mut p = PeriksaBadan {
             sema,
             indeks,
+            bentuk,
             murni: &murni,
             sebagian: false,
         };
@@ -228,11 +246,12 @@ pub(super) fn telaah(prog: &Prog, sema: &Sema, indeks: &HashMap<String, usize>) 
             murni: murni[i],
             definisi,
             sebagian: p.sebagian,
-            dipakai: f.lemma || !f.susut.is_empty() || tabel_sendiri(sema, indeks, f, i),
+            dipakai: f.lemma || !f.susut.is_empty() || tabel_sendiri(sema, bentuk, indeks, f, i),
             kelompok: 0,
             kelompok_jalan: kelompok_jalan[i],
             rekursif: false,
             ukuran: Ukuran::Tidak,
+            struktural: false,
             kecil: None,
         });
     }
@@ -291,34 +310,37 @@ pub(super) fn telaah(prog: &Prog, sema: &Sema, indeks: &HashMap<String, usize>) 
         info[i].ukuran = match () {
             _ if melingkar => Ukuran::Tidak,
             _ if !f.susut.is_empty() => Ukuran::Ditulis,
-            _ if siklus[i] => dugaan(sema, indeks, f, i).1,
+            _ if siklus[i] => dugaan(sema, bentuk, indeks, f, i).1,
             _ => Ukuran::Tidak,
         };
         if info[i].matematis() && siklus[i] {
             info[i].kecil = domain_kecil(f);
         }
     }
+    let mut struktural = vec![false; info.len()];
+    for (i, f) in info.iter().zip(&prog.fungsi) {
+        if let Ukuran::Param(p) = i.ukuran {
+            struktural[i.kelompok] |= bentuk::bertingkat(sema, &f.params[p].ty);
+        }
+    }
+    for i in &mut info {
+        i.struktural = struktural[i.kelompok];
+    }
     info
 }
 
-fn skalar(sema: &Sema, t: &Ty) -> bool {
-    match t {
-        Ty::Nama(n) => sema.enumerasi.get(n).is_some_and(|e| !e.bermuatan),
-        t => yg_bulat(t) || bool_ty(t),
-    }
-}
-
-/// Larik atau irisan yang panjang semua lapis dalamnya tetap.
-fn wadah(sema: &Sema, t: &Ty) -> bool {
-    fn tetap(sema: &Sema, t: &Ty) -> bool {
-        match t {
-            Ty::Array(d, _) => tetap(sema, d),
-            t => skalar(sema, t),
+/// Nilai yang seluruh isinya ada di dalam sukunya: suku yang sama berarti isi
+/// yang sama. Irisan hanya di lapis terluar, karena panjangnya disertakan.
+fn termodel(bentuk: &Bentuk, t: &Ty) -> bool {
+    fn tetap(bentuk: &Bentuk, t: &Ty) -> bool {
+        match lihat(t) {
+            Ty::Array(d, _) => tetap(bentuk, d),
+            t => bentuk.terlacak(t),
         }
     }
-    match t {
-        Ty::Array(d, _) | Ty::Irisan(d) => tetap(sema, d),
-        _ => false,
+    match lihat(t) {
+        Ty::Irisan(d) => tetap(bentuk, d),
+        t => tetap(bentuk, t),
     }
 }
 
@@ -326,6 +348,7 @@ fn wadah(sema: &Sema, t: &Ty) -> bool {
 struct PeriksaBadan<'a> {
     sema: &'a Sema,
     indeks: &'a HashMap<String, usize>,
+    bentuk: &'a Bentuk,
     murni: &'a [bool],
     sebagian: bool,
 }
@@ -345,6 +368,16 @@ impl PeriksaBadan<'_> {
                 self.ekspresi(kond)?;
                 self.blok(maka)?;
                 lain.iter().try_for_each(|b| self.blok(b))
+            }
+            Stmt::Cocok {
+                nilai,
+                kasus,
+                lainnya,
+                ..
+            } => {
+                self.dilihat(nilai)?;
+                let semua = kasus.iter().map(|k| &k.badan).chain(lainnya);
+                semua.into_iter().try_for_each(|b| self.blok(b))
             }
             Stmt::Blok(b) => self.blok(b),
             // Tidak mengubah nilai yang dikembalikan.
@@ -367,7 +400,6 @@ impl PeriksaBadan<'_> {
                 Err("badannya memakai loop")
             }
             Stmt::Tugas { .. } => Err("badannya mengubah variabel"),
-            Stmt::Cocok { .. } => Err("badannya memakai `cocok`"),
             _ => Err("badannya memakai pernyataan yang tidak dimodelkan"),
         }
     }
@@ -382,20 +414,29 @@ impl PeriksaBadan<'_> {
     fn ekspresi(&mut self, e: &Expr) -> Result<(), &'static str> {
         const LAIN: &str = "badannya memakai nilai yang belum dimodelkan";
         let t = self.sema.tipe.get(&e.id).ok_or(LAIN)?;
-        if !skalar(self.sema, t) && !wadah(self.sema, t) {
+        if !termodel(self.bentuk, t) {
             return Err(LAIN);
         }
         match &e.kind {
-            ExprKind::Bil(_) | ExprKind::Huruf(_) | ExprKind::Log(_) | ExprKind::Var(_) => Ok(()),
-            ExprKind::Varian { muatan, .. } if muatan.is_empty() => Ok(()),
+            ExprKind::Bil(_)
+            | ExprKind::Huruf(_)
+            | ExprKind::Log(_)
+            | ExprKind::Teks(_)
+            | ExprKind::Var(_) => Ok(()),
+            ExprKind::Varian { muatan, .. } => muatan.iter().try_for_each(|m| self.ekspresi(m)),
+            ExprKind::StrukLit { medan, .. } => {
+                medan.iter().try_for_each(|(_, m)| self.ekspresi(m))
+            }
+            ExprKind::Alamat { ubah: false, dasar } => self.dilihat(dasar),
+            ExprKind::Medan { dasar, .. } => self.dilihat(dasar),
             ExprKind::Biner(BinOp::GeserKiri | BinOp::GeserKanan, ..) => {
                 Err("badannya memakai operator geser")
             }
-            ExprKind::Biner(_, a, b)
-            | ExprKind::Indeks {
-                dasar: a,
-                indeks: b,
-            } => {
+            ExprKind::Indeks { dasar, indeks } => {
+                self.dilihat(dasar)?;
+                self.ekspresi(indeks)
+            }
+            ExprKind::Biner(_, a, b) => {
                 self.ekspresi(a)?;
                 self.ekspresi(b)
             }
@@ -405,13 +446,18 @@ impl PeriksaBadan<'_> {
                 self.cabang(&p.maka)?;
                 self.cabang(&p.lain)
             }
-            ExprKind::Cocok(_) => Err("badannya memakai `cocok`"),
+            ExprKind::Cocok(p) => {
+                self.dilihat(&p.nilai)?;
+                p.blok().try_for_each(|b| self.cabang(b))
+            }
             ExprKind::Panggil { args, .. } => {
                 let boleh = match self.sema.panggil.get(&e.id) {
                     Some(Panggilan::Fungsi(n)) => {
                         self.indeks.get(n).is_some_and(|&i| self.murni[i])
                     }
-                    Some(Panggilan::Bawaan(n)) => n == "panjang",
+                    Some(Panggilan::Bawaan(n)) if n == "panjang" => {
+                        return args.iter().try_for_each(|a| self.dilihat(a));
+                    }
                     _ => false,
                 };
                 if !boleh {
@@ -423,10 +469,19 @@ impl PeriksaBadan<'_> {
         }
     }
 
+    /// `e` hanya dibaca isinya: dasar `e.x`, `e[i]`, atau `cocok e`.
+    fn dilihat(&mut self, e: &Expr) -> Result<(), &'static str> {
+        match &e.kind {
+            ExprKind::Var(_) => Ok(()),
+            ExprKind::Alamat { ubah: false, dasar } => self.dilihat(dasar),
+            _ => self.ekspresi(e),
+        }
+    }
+
     fn cabang(&mut self, b: &Block) -> Result<(), &'static str> {
         match &b.nilai {
             Some(n) if b.stmts.is_empty() => self.ekspresi(n),
-            _ => Err("cabang `jika` di dalam ekspresinya berisi pernyataan"),
+            _ => Err("cabang `jika` atau `cocok` di dalam ekspresinya berisi pernyataan"),
         }
     }
 }
@@ -434,17 +489,32 @@ impl PeriksaBadan<'_> {
 /// Fungsi rekursif yang seluruh nilainya dapat dihitung, mis. faktorial
 /// sampai 20. Tabelnya membuktikan perkaliannya tidak luber, walau fungsinya
 /// tidak disebut di kontrak.
-fn tabel_sendiri(sema: &Sema, indeks: &HashMap<String, usize>, f: &Fungsi, diri: usize) -> bool {
-    domain_kecil(f).is_some() && dugaan(sema, indeks, f, diri).0 == MENGECIL
+fn tabel_sendiri(
+    sema: &Sema,
+    bentuk: &Bentuk,
+    indeks: &HashMap<String, usize>,
+    f: &Fungsi,
+    diri: usize,
+) -> bool {
+    domain_kecil(f).is_some() && dugaan(sema, bentuk, indeks, f, diri).0 == MENGECIL
 }
 
 /// Panggilannya berbentuk `n - k`, `n / k`, atau `… % k`.
 const MENGECIL: u8 = 2;
+/// Struk atau enumerasi rekursif yang diganti isi variabel atau medan lain,
+/// biasanya bagiannya.
+const BAGIAN: u8 = 3;
 
 /// Parameter yang tampaknya mengecil di setiap panggilan `f` ke dirinya
 /// sendiri. Hanya dugaan: pengecilannya sendiri selalu dibuktikan.
 /// Hasilnya disertai tingkat keyakinannya.
-fn dugaan(sema: &Sema, indeks: &HashMap<String, usize>, f: &Fungsi, diri: usize) -> (u8, Ukuran) {
+fn dugaan(
+    sema: &Sema,
+    bentuk: &Bentuk,
+    indeks: &HashMap<String, usize>,
+    f: &Fungsi,
+    diri: usize,
+) -> (u8, Ukuran) {
     let mut panggilan: Vec<&[Expr]> = Vec::new();
     kumpul_panggilan(&f.badan, &mut |e, args| {
         let (Some(Panggilan::Fungsi(n)) | Some(Panggilan::Lemma(n))) = sema.panggil.get(&e.id)
@@ -456,19 +526,30 @@ fn dugaan(sema: &Sema, indeks: &HashMap<String, usize>, f: &Fungsi, diri: usize)
         }
     });
     let nilai = |i: usize, p: &Param| {
-        let satu = |args: &&[Expr]| match args.get(i).map(|a| &a.kind) {
-            Some(ExprKind::Var(n)) if *n == p.nama => 0,
-            Some(ExprKind::Biner(BinOp::Sisa, ..)) => MENGECIL,
-            Some(ExprKind::Biner(BinOp::Kurang | BinOp::Bagi, a, _)) if matches!(&a.kind, ExprKind::Var(n) if *n == p.nama) => {
-                MENGECIL
+        let sendiri = |e: &Expr| matches!(&e.kind, ExprKind::Var(n) if *n == p.nama);
+        let bulat = |args: &&[Expr]| match args.get(i).map(|a| (a, &a.kind)) {
+            Some((a, _)) if sendiri(a) => 0,
+            Some((_, ExprKind::Biner(BinOp::Sisa, ..))) => MENGECIL,
+            Some((_, ExprKind::Biner(BinOp::Kurang | BinOp::Bagi, a, _))) if sendiri(a) => MENGECIL,
+            _ => 1,
+        };
+        let bagian = |args: &&[Expr]| match args.get(i).map(|a| (a, &a.kind)) {
+            Some((_, ExprKind::Alamat { dasar, .. })) if sendiri(dasar) => 0,
+            Some((a, _)) if sendiri(a) => 0,
+            Some((_, ExprKind::Var(_) | ExprKind::Medan { .. } | ExprKind::Alamat { .. })) => {
+                BAGIAN
             }
             _ => 1,
         };
-        panggilan.iter().map(satu).min().unwrap_or(1)
+        let semua = panggilan.iter();
+        match yg_bulat(&p.ty) {
+            true => semua.map(bulat).min().unwrap_or(1),
+            false => semua.map(bagian).min().unwrap_or(1),
+        }
     };
     let mut terbaik = (0, Ukuran::Tidak);
     for (i, p) in f.params.iter().enumerate() {
-        if yg_bulat(&p.ty) {
+        if yg_bulat(&p.ty) || bentuk.rekursif(&p.ty) {
             let n = nilai(i, p);
             if n > terbaik.0 {
                 terbaik = (n, Ukuran::Param(i));
@@ -517,12 +598,7 @@ fn domain_kecil(f: &Fungsi) -> Option<Rentang> {
         pc: Pc::default(),
         hidup: true,
     };
-    let nilai = Nl {
-        term: String::new(),
-        ty: p.ty.clone(),
-        panjang: None,
-        rentang: None,
-    };
+    let nilai = Nl::baru(String::new(), p.ty.clone());
     j.env.insert(p.nama.clone(), nilai);
     for e in &f.perlu {
         persempit(&mut j, e, true);

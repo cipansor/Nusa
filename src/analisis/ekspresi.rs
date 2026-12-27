@@ -119,7 +119,7 @@ impl Pemeriksa<'_> {
             return t;
         };
         self.pakai_isi(e, &dalam);
-        if self.ctx.jangan_pindah == 0 && !self.s.boleh_salin(&dalam) {
+        if self.memindahkan() && !self.s.boleh_salin(&dalam) {
             self.pindahkan_isi(e, &dalam, ubah);
         }
         *dalam
@@ -319,7 +319,7 @@ impl Pemeriksa<'_> {
                             );
                         }
                         if !self.s.boleh_salin(&v_ty)
-                            && self.ctx.jangan_pindah == 0
+                            && self.memindahkan()
                             && !self.tolak_pindah_tangkapan(e.span, n, n)
                         {
                             if let Some(p) = self.pinjaman_aktif(v_id, n, "", false) {
@@ -528,6 +528,26 @@ impl Pemeriksa<'_> {
                     Ty::Log
                 }
             },
+            // Kontrak tidak dijalankan, jadi `&` hanya melihat nilainya. Di
+            // sana `&hasil` dan `&f(x)` juga berarti.
+            ExprKind::Alamat { ubah: false, dasar }
+                if self.ctx.dalam_kontrak && self.tempat(dasar).is_none() =>
+            {
+                let harap = match harap {
+                    Some(Ty::Ref { dalam, .. }) => Some(&**dalam),
+                    _ => None,
+                };
+                self.ctx.jangan_pindah += 1;
+                let t = self.eks(dasar, harap);
+                self.ctx.jangan_pindah -= 1;
+                match t {
+                    Ty::Ref { .. } | Ty::Galat => t,
+                    t => Ty::Ref {
+                        ubah: false,
+                        dalam: Box::new(t),
+                    },
+                }
+            }
             ExprKind::Alamat { ubah, dasar } => {
                 // `&x` dengan `x` sebuah pinjaman meminjam ulang isinya.
                 let t = match self.perlu_tempat(dasar, "peminjaman") {
@@ -776,7 +796,7 @@ impl Pemeriksa<'_> {
                         Ty::Galat
                     }
                 };
-                if !self.s.boleh_salin(&ty_medan) && self.ctx.jangan_pindah == 0 {
+                if !self.s.boleh_salin(&ty_medan) && self.memindahkan() {
                     // Jenis pinjaman yang dilewati, bila ada.
                     let lewat = match (&td, &tempat_dasar) {
                         (Ty::Ref { ubah, .. }, _) => Some(*ubah),

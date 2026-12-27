@@ -3,7 +3,7 @@
 
 use super::*;
 
-const SARAN_LEMMA: &str = "di dalam lemma hanya ada `tetap`, `jika`, `tegas`, dan panggilan lemma; untuk mengulang, lemma memanggil dirinya sendiri dengan nilai yang lebih kecil";
+const SARAN_LEMMA: &str = "di dalam lemma hanya ada `tetap`, `jika`, `cocok`, `tegas`, dan panggilan lemma; untuk mengulang, lemma memanggil dirinya sendiri dengan nilai yang lebih kecil";
 
 impl Pemeriksa<'_> {
     /// Periksa `isi` sebagai kontrak. Karena tidak pernah dijalankan, tidak
@@ -90,7 +90,6 @@ impl Pemeriksa<'_> {
             Stmt::Selama { span, .. }
             | Stmt::UntukRentang { span, .. }
             | Stmt::UntukIsi { span, .. } => ("loop", *span),
-            Stmt::Cocok { span, .. } => ("`cocok`", *span),
             Stmt::Takaman(b) => ("blok `takaman`", b.span),
             _ => return false,
         };

@@ -127,7 +127,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for c in pencarian faktorial induksi; do
+          for c in pencarian faktorial induksi bentuk; do
             ./target/release/nusa bukti "contoh/$c.ns"
           done
       - name: Bukti contoh yang harus jujur gagal
@@ -182,6 +182,13 @@ jobs:
         run: |
           echo "benih lemma: ${NUSA_LEMMA_BENIH}"
           cargo test --locked --release --test lemma_acak -- --nocapture
+      - name: Struk, enumerasi, dan cocok di verifier
+        env:
+          NUSA_BENTUK_ITER: "1500"
+          NUSA_BENTUK_BENIH: ${{ github.run_id }}
+        run: |
+          echo "benih bentuk: ${NUSA_BENTUK_BENIH}"
+          cargo test --locked --release --test bentuk_acak -- --nocapture
       - name: Simpan program yang berbeda
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
