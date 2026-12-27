@@ -24,7 +24,7 @@ impl<'a> Codegen<'a> {
             }
             Some(Panggilan::Bawaan(n)) => self.bawaan(e, &n, args),
             Some(Panggilan::Pustaka(p)) => self.pustaka(p, args),
-            None => Val {
+            Some(Panggilan::Lemma(_)) | None => Val {
                 reg: "0".into(),
                 ty: Ty::Kosong,
             },

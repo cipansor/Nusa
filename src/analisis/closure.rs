@@ -244,6 +244,7 @@ impl Pemeriksa<'_> {
     pub(super) fn sebutan_fungsi(&self) -> String {
         match self.ctx.closure {
             Some(_) => "closure ini".into(),
+            None if self.ctx.dalam_lemma => format!("lemma `{}`", self.fungsi),
             None => format!("fungsi `{}`", self.fungsi),
         }
     }
@@ -819,6 +820,10 @@ impl Pemeriksa<'_> {
         };
         if self.ctx.dalam_kontrak {
             self.tolak_di_kontrak(e.span);
+        }
+        if sig.lemma {
+            self.lemma_bukan_nilai(e.span, n);
+            return Ty::Galat;
         }
         if sig.luar {
             let pesan = format!("`{n}` dideklarasikan `luar fungsi`, dan memanggil fungsi dari luar Nusa belum didukung");

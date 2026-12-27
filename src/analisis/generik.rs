@@ -1108,6 +1108,7 @@ impl Pemeriksa<'_> {
             params,
             hasil: hasil.clone(),
             luar: false,
+            lemma: false,
             generik: Vec::new(),
         };
         self.s.sig.insert(salinan.to_string(), baru);

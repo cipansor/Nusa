@@ -69,6 +69,8 @@ struct Isi {
     /// Awalan nama dalam; kosong untuk berkas utama.
     tanda: String,
     fungsi: HashSet<String>,
+    /// Bagian `fungsi` yang berupa lemma.
+    lemma: HashSet<String>,
     tipe: HashMap<String, Tipe>,
     /// Parameter struk dan enumerasi yang generik.
     generik: HashMap<String, Vec<String>>,
@@ -81,6 +83,13 @@ impl Isi {
         match ranah {
             Ranah::Fungsi => self.fungsi.contains(nama),
             Ranah::Tipe => self.tipe.contains_key(nama),
+        }
+    }
+
+    fn sebutan(&self, ranah: Ranah, nama: &str) -> &'static str {
+        match ranah {
+            Ranah::Fungsi if self.lemma.contains(nama) => "lemma",
+            _ => ranah.sebutan(),
         }
     }
 }
@@ -322,6 +331,9 @@ impl Ruang {
                 if isi.fungsi.insert(f.nama.clone()) {
                     isi.urut[0].push(f.nama.clone());
                 }
+                if f.lemma {
+                    isi.lemma.insert(f.nama.clone());
+                }
             }
             let p = &md.prog;
             let generik = p.struk.iter().map(|s| (&s.nama, &s.generik));
@@ -448,15 +460,16 @@ impl Ruang {
                 continue;
             }
             ada = true;
-            let jenis = r.sebutan();
             let bawaan = match r {
                 Ranah::Fungsi => nama_bawaan(lokal),
                 Ranah::Tipe => tipe_bawaan(lokal).is_some(),
             };
             if bawaan {
+                let jenis = r.sebutan();
                 return bentrok(format!("`{lokal}` adalah {jenis} bawaan"), "E0209");
             }
             if self.isi[m].punya(r, lokal) && (m, lokal) != (t, &n.nama) {
+                let jenis = self.isi[m].sebutan(r, lokal);
                 let pesan = format!("{jenis} `{lokal}` sudah dideklarasikan di berkas ini");
                 return bentrok(pesan, "E0218");
             }
@@ -876,7 +889,7 @@ impl<'a> Penyelesai<'a> {
                 };
                 let pesan = format!(
                     "{} `{nama}` ada di modul `{na}` dan `{nb}`",
-                    ranah.sebutan()
+                    ruang.isi[a].sebutan(ranah, nama)
                 );
                 self.galat(span, pesan, "E0215", Some(saran));
             }
@@ -887,17 +900,18 @@ impl<'a> Penyelesai<'a> {
                 // Modul yang sudah diimpor dengan nama lain didahulukan.
                 let balik = &ruang.lingkup[self.m].modul_balik;
                 let bernama = pemilik.iter().find_map(|t| Some((t, balik.get(t)?)));
+                let jenis = |t: usize| ruang.isi[t].sebutan(ranah, nama);
                 let (pesan, saran) = match bernama {
                     Some((&t, q)) => (
                         format!(
                             "{} `{nama}` milik modul `{}`",
-                            ranah.sebutan(),
+                            jenis(t),
                             ruang.nama_berkas(t)
                         ),
                         format!("tulis `{q}::{nama}`"),
                     ),
                     None => (
-                        format!("{} `{nama}` belum diimpor", ranah.sebutan()),
+                        format!("{} `{nama}` belum diimpor", jenis(pemilik[0])),
                         ruang.saran_impor(self.m, pemilik[0], nama),
                     ),
                 };
@@ -1182,7 +1196,7 @@ impl<'a> Penyelesai<'a> {
             }
             self.tipe(&mut f.hasil, f.span);
             f.params.iter().for_each(|p| self.kenalkan(&p.nama));
-            for e in &mut f.perlu {
+            for e in f.perlu.iter_mut().chain(&mut f.susut) {
                 self.ekspresi(e);
             }
             let awal = self.urut_lokal.len();
@@ -1208,10 +1222,13 @@ impl<'a> Penyelesai<'a> {
         self.tutup(awal);
     }
 
-    /// Badan loop dengan variabelnya.
-    fn badan_loop(&mut self, nama: &str, badan: &mut Block) {
+    /// Badan loop, dan invarian yang boleh menyebut variabelnya.
+    fn badan_loop(&mut self, nama: &str, invarian: &mut [Expr], badan: &mut Block) {
         let awal = self.urut_lokal.len();
         self.kenalkan(nama);
+        for i in invarian {
+            self.ekspresi(i);
+        }
         self.blok(badan);
         self.tutup(awal);
     }
@@ -1260,18 +1277,26 @@ impl<'a> Penyelesai<'a> {
                 nama,
                 dari,
                 sampai,
+                invarian,
                 badan,
                 ..
             } => {
                 self.ekspresi(dari);
                 self.ekspresi(sampai);
-                self.badan_loop(nama, badan);
+                self.badan_loop(nama, invarian, badan);
             }
             Stmt::UntukIsi {
-                nama, wadah, badan, ..
+                nama,
+                wadah,
+                invarian,
+                badan,
+                ..
             } => {
                 self.ekspresi(wadah);
-                self.badan_loop(nama, badan);
+                for i in invarian {
+                    self.ekspresi(i);
+                }
+                self.badan_loop(nama, &mut [], badan);
             }
             Stmt::Tegas { kond, pesan, .. } => {
                 self.ekspresi(kond);

@@ -334,11 +334,12 @@ impl Sema {
                     params: f.params.iter().map(|p| p.ty.clone()).collect(),
                     hasil: f.hasil.clone(),
                     luar: f.luar,
+                    lemma: f.lemma,
                     generik: nama_param(&f.generik),
                 },
             );
         }
-        if !self.sig.contains_key("utama") {
+        if self.sig.get("utama").is_none_or(|s| s.lemma) {
             let pesan = "program tidak memiliki `fungsi utama()` sebagai titik masuk".into();
             let galat = Diagnostik::galat(berkas, Span::baru(1, 1, 1), pesan, "E0212");
             let saran = "bila ini modul, jalankan berkas yang mengimpornya; `nusa periksa` dapat memeriksanya sendirian";
@@ -654,33 +655,12 @@ impl Sema {
             probe_pesan: None,
             terjangkau: true,
         };
-        cek.ctx.dalam_kontrak = true;
-        for e in f.perlu.iter() {
-            let t = cek.eks(e, Some(&Ty::Log));
-            if t != Ty::Log {
-                cek.s.galat(
-                    berkas,
-                    e.span,
-                    format!("`perlu` harus bertipe `log`, bukan `{}`", t.sebutan()),
-                    "E0300",
-                );
-            }
+        cek.kontrak_fungsi(f);
+        if f.lemma {
+            cek.badan_lemma(&f.badan);
+        } else {
+            cek.blok(&f.badan);
         }
-        cek.ctx.dalam_jamin = true;
-        for e in f.jamin.iter() {
-            let t = cek.eks(e, Some(&f.hasil));
-            if t != Ty::Log {
-                cek.s.galat(
-                    berkas,
-                    e.span,
-                    format!("`jamin` harus bertipe `log`, bukan `{}`", t.sebutan()),
-                    "E0300",
-                );
-            }
-        }
-        cek.ctx.dalam_jamin = false;
-        cek.ctx.dalam_kontrak = false;
-        cek.blok(&f.badan);
         cek.akhir_pernyataan();
         cek.periksa_terisi(0, &f.badan);
     }

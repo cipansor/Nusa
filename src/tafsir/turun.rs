@@ -41,7 +41,10 @@ pub(crate) fn turunkan(prog: &Prog, sema: &Sema) -> Kode {
             debug_assert_eq!(s as usize, params.len());
             params.push(jenis_param(&p.ty));
         }
-        let badan = t.blok(&f.badan);
+        let badan = match f.lemma {
+            true => Default::default(),
+            false => t.blok(&f.badan),
+        };
         fungsi.push(Fungsi {
             nama: Rc::from(f.nama.as_str()),
             jumlah_slot: t.slot,
@@ -217,7 +220,14 @@ impl<'a> Penurun<'a> {
     }
 
     fn stmts(&mut self, stmts: &'a [Stmt]) -> Blok {
-        stmts.iter().map(|s| self.stmt(s)).collect()
+        self.pernyataan(stmts).into()
+    }
+
+    /// Pernyataan yang sungguh dijalankan: tanpa pemanggilan lemma.
+    fn pernyataan(&mut self, stmts: &'a [Stmt]) -> Vec<S> {
+        let sema = self.sema;
+        let jalan = stmts.iter().filter(|s| !sema.hanya_bukti(s));
+        jalan.map(|s| self.stmt(s)).collect()
     }
 
     fn stmt(&mut self, st: &'a Stmt) -> S {
@@ -483,13 +493,8 @@ impl<'a> Penurun<'a> {
     /// bila `e` ekspresi biasa.
     fn tanam(&mut self, e: &'a Expr, simpan: &dyn Fn(E) -> S) -> Option<S> {
         let cabang = |t: &mut Self, b: &'a ast::Block| -> Blok {
-            let mut isi: Vec<S> = b.stmts.iter().map(|s| t.stmt(s)).collect();
-            if let Some(n) = &b.nilai {
-                isi.push(match t.tanam(n, simpan) {
-                    Some(s) => s,
-                    None => simpan(t.simpan(n)),
-                });
-            }
+            let mut isi = t.pernyataan(&b.stmts);
+            isi.extend(b.nilai.as_ref().and_then(|n| t.akhir(n, simpan)));
             isi.into()
         };
         Some(match &e.kind {
@@ -514,6 +519,16 @@ impl<'a> Penurun<'a> {
             }
             _ => return None,
         })
+    }
+
+    /// Nilai di akhir badan closure atau cabang yang ditanam. `None` bila `n`
+    /// pemanggilan lemma.
+    fn akhir(&mut self, n: &'a Expr, simpan: &dyn Fn(E) -> S) -> Option<S> {
+        if self.sema.panggil_lemma(n) {
+            return None;
+        }
+        let tanam = self.tanam(n, simpan);
+        Some(tanam.unwrap_or_else(|| simpan(self.simpan(n))))
     }
 
     /// Cabang bernilai di dalam ekspresi yang lebih besar.
@@ -975,7 +990,7 @@ impl<'a> Penurun<'a> {
                     args: pasangan.map(|(p, a)| self.argumen(a, p)).collect(),
                 }))
             }
-            None => galat("pemanggilan tidak dikenali".into()),
+            Some(Panggilan::Lemma(_)) | None => galat("pemanggilan tidak dikenali".into()),
         }
     }
 
@@ -1022,16 +1037,13 @@ impl<'a> Penurun<'a> {
             }
         }
         self.masuk();
-        let mut badan: Vec<S> = c.badan.stmts.iter().map(|s| self.stmt(s)).collect();
+        let mut badan = self.pernyataan(&c.badan.stmts);
         if let Some(n) = &c.badan.nilai {
             let akhir = |e| match hasil {
                 Ty::Kosong => S::Ekspresi { e, ty: Ty::Kosong },
                 _ => S::Kembali(Some(e)),
             };
-            badan.push(match self.tanam(n, &akhir) {
-                Some(s) => s,
-                None => akhir(self.simpan(n)),
-            });
+            badan.extend(self.akhir(n, &akhir));
         }
         let jumlah_slot = self.slot;
         self.lingkup = lingkup;

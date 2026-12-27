@@ -114,7 +114,9 @@ impl Vc<'_> {
         }
     }
 
-    pub(super) fn jalankan(&mut self) -> HasilFungsi {
+    /// Keadaan di awal badan: parameter bernilai sembarang yang memenuhi
+    /// tipenya dan `perlu`.
+    pub(super) fn keadaan_awal(&mut self) -> Jalur {
         let f = self.fungsi;
         let mut env = Env::new();
         let mut pc = Pc::default();
@@ -146,14 +148,6 @@ impl Vc<'_> {
             pc,
             hidup: true,
         };
-        if ada_lompat(&f.badan) {
-            return HasilFungsi {
-                nama: f.nama.clone(),
-                tugas: vec![],
-                dilewati: Some("memakai `henti`/`lanjut`; belum dimodelkan".into()),
-                catatan: vec![],
-            };
-        }
         let lama_spek = self.spek_mulai();
         for e in &f.perlu {
             let n = self.eks(e, &mut j);
@@ -161,15 +155,39 @@ impl Vc<'_> {
             persempit(&mut j, e, true);
         }
         self.spek_selesai(lama_spek);
+        j
+    }
+
+    /// Buktikan badan fungsi ini sebagai program yang dijalankan.
+    pub(super) fn jalankan(&mut self) {
+        let f = self.fungsi;
+        if ada_lompat(&f.badan) {
+            self.lewat = Some("memakai `henti`/`lanjut`; belum dimodelkan".into());
+            return;
+        }
+        let mut j = self.keadaan_awal();
+        self.ukuran_awal(&mut j);
         self.blok(&f.badan, &mut j);
+        if j.hidup && f.hasil == Ty::Kosong {
+            self.periksa_jamin(None, f.span.baris, &mut j);
+        }
+    }
+
+    /// Putuskan tugas yang terkumpul, lalu tambahkan ke `hasil`.
+    pub(super) fn selesai(mut self, hasil: &mut HasilFungsi) {
         if self.lewat.is_none() {
             self.putuskan();
         }
-        HasilFungsi {
-            nama: f.nama.clone(),
-            tugas: std::mem::take(&mut self.tugas),
-            dilewati: self.lewat.clone(),
-            catatan: std::mem::take(&mut self.catatan),
+        if self.tugas.iter().any(|t| t.hasil != Hasil::Terbukti) {
+            for p in self.petunjuk() {
+                if !hasil.catatan.contains(&p) {
+                    hasil.catatan.push(p);
+                }
+            }
+        }
+        hasil.tugas.append(&mut self.tugas);
+        if hasil.dilewati.is_none() {
+            hasil.dilewati = self.lewat;
         }
     }
 }

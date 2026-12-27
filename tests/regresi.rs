@@ -1612,29 +1612,36 @@ fungsi utama() -> bil { kembali 0 }
     assert!(o.status.success(), "{}", teks_galat(&o));
 }
 
+/// Kontrak boleh menyebut fungsinya sendiri. Isi larik dari fungsi belum
+/// dimodelkan, jadi yang bergantung padanya jujur tak terbukti; panjangnya
+/// diketahui dari tipenya.
 #[test]
-fn bukti_kontrak_rekursif_dilewati_tanpa_crash() {
+fn bukti_kontrak_yang_menyebut_diri_sendiri() {
     if !ada_z3() {
         return;
     }
     let d = dir("bukti-kontrak-rekursif");
-    let f = tulis(
-        &d,
-        "program.ns",
-        r#"
-fungsi satu(x: bil) -> [bil; 1]
-    jamin panjang(satu(x)) == panjang(hasil)
-{
-    kembali [x]
-}
-fungsi utama() -> bil { kembali 0 }
-"#,
-    );
-    let o = jalankan(&["bukti", f.to_str().unwrap()]);
-    assert!(o.status.code().is_some(), "verifier crashed");
-    assert!(!o.status.success());
-    let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
-    assert!(gabung.contains("rekursif"), "{gabung}");
+    for (i, (jamin, benar)) in [
+        ("panjang(satu(x)) == panjang(hasil)", true),
+        ("satu(x)[0] == x", false),
+        ("satu(x)[0] == x + 1", false),
+        ("satu(x)[0] == satu(x + 1)[0]", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let f = tulis(
+            &d,
+            &format!("program{i}.ns"),
+            &format!(
+                "fungsi satu(x: bil) -> [bil; 1] jamin {jamin} {{ kembali [x] }}\nfungsi utama() -> bil {{ kembali 0 }}\n"
+            ),
+        );
+        let o = jalankan(&["bukti", f.to_str().unwrap()]);
+        let gabung = format!("{}{}", teks_keluar(&o), teks_galat(&o));
+        assert!(o.status.code().is_some(), "verifier crashed: {gabung}");
+        assert_eq!(o.status.success(), benar, "{jamin}: {gabung}");
+    }
 }
 
 #[test]

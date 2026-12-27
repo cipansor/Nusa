@@ -252,6 +252,7 @@ impl Stmt {
                 dari,
                 sampai,
                 inklusif,
+                invarian,
                 badan,
                 span,
             } => Stmt::UntukRentang {
@@ -259,17 +260,20 @@ impl Stmt {
                 dari: dari.salin_dengan(p),
                 sampai: sampai.salin_dengan(p),
                 inklusif: *inklusif,
+                invarian: semua(invarian, p),
                 badan: badan.salin_dengan(p),
                 span: *span,
             },
             Stmt::UntukIsi {
                 nama,
                 wadah,
+                invarian,
                 badan,
                 span,
             } => Stmt::UntukIsi {
                 nama: nama.clone(),
                 wadah: wadah.salin_dengan(p),
+                invarian: semua(invarian, p),
                 badan: badan.salin_dengan(p),
                 span: *span,
             },
@@ -320,9 +324,11 @@ impl Fungsi {
             hasil: p.tipe(&self.hasil),
             perlu: semua(&self.perlu, p),
             jamin: semua(&self.jamin, p),
+            susut: semua(&self.susut, p),
             badan: self.badan.salin_dengan(p),
             span: self.span,
             luar: self.luar,
+            lemma: self.lemma,
         }
     }
 }

@@ -6,6 +6,9 @@ use super::*;
 /// mungkin sama dengan nama variabel.
 const NILAI_CABANG: &str = "jika";
 
+const MASUK: &str = "invarian berlaku saat masuk loop";
+const DIPERTAHANKAN: &str = "invarian dipertahankan oleh badan loop";
+
 impl Vc<'_> {
     pub(super) fn blok(&mut self, b: &Block, j: &mut Jalur) {
         if let Some(n) = self.isi_blok(b, j) {
@@ -197,51 +200,18 @@ impl Vc<'_> {
                 badan,
                 ..
             } => {
-                let lama_spek = self.spek_mulai();
-                let inv: Vec<String> = invarian.iter().map(|e| self.eks(e, j).term).collect();
-                self.spek_selesai(lama_spek);
-                let pc0 = j.pc.clone();
-                for i in &inv {
-                    self.tugas(
-                        "invarian berlaku saat masuk loop".into(),
-                        st_span(st).baris,
-                        i.clone(),
-                        &pc0,
-                    );
-                }
+                self.periksa_invarian(invarian, MASUK, j);
                 let mut diubah = ditugaskan(badan);
                 kumpul_pinjam(kond, &mut diubah, &HashSet::new());
                 let mut h = j.clone();
                 self.havok_diubah(&mut h, &diubah, None);
-                let lama_spek = self.spek_mulai();
-                let inv_h: Vec<String> =
-                    invarian.iter().map(|e| self.eks(e, &mut h).term).collect();
-                self.spek_selesai(lama_spek);
-                for i in &inv_h {
-                    h.pc.push(i.clone());
-                }
-                for e in invarian {
-                    persempit(&mut h, e, true);
-                }
+                self.anggap_invarian(invarian, &mut h);
                 let mut bj = h.clone();
                 let k = self.eks(kond, &mut bj);
                 bj.pc.push(k.term.clone());
                 persempit(&mut bj, kond, true);
                 self.blok(badan, &mut bj);
-                let lama_spek = self.spek_mulai();
-                let inv2: Vec<String> = invarian
-                    .iter()
-                    .map(|e| self.eks(e, &mut bj.clone()).term)
-                    .collect();
-                self.spek_selesai(lama_spek);
-                for i in &inv2 {
-                    self.tugas(
-                        "invarian dipertahankan oleh badan loop".into(),
-                        st_span(st).baris,
-                        i.clone(),
-                        &bj.pc,
-                    );
-                }
+                self.periksa_invarian(invarian, DIPERTAHANKAN, &bj);
                 let mut keluar_ = h;
                 let k_keluar = self.eks(kond, &mut keluar_);
                 keluar_.pc.push(format!("(not {})", k_keluar.term));
@@ -253,11 +223,16 @@ impl Vc<'_> {
                 dari,
                 sampai,
                 inklusif,
+                invarian,
                 badan,
                 span,
             } => {
                 let a = self.eks(dari, j);
                 let b = self.eks(sampai, j);
+                if !invarian.is_empty() {
+                    self.untuk_berinvarian(nama, [&a, &b], *inklusif, invarian, badan, j);
+                    return;
+                }
                 if self.coba_unroll_rentang(j, nama, dari, sampai, *inklusif, badan) {
                     return;
                 }
@@ -270,14 +245,7 @@ impl Vc<'_> {
                 h.pc.push(format!("(= {} {})", akhir, b_term));
                 self.binder_mulai(nama, j);
                 let i_sym = self.segar(nama, &Ty::Bil);
-                // awal <= i < akhir (atau <=): rentang i dari rentang ujungnya.
-                let rentang_i = match (a.ty == Ty::Bil, b.ty == Ty::Bil, a.batas(), b.batas()) {
-                    (true, true, Some((a0, _)), Some((_, b1))) => {
-                        let atas = if *inklusif { b1 } else { b1.saturating_sub(1) };
-                        (a0 <= atas).then_some((a0, atas))
-                    }
-                    _ => None,
-                };
+                let rentang_i = rentang_indeks(&a, &b, *inklusif);
                 h.env.insert(
                     nama.clone(),
                     Nl {
@@ -334,14 +302,25 @@ impl Vc<'_> {
                 *j = keluar_;
             }
             Stmt::UntukIsi {
-                nama, wadah, badan, ..
+                nama,
+                wadah,
+                invarian,
+                badan,
+                ..
             } => {
                 let w = self.eks(wadah, j);
-                if self.coba_unroll_isi(j, nama, &w, badan) {
+                if invarian.is_empty() && self.coba_unroll_isi(j, nama, &w, badan) {
                     return;
                 }
+                self.periksa_invarian(invarian, MASUK, j);
                 let i_sym = self.segar(&format!("{}_i", nama), &Ty::Bil);
-                let mut h = j.clone();
+                // Badan dan sesudah loop sama-sama mulai dari keadaan sembarang
+                // yang memenuhi invariannya. Wadahnya tidak berubah karena
+                // dipinjam selama iterasi.
+                let mut keluar_ = j.clone();
+                self.havok_diubah(&mut keluar_, &ditugaskan(badan), Some(nama));
+                self.anggap_invarian(invarian, &mut keluar_);
+                let mut h = keluar_.clone();
                 h.pc.push(format!("(<= 0 {})", i_sym));
                 // Panjang yang tidak diketahui (mis. `Daftar`) tidak boleh
                 // diasumsikan: `i < 0` membuat seluruh badan "terbukti".
@@ -366,63 +345,26 @@ impl Vc<'_> {
                 };
                 self.binder_mulai(nama, j);
                 h.env.insert(nama.clone(), el);
-                let diubah = ditugaskan(badan);
-                self.havok_diubah(&mut h, &diubah, Some(nama));
-                let mut bj = h.clone();
-                self.binder_blok(nama, badan, &mut bj);
-                // Tidak ada kondisi indeks internal setelah loop. Badan
-                // di-havok; wadah tidak boleh berubah karena sema meminjamnya
-                // selama iterasi.
-                let mut keluar_ = j.clone();
-                let diubah = ditugaskan(badan);
-                self.havok_diubah(&mut keluar_, &diubah, Some(nama));
+                self.binder_blok(nama, badan, &mut h);
+                pulihkan(&mut h.env, nama, &j.env);
+                self.periksa_invarian(invarian, DIPERTAHANKAN, &h);
                 *j = keluar_;
             }
-            Stmt::Kembali(nilai, _) => {
+            Stmt::Kembali(nilai, span) => {
                 if let Some(e) = nilai {
                     let mut n = self.eks(e, j);
                     self.lengkapi_panjang(&mut n, j);
-                    let jamin = &self.fungsi.jamin;
-                    if !jamin.is_empty() {
-                        let nama_fungsi = self.fungsi.nama.clone();
-                        if self.kontrak_aktif.contains(&nama_fungsi) {
-                            self.lewat = Some("kontrak rekursif belum dimodelkan".into());
-                        } else {
-                            self.kontrak_aktif.push(nama_fungsi);
-                            let mut jj = j.clone();
-                            jj.env.insert("hasil".into(), n.clone());
-                            for p in &self.fungsi.params {
-                                let tersembunyi = self.bayang.iter().any(|f| f.contains(&p.nama));
-                                let v = if tersembunyi {
-                                    self.param_nilai.get(&p.nama).cloned()
-                                } else {
-                                    j.env.get(&p.nama).cloned()
-                                };
-                                if let Some(v) = v {
-                                    jj.env.insert(p.nama.clone(), v);
-                                }
-                            }
-                            let lama_spek = self.spek_mulai();
-                            for c in jamin {
-                                let t = self.eks(c, &mut jj);
-                                let pc = jj.pc.clone();
-                                let desk = "jamin (postcondition) pada `kembali`".to_string();
-                                if t.konstan() == Some(1) {
-                                    self.tugas_pasti(desk, e.span.baris);
-                                } else {
-                                    self.tugas(desk, e.span.baris, t.term, &pc);
-                                }
-                            }
-                            self.spek_selesai(lama_spek);
-                            self.kontrak_aktif.pop();
-                        }
-                    }
-                    if !yg_bulat(&n.ty) && !bool_ty(&n.ty) {
-                        j.hidup = false;
-                        return;
-                    }
+                    self.periksa_jamin(Some(n), e.span.baris, j);
+                } else {
+                    self.periksa_jamin(None, span.baris, j);
                 }
                 j.hidup = false;
+            }
+            // `tegas` di badan definisi sudah dibuktikan sebagai bagian
+            // program dan tidak mengubah nilainya. Yang diperiksa di sini
+            // hanya rekursi di dalamnya.
+            Stmt::Tegas { kond, .. } if self.bukaan.matematis && !self.fungsi.lemma => {
+                self.eks(kond, j);
             }
             Stmt::Tegas { kond, pesan, .. } => {
                 let k = self.eks(kond, j);
@@ -441,9 +383,15 @@ impl Vc<'_> {
                     self.tugas(
                         "`tegas` harus selalu benar".into(),
                         st_span(st).baris,
-                        k.term,
+                        k.term.clone(),
                         &pc,
                     );
+                    // Diperiksa saat jalan (atau langkah lemma yang baru
+                    // dibuktikan), jadi sesudahnya pasti benar.
+                    j.pc.push(k.term);
+                    if self.lewat.is_none() {
+                        persempit(j, kond, true);
+                    }
                 }
             }
             Stmt::Ekspresi(e) => {
@@ -460,6 +408,93 @@ impl Vc<'_> {
             Stmt::Cocok { .. } => self.lewati_cocok(j),
             Stmt::Blok(b) | Stmt::Takaman(b) => self.blok(b, j),
         }
+    }
+
+    /// Setiap invarian berlaku di `j`; yang sudah dibuktikan boleh dipakai
+    /// untuk yang berikutnya.
+    fn periksa_invarian(&mut self, invarian: &[Expr], desk: &str, j: &Jalur) {
+        if !j.hidup {
+            return;
+        }
+        let lama_spek = self.spek_mulai();
+        let mut jj = j.clone();
+        for e in invarian {
+            let t = self.eks(e, &mut jj);
+            if t.konstan() == Some(1) {
+                self.tugas_pasti(desk.into(), e.span.baris);
+            } else {
+                let pc = jj.pc.clone();
+                self.tugas(desk.into(), e.span.baris, t.term.clone(), &pc);
+                jj.pc.push(t.term);
+            }
+        }
+        self.spek_selesai(lama_spek);
+    }
+
+    fn anggap_invarian(&mut self, invarian: &[Expr], j: &mut Jalur) {
+        let lama_spek = self.spek_mulai();
+        for e in invarian {
+            let t = self.eks(e, j);
+            j.pc.push(t.term);
+        }
+        for e in invarian {
+            persempit(j, e, true);
+        }
+        self.spek_selesai(lama_spek);
+    }
+
+    /// `untuk nama dalam a..b invarian …`. Invariannya berlaku untuk `nama`
+    /// di awal setiap putaran, dan sesudah putaran terakhir untuk nilai
+    /// berikutnya (`b`, atau `a` bila tidak pernah berputar).
+    fn untuk_berinvarian(
+        &mut self,
+        nama: &str,
+        [a, b]: [&Nl; 2],
+        inklusif: bool,
+        invarian: &[Expr],
+        badan: &Block,
+        j: &mut Jalur,
+    ) {
+        let awal = self.definisi(&format!("{nama}_awal"), &Ty::Bil, Self::term_tertanda(a));
+        let batas = match inklusif {
+            true => format!("(+ {} 1)", Self::term_tertanda(b)),
+            false => Self::term_tertanda(b),
+        };
+        let batas = self.definisi(&format!("{nama}_batas"), &Ty::Bil, batas);
+        let indeks = |term: String, rentang: Option<Rentang>| Nl {
+            term,
+            ty: Ty::Bil,
+            panjang: None,
+            rentang,
+        };
+        self.binder_mulai(nama, j);
+        let mut masuk = j.clone();
+        let rentang_awal = (a.ty == Ty::Bil).then(|| a.batas()).flatten();
+        let i = indeks(awal.clone(), rentang_awal.or(Some(TAK_BERBATAS)));
+        masuk.env.insert(nama.into(), i);
+        self.periksa_invarian(invarian, MASUK, &masuk);
+
+        let mut keluar = j.clone();
+        self.havok_diubah(&mut keluar, &ditugaskan(badan), Some(nama));
+        let mut dalam = keluar.clone();
+        let kini = self.segar(nama, &Ty::Bil);
+        dalam.pc.push(format!("(<= {awal} {kini})"));
+        dalam.pc.push(format!("(< {kini} {batas})"));
+        let i = indeks(kini.clone(), rentang_indeks(a, b, inklusif));
+        dalam.env.insert(nama.into(), i);
+        self.anggap_invarian(invarian, &mut dalam);
+        self.binder_blok(nama, badan, &mut dalam);
+        let i = indeks(format!("(+ {kini} 1)"), Some(TAK_BERBATAS));
+        dalam.env.insert(nama.into(), i);
+        self.periksa_invarian(invarian, DIPERTAHANKAN, &dalam);
+
+        let akhir = format!("(ite (<= {awal} {batas}) {batas} {awal})");
+        let akhir = self.definisi(&format!("{nama}_akhir"), &Ty::Bil, akhir);
+        let i = indeks(akhir, Some(TAK_BERBATAS));
+        keluar.env.insert(nama.into(), i);
+        self.anggap_invarian(invarian, &mut keluar);
+        pulihkan(&mut keluar.env, nama, &j.env);
+        *j = keluar;
     }
 
     pub(super) fn lewati_cocok(&mut self, j: &mut Jalur) {
@@ -577,4 +612,26 @@ impl Vc<'_> {
             }
         }
     }
+}
+
+/// Variabel `nama` kembali berarti seperti di `luar`.
+fn pulihkan(env: &mut Env, nama: &str, luar: &Env) {
+    match luar.get(nama) {
+        Some(v) => env.insert(nama.into(), v.clone()),
+        None => env.remove(nama),
+    }
+}
+
+/// `a <= i < b` (atau `<=`): rentang `i` dari rentang ujungnya.
+fn rentang_indeks(a: &Nl, b: &Nl, inklusif: bool) -> Option<Rentang> {
+    if a.ty != Ty::Bil || b.ty != Ty::Bil {
+        return None;
+    }
+    let ((bawah, _), (_, atas)) = (a.batas()?, b.batas()?);
+    let atas = if inklusif {
+        atas
+    } else {
+        atas.saturating_sub(1)
+    };
+    (bawah <= atas).then_some((bawah, atas))
 }

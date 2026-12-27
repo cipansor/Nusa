@@ -10,7 +10,31 @@ fn awal_deklarasi(t: &Tok) -> bool {
     )
 }
 
+/// Bukan kata kunci: di luar awal deklarasi dan tanda tangan fungsi, keduanya
+/// tetap nama biasa.
+const KATA_LEMMA: &str = "lemma";
+const KATA_SUSUT: &str = "susut";
+
 impl Pengurai<'_> {
+    fn di_awal_deklarasi(&self) -> bool {
+        awal_deklarasi(self.intip()) || self.di_awal_lemma()
+    }
+
+    /// `lemma nama`.
+    fn di_awal_lemma(&self) -> bool {
+        matches!(self.intip(), Tok::Ident(n) if n == KATA_LEMMA)
+            && matches!(self.intip_n(1), Tok::Ident(_))
+    }
+
+    /// `invarian …` sebelum badan loop.
+    pub(super) fn invarian(&mut self) -> Vec<Expr> {
+        let mut invarian = Vec::new();
+        while self.makan(&Tok::Invarian) {
+            invarian.push(self.kondisi());
+        }
+        invarian
+    }
+
     pub(super) fn program(&mut self) -> Prog {
         let mut prog = Prog::default();
         // Banyaknya galat sebelum deklarasi saat ini.
@@ -49,23 +73,28 @@ impl Pengurai<'_> {
                         prog.fungsi.push(f);
                     }
                 }
+                _ if self.di_awal_lemma() => {
+                    if let Some(f) = self.fungsi() {
+                        prog.fungsi.push(f);
+                    }
+                }
                 _ => {
                     // Sisa deklarasi yang sudah dilaporkan rusak dilewati saja.
                     if self.diag.len() == bersih {
                         let pesan = format!(
-                            "hanya `fungsi`, `struk`, `enumerasi`, atau `impor` yang boleh di tingkat teratas, bukan {}",
+                            "hanya `fungsi`, `struk`, `enumerasi`, `lemma`, atau `impor` yang boleh di tingkat teratas, bukan {}",
                             self.intip().sebutan()
                         );
                         let sp = self.intip_span();
                         let galat = Diagnostik::galat(self.berkas, sp, pesan, "E0104");
                         self.diag.push(galat);
                     }
-                    while !awal_deklarasi(self.intip()) && self.intip() != &Tok::Selesai {
+                    while !self.di_awal_deklarasi() && self.intip() != &Tok::Selesai {
                         self.maju();
                     }
                 }
             }
-            if awal_deklarasi(self.intip()) {
+            if self.di_awal_deklarasi() {
                 bersih = self.diag.len();
             }
         }
@@ -279,11 +308,21 @@ impl Pengurai<'_> {
 
     pub(super) fn fungsi(&mut self) -> Option<Fungsi> {
         let mulai = self.intip_span();
-        let luar = self.makan(&Tok::Luar);
-        self.harap(Tok::Fungsi, "awal fungsi")?;
+        let lemma = self.di_awal_lemma();
+        let luar = !lemma && self.makan(&Tok::Luar);
+        if lemma {
+            self.maju();
+        } else {
+            self.harap(Tok::Fungsi, "awal fungsi")?;
+        }
         let (nama, _) = self.harap_ident("nama fungsi")?;
         let awal = self.id;
         let generik = self.parameter_tipe()?;
+        if lemma && !generik.is_empty() {
+            let pesan = format!("lemma `{nama}` tidak dapat menerima parameter tipe");
+            let saran = "sebut tipe yang sebenarnya, mis. `n: bil`";
+            self.galat_lemma(generik[0].span, pesan, saran);
+        }
         if luar && !generik.is_empty() {
             let pesan = "`luar fungsi` tidak dapat menerima parameter tipe".to_string();
             self.galat_param(generik[0].span, pesan, "sebut tipe yang sebenarnya");
@@ -325,13 +364,21 @@ impl Pengurai<'_> {
             }
             self.harap(Tok::RPar, "akhir parameter")?;
         }
-        let hasil = if self.makan(&Tok::Panah) {
+        let panah = self.intip_span();
+        let mut hasil = if self.makan(&Tok::Panah) {
             self.tipe()
         } else {
             Ty::Kosong
         };
+        if lemma && hasil != Ty::Kosong {
+            let pesan = format!("lemma `{nama}` tidak mengembalikan nilai");
+            let saran = "hapus tipe hasilnya, dan tulis yang dibuktikannya setelah `jamin`";
+            self.galat_lemma(panah, pesan, saran);
+            hasil = Ty::Kosong;
+        }
         let mut perlu = Vec::new();
         let mut jamin = Vec::new();
+        let mut susut = Vec::new();
         loop {
             match self.intip() {
                 Tok::Perlu => {
@@ -344,8 +391,20 @@ impl Pengurai<'_> {
                     let e = self.kondisi();
                     jamin.push(e);
                 }
+                Tok::Ident(n) if n == KATA_SUSUT => {
+                    self.maju();
+                    susut.push(self.kondisi());
+                    while self.makan(&Tok::Koma) {
+                        susut.push(self.kondisi());
+                    }
+                }
                 _ => break,
             }
+        }
+        if lemma && jamin.is_empty() {
+            let pesan = format!("lemma `{nama}` tidak menyatakan apa pun");
+            let saran = "tulis yang dibuktikannya, mis. `jamin n * n >= 0`";
+            self.galat_lemma(mulai, pesan, saran);
         }
         let badan = if luar {
             if let Some(sp) = self.harap(Tok::TitikKoma, "akhir deklarasi `luar fungsi`") {
@@ -372,10 +431,17 @@ impl Pengurai<'_> {
             hasil,
             perlu,
             jamin,
+            susut,
             badan,
             span: mulai,
             luar,
+            lemma,
         })
+    }
+
+    fn galat_lemma(&mut self, span: Span, pesan: String, saran: &str) {
+        self.diag
+            .push(Diagnostik::galat(self.berkas, span, pesan, "E0129").saran(saran));
     }
 
     pub(super) fn galat_param(&mut self, span: Span, pesan: String, saran: &str) {

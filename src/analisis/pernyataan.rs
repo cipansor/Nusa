@@ -51,6 +51,9 @@ impl Pemeriksa<'_> {
     }
 
     pub(super) fn stmt(&mut self, st: &Stmt) {
+        if self.stmt_lemma(st) {
+            return;
+        }
         match st {
             Stmt::Ikat {
                 tetap,
@@ -269,18 +272,7 @@ impl Pemeriksa<'_> {
                         "E0309",
                     );
                 }
-                self.ctx.dalam_kontrak = true;
-                for inv in invarian {
-                    let t = self.eks(inv, Some(&Ty::Log));
-                    if t != Ty::Log {
-                        self.galat(
-                            inv.span,
-                            format!("invarian harus `log`, bukan `{}`", t.sebutan()),
-                            "E0309",
-                        );
-                    }
-                }
-                self.ctx.dalam_kontrak = false;
+                self.invarian(invarian);
                 self.mulai_loop();
                 self.ctx.dalam_selama += 1;
                 self.blok(badan);
@@ -299,6 +291,7 @@ impl Pemeriksa<'_> {
                 nama,
                 dari,
                 sampai,
+                invarian,
                 badan,
                 span,
                 ..
@@ -329,6 +322,7 @@ impl Pemeriksa<'_> {
                 self.masuk();
                 self.ctx.dalam_selama += 1;
                 self.deklarasi_var(nama, Ty::Bil, false);
+                self.invarian(invarian);
                 self.badan_loop(badan);
                 self.ctx.dalam_selama -= 1;
                 self.keluar_blok(badan);
@@ -336,7 +330,7 @@ impl Pemeriksa<'_> {
                     badan,
                     span: *span,
                     kond: None,
-                    invarian: &[],
+                    invarian,
                     binder: Some((nama.as_str(), Ty::Bil)),
                     loan: None,
                 };
@@ -345,6 +339,7 @@ impl Pemeriksa<'_> {
             Stmt::UntukIsi {
                 nama,
                 wadah,
+                invarian,
                 badan,
                 span,
             } => {
@@ -386,6 +381,7 @@ impl Pemeriksa<'_> {
                     },
                 };
                 let elemen_probe = elemen.clone();
+                self.invarian(invarian);
                 self.mulai_loop();
                 self.masuk();
                 self.ctx.dalam_selama += 1;
@@ -414,7 +410,7 @@ impl Pemeriksa<'_> {
                     badan,
                     span: *span,
                     kond: None,
-                    invarian: &[],
+                    invarian,
                     binder: Some((nama.as_str(), elemen_probe)),
                     loan,
                 };
@@ -423,14 +419,15 @@ impl Pemeriksa<'_> {
             Stmt::Kembali(nilai, span) => {
                 match nilai {
                     _ if self.kembali_bebas(nilai.as_ref(), *span) => {}
+                    Some(e) if self.ctx.hasil == Ty::Kosong => {
+                        self.galat(
+                            *span,
+                            format!("{} tidak mengembalikan nilai", self.sebutan_fungsi()),
+                            "E0314",
+                        );
+                        self.eks_simpan(e, None);
+                    }
                     Some(e) => {
-                        if self.ctx.hasil == Ty::Kosong {
-                            self.galat(
-                                *span,
-                                format!("{} tidak mengembalikan nilai", self.sebutan_fungsi()),
-                                "E0314",
-                            );
-                        }
                         let harap = self.ctx.hasil.clone();
                         if matches!(harap, Ty::Irisan(_)) && !self.parameter_irisan(e) {
                             self.galat(
@@ -496,6 +493,8 @@ impl Pemeriksa<'_> {
                 }
             }
             Stmt::Ekspresi(e) => {
+                let galat = self.s.diag.len();
+                self.ctx.pernyataan = Some(e.id);
                 if self.izinkan_ekspresi {
                     // REPL hanya menampilkan nilai; jangan memindahkan kepemilikan.
                     self.ctx.jangan_pindah += 1;
@@ -524,6 +523,7 @@ impl Pemeriksa<'_> {
                         }
                     }
                 }
+                self.ekspresi_di_lemma(e, galat);
             }
             Stmt::Henti(span) => {
                 if self.ctx.dalam_selama == 0 {

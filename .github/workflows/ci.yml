@@ -124,16 +124,21 @@ jobs:
       - name: Uji regresi verifikasi
         run: cargo test --locked bukti_ -- --nocapture
       - name: Bukti contoh yang harus lulus
-        run: ./target/release/nusa bukti contoh/pencarian.ns
+        shell: bash
+        run: |
+          set -euo pipefail
+          for c in pencarian faktorial induksi; do
+            ./target/release/nusa bukti "contoh/$c.ns"
+          done
       - name: Bukti contoh yang harus jujur gagal
         shell: bash
         run: |
           set -euo pipefail
-          if ./target/release/nusa bukti contoh/faktorial.ns > faktorial.out 2>&1; then
-            echo "faktorial.ns seharusnya melaporkan tugas tak terbukti" >&2
+          if ./target/release/nusa bukti contoh/jaga.ns > jaga.out 2>&1; then
+            echo "jaga.ns seharusnya melaporkan tugas tak terbukti" >&2
             exit 1
           fi
-          grep -q "1 tak terbukti" faktorial.out
+          grep -q "1 tak terbukti" jaga.out
 
   # Sesi panjang hanya terjadwal/manual: benih berganti setiap jalan sehingga
   # ruang program yang dijelajahi terus bertambah. Benih dicetak agar temuan
@@ -152,10 +157,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ubuntu-stable-fuzz
-      - name: Pasang LLVM
+      - name: Pasang z3 dan LLVM
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang llvm
+          sudo apt-get install -y --no-install-recommends z3 clang llvm
       - name: Fuzz pipeline
         env:
           NUSA_FUZZ_ITER: "200000"
@@ -170,6 +175,13 @@ jobs:
         run: |
           echo "benih diferensial: ${NUSA_DIF_BENIH}"
           cargo test --locked --release --test diferensial -- --nocapture
+      - name: Verifier vs penghitung
+        env:
+          NUSA_LEMMA_ITER: "3000"
+          NUSA_LEMMA_BENIH: ${{ github.run_id }}
+        run: |
+          echo "benih lemma: ${NUSA_LEMMA_BENIH}"
+          cargo test --locked --release --test lemma_acak -- --nocapture
       - name: Simpan program yang berbeda
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

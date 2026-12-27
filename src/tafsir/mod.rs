@@ -18,7 +18,7 @@ mod teks;
 mod turun;
 
 use crate::analisis::Sema;
-use crate::sintaks::ast::Prog;
+use crate::sintaks::ast::{Prog, Stmt};
 use std::ffi::OsString;
 use std::io::Write;
 use std::rc::Rc;
@@ -83,6 +83,12 @@ impl KeadaanSesi {
         cetak_terakhir: bool,
         peta_baris: &[(u32, u32)],
     ) -> i32 {
+        // Lemma di dalam riwayat tidak ikut menjadi pernyataan yang jalan.
+        let utama = prog.fungsi.iter().find(|f| f.nama == "utama");
+        let isi = utama.map_or(&[][..], |f| &f.badan.stmts);
+        let jalan = |s: &&Stmt| !sema.hanya_bukti(s);
+        let cetak_terakhir = cetak_terakhir && isi.last().is_some_and(|s| jalan(&s));
+        let jumlah_riwayat = isi.iter().take(jumlah_riwayat).filter(jalan).count();
         let mut kode = turun::turunkan(prog, sema);
         kode.peta_baris = peta_baris.to_vec();
         let kode = Rc::new(kode);

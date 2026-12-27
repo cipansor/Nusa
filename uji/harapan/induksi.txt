@@ -1,0 +1,4 @@
+jumlah(100) = 5050
+fib(80) = 23416728348467685
+16 di indeks 3, 5 di indeks 6
+ruang(10) = 1013

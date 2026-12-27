@@ -390,8 +390,10 @@ Cetak LLVM IR tekstual ke stdout."
         Perintah::Bukti => {
             "nusa bukti <berkas.ns>      (nama lain: nusa --smt)
 
-Buktikan kontrak `perlu`/`jamin`/`invarian`/`tegas` dan keamanan (indeks,
-luber, bagi nol) dengan Z3. Keluar 0 hanya bila semua tugas terbukti.
+Buktikan kontrak `perlu`/`jamin`/`invarian`/`tegas`, setiap `lemma`, dan
+keamanan (indeks, luber, bagi nol) dengan Z3. Rekursi dibuktikan dengan
+induksi; bila ukuran yang mengecil tidak ditemukan sendiri, tulis `susut`.
+Keluar 0 hanya bila semua tugas terbukti.
 Variabel lingkungan: NUSA_Z3 (jalur z3), NUSA_SMT=1 (cetak query)."
         }
         Perintah::Repl => {

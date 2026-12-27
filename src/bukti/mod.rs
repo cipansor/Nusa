@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+mod definisi;
 mod ekspresi;
+mod logika;
 mod pengulangan;
 mod pernyataan;
 mod peta;
@@ -19,6 +21,7 @@ mod z3;
 
 use peta::{Pc, Peta};
 
+use definisi::Bukaan;
 use ekspresi::indeks_pasti;
 use pengulangan::{ada_lompat, ditugaskan, kumpul_pinjam};
 
@@ -366,6 +369,10 @@ struct Vc<'a> {
     prog: &'a Prog,
     /// Indeks fungsi program menurut nama.
     indeks_fungsi: &'a HashMap<String, usize>,
+    /// Peran setiap fungsi program di dalam kontrak.
+    logika: &'a [logika::Info],
+    /// Fungsi yang sedang dibuktikan dan nomornya.
+    indeks: usize,
     fungsi: &'a Fungsi,
     /// Skrip SMT-LIB2 bertahap untuk seluruh fungsi: deklarasi, definisi,
     /// penjaga kondisi jalur, dan pemeriksaan tiap tugas, urut pembuatan.
@@ -377,18 +384,20 @@ struct Vc<'a> {
     /// Definisi konstanta segar (`c` -> suku), untuk memperjelas deskripsi
     /// tugas dan contoh penyangkal.
     arti: HashMap<String, String>,
+    /// Konstanta untuk argumen panjang fungsi yang disebut di kontrak, supaya
+    /// argumen yang sama menjadi suku yang sama.
+    atom_argumen: HashMap<String, String>,
     nomor_penjaga: u32,
     /// Jumlah tugas yang sudah pasti dari analisis interval.
     tugas_pasti: usize,
     tugas: Vec<Tugas>,
-    catatan: Vec<String>,
     versi: HashMap<String, u32>,
     spek: bool,
     lewat: Option<String>,
     pulih: Vec<Vec<(String, Option<Nl>)>>,
     bayang: Vec<HashSet<String>>,
     param_nilai: HashMap<String, Nl>,
-    kontrak_aktif: Vec<String>,
+    bukaan: Bukaan,
     /// Variabel yang dipinjam `&ubah` sebagai argumen panggilan yang sedang
     /// dievaluasi (satu lapis per panggilan). Isinya tidak diketahui lagi
     /// setelah panggilan itu selesai.
@@ -416,7 +425,8 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
         .enumerate()
         .map(|(i, f)| (f.nama.clone(), i))
         .collect();
-    for f in &prog.fungsi {
+    let logika = logika::telaah(prog, sema, &indeks_fungsi);
+    for (i, f) in prog.fungsi.iter().enumerate() {
         if f.luar {
             continue;
         }
@@ -446,31 +456,58 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
             lap.dilewati += 1;
             continue;
         }
-        let mut vc = Vc {
-            sema,
-            prog,
-            indeks_fungsi: &indeks_fungsi,
-            fungsi: f,
-            skrip: String::new(),
-            simbol: HashSet::new(),
-            fungsi_smt: HashSet::new(),
-            arti: HashMap::new(),
-            nomor_penjaga: 0,
-            tugas_pasti: 0,
-            tugas: Vec::new(),
-            catatan: Vec::new(),
-            versi: HashMap::new(),
-            spek: false,
-            lewat: None,
-            pulih: Vec::new(),
-            bayang: Vec::new(),
-            param_nilai: HashMap::new(),
-            kontrak_aktif: Vec::new(),
-            dipinjam_ubah: Vec::new(),
-            unroll_budget: ANGGARAN_UNROLL,
-            tenggat: akhir_program.min(std::time::Instant::now() + BATAS_FUNGSI),
+        let info = &logika[i];
+        let mut hasil = HasilFungsi {
+            nama: match f.lemma {
+                true => format!("lemma {}", f.nama),
+                false => f.nama.clone(),
+            },
+            tugas: vec![],
+            dilewati: None,
+            catatan: vec![],
         };
-        let hasil = vc.jalankan();
+        // Definisi dan programnya dibuktikan terpisah: definisi tidak boleh
+        // memakai fakta yang hanya berlaku karena program sudah berjalan.
+        let bagian = [
+            f.lemma || info.matematis() && (info.rekursif || !f.jamin.is_empty()),
+            !f.lemma,
+        ];
+        for (matematis, _) in [true, false].into_iter().zip(bagian).filter(|b| b.1) {
+            let mut vc = Vc {
+                sema,
+                prog,
+                indeks_fungsi: &indeks_fungsi,
+                logika: &logika,
+                indeks: i,
+                fungsi: f,
+                skrip: String::new(),
+                simbol: HashSet::new(),
+                fungsi_smt: HashSet::new(),
+                arti: HashMap::new(),
+                atom_argumen: HashMap::new(),
+                nomor_penjaga: 0,
+                tugas_pasti: 0,
+                tugas: Vec::new(),
+                versi: HashMap::new(),
+                spek: false,
+                lewat: None,
+                pulih: Vec::new(),
+                bayang: Vec::new(),
+                param_nilai: HashMap::new(),
+                bukaan: Bukaan::baru(f.nomor.1 - f.nomor.0),
+                dipinjam_ubah: Vec::new(),
+                unroll_budget: ANGGARAN_UNROLL,
+                tenggat: akhir_program.min(std::time::Instant::now() + BATAS_FUNGSI),
+            };
+            match matematis {
+                true => vc.jalankan_matematis(),
+                false => vc.jalankan(),
+            }
+            vc.selesai(&mut hasil);
+        }
+        if hasil.dilewati.is_some() {
+            hasil.tugas.clear();
+        }
         if hasil.dilewati.is_some() {
             lap.dilewati += 1;
         } else {

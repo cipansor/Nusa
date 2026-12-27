@@ -878,7 +878,7 @@ impl<'a> Codegen<'a> {
 
     pub fn hasil(mut self) -> String {
         for f in &self.prog.fungsi {
-            if !f.luar {
+            if !f.luar && !f.lemma {
                 self.fungsi(f);
             }
         }

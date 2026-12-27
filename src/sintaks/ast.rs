@@ -606,12 +606,17 @@ pub enum Stmt {
         dari: Expr,
         sampai: Expr,
         inklusif: bool,
+        /// Berlaku untuk nilai `nama` di awal setiap putaran, dan untuk nilai
+        /// sesudah putaran terakhir.
+        invarian: Vec<Expr>,
         badan: Block,
         span: Span,
     },
     UntukIsi {
         nama: String,
         wadah: Expr,
+        /// Tidak dapat menyebut `nama`: sesudah loop tidak ada elemennya.
+        invarian: Vec<Expr>,
         badan: Block,
         span: Span,
     },
@@ -642,12 +647,26 @@ impl Stmt {
         match self {
             Stmt::Ikat { nilai: e, .. }
             | Stmt::Jika { kond: e, .. }
-            | Stmt::UntukIsi { wadah: e, .. }
             | Stmt::Cocok { nilai: e, .. }
             | Stmt::Kembali(Some(e), _)
             | Stmt::Ekspresi(e) => f(e),
-            Stmt::Selama { kond, invarian, .. } => {
+            Stmt::Selama { kond, invarian, .. }
+            | Stmt::UntukIsi {
+                wadah: kond,
+                invarian,
+                ..
+            } => {
                 f(kond);
+                invarian.iter().for_each(f);
+            }
+            Stmt::UntukRentang {
+                dari,
+                sampai,
+                invarian,
+                ..
+            } => {
+                f(dari);
+                f(sampai);
                 invarian.iter().for_each(f);
             }
             Stmt::Tegas { kond, pesan, .. } => {
@@ -658,9 +677,6 @@ impl Stmt {
                 target: a,
                 nilai: b,
                 ..
-            }
-            | Stmt::UntukRentang {
-                dari: a, sampai: b, ..
             } => {
                 f(a);
                 f(b);
@@ -780,9 +796,14 @@ pub struct Fungsi {
     pub hasil: Ty,
     pub perlu: Vec<Expr>,
     pub jamin: Vec<Expr>,
+    /// Ukuran yang mengecil pada setiap panggilan rekursif, dibandingkan
+    /// menurut urutan leksikografis. Kosong bila tidak ditulis.
+    pub susut: Vec<Expr>,
     pub badan: Block,
     pub span: Span,
     pub luar: bool,
+    /// `lemma`: dibuktikan verifier dan tidak pernah dijalankan.
+    pub lemma: bool,
 }
 
 #[derive(Debug)]

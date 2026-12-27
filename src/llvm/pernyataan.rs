@@ -301,6 +301,8 @@ impl<'a> Codegen<'a> {
                 self.ctx.badan.push_str(&format!("{}:\n", lo));
                 self.ctx.buntu = false;
             }
+            // Panggilan lemma hanya untuk verifier.
+            s if self.sema.hanya_bukti(s) => {}
             Stmt::Ekspresi(e) => {
                 self.ekspresi(e);
             }

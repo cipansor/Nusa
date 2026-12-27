@@ -18,6 +18,7 @@ mod ekspresi;
 mod generik;
 mod keadaan;
 mod kepemilikan;
+mod kontrak;
 mod panggilan;
 mod percabangan;
 mod pernyataan;
@@ -39,6 +40,7 @@ pub struct Sig {
     pub hasil: Ty,
     /// Dideklarasikan `luar fungsi`: tidak punya badan.
     pub luar: bool,
+    pub lemma: bool,
     /// Parameter tipe; hanya ada selama pemeriksaan.
     generik: Vec<String>,
 }
@@ -159,6 +161,8 @@ pub enum Panggilan {
     Pustaka(Pustaka),
     /// Lewat nilai fungsi, lihat [`Sema::dipanggil`].
     Nilai,
+    /// Pernyataan yang memanggil lemma; hanya berarti bagi verifier.
+    Lemma(String),
 }
 
 pub struct Sema {
@@ -300,8 +304,11 @@ struct FungsiCtx {
     sebagai_dasar: u32,
     dalam_selama: u32,
     dalam_jamin: bool,
-    /// Memeriksa `perlu`, `jamin`, atau `invarian`.
+    /// Memeriksa klausa kontrak atau lemma, yang tidak pernah dijalankan.
     dalam_kontrak: bool,
+    dalam_lemma: bool,
+    /// Ekspresi yang berdiri sendiri sebagai pernyataan.
+    pernyataan: Option<u32>,
     keluar_loop: Vec<KeluarLoop>,
     /// Ekspresi yang hasilnya langsung disimpan atau dikembalikan.
     disimpan: Option<u32>,
@@ -336,6 +343,8 @@ impl FungsiCtx {
             dalam_selama: 0,
             dalam_jamin: false,
             dalam_kontrak: false,
+            dalam_lemma: false,
+            pernyataan: None,
             keluar_loop: Vec::new(),
             disimpan: None,
             kosong: Vec::new(),

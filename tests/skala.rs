@@ -1591,3 +1591,112 @@ fungsi utama() {{
         assert!(t < BATAS, "{perintah}: {t:?}");
     }
 }
+
+/// Definisi, lemma, dan kontrak yang saling menyebut. Isi definisi dibuka
+/// seperlunya dengan jatah, jadi rantai panjang, definisi yang bercabang dua
+/// di setiap lapis, dan argumen angka yang besar tidak meledak.
+#[test]
+fn definisi_dan_lemma_linear() {
+    let deret = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    // Tidak ada `tak terbukti` bila `true`; selalu selesai bila `false`.
+    let kasus = [
+        (
+            "rantai",
+            true,
+            format!(
+                "fungsi f0(x: bil) -> bil {{ kembali x }}\n{}",
+                deret(200, &|i| format!(
+                    "fungsi f{}(x: bil) -> bil jamin hasil == f{i}(x) {{ kembali f{i}(x) }}\n",
+                    i + 1
+                )),
+            ),
+        ),
+        (
+            "bercabang_dua",
+            true,
+            format!(
+                "fungsi f0(x: bil) -> bil {{ kembali x % 7 }}\n{}lemma l(x: bil) jamin f40(x) == f40(x) {{ }}\n",
+                deret(40, &|i| format!(
+                    "fungsi f{}(x: bil) -> bil {{ kembali f{i}(x % 9) % 7 + f{i}(x % 9 + 1) % 7 }}\n",
+                    i + 1
+                )),
+            ),
+        ),
+        (
+            "cincin",
+            true,
+            deret(200, &|i| format!(
+                "fungsi f{i}(n: bil) -> bil perlu n >= 0 jamin hasil == 0 {{ jika n == 0 {{ kembali 0 }} kembali f{}(n - 1) }}\n",
+                (i + 1) % 200
+            )),
+        ),
+        (
+            "lemma",
+            true,
+            format!(
+                "lemma l(n: bil) perlu n >= 0 jamin n * n >= n {{ }}\nfungsi g(x: bil) perlu x >= 0 {{\n{}}}\n",
+                deret(5_000, &|i| format!("l({i})\n")),
+            ),
+        ),
+        (
+            "invarian",
+            true,
+            format!(
+                "fungsi g(x: bil) perlu x >= 0 {{ ubah s = 0\n{}}}\n",
+                deret(2_000, &|_| "untuk i dalam 0..x invarian s >= 0 dan s <= 1000 { jika s < 900 { s += 1 } }\n".into()),
+            ),
+        ),
+        (
+            "klausa",
+            true,
+            format!(
+                "fungsi f(n: bil) -> bil\n{}susut {}n {{ jika n <= 0 {{ kembali 0 }} kembali f(n - 1) }}\n",
+                deret(3_000, &|i| format!("perlu n >= -{i}\njamin hasil >= -{i}\n")),
+                "0, ".repeat(3_000),
+            ),
+        ),
+        (
+            // Terlalu panjang untuk dipakai sebagai definisi.
+            "badan",
+            false,
+            format!(
+                "fungsi f(n: bil) -> bil perlu n >= 0 dan n < 10 {{\n{}kembali a3000 }}\nlemma l(n: bil) perlu n >= 0 dan n < 10 jamin f(n) >= 0 {{ }}\n",
+                deret(3_001, &|i| match i {
+                    0 => "tetap a0 = n\n".into(),
+                    _ => format!("tetap a{i} = a{} % 10\n", i - 1),
+                }),
+            ),
+        ),
+        (
+            "angka",
+            false,
+            "fungsi f(n: bil) -> bil perlu n >= 0 { jika n <= 0 { kembali 0 } kembali f(n - 1) }
+lemma l() jamin f(4000000000000000000) == 0 { }
+fungsi fib(n: bil) -> bil perlu n >= 0 { jika n < 2 { kembali n } kembali fib(n - 1) + fib(n - 2) }
+lemma m() jamin fib(90) == 2880067194370816120 { }
+fungsi ack(m: bil, n: bil) -> bil perlu m >= 0 dan n >= 0 susut m, n {
+    jika m == 0 { kembali n + 1 } jika n == 0 { kembali ack(m - 1, 1) }
+    kembali ack(m - 1, ack(m, n - 1))
+}
+lemma a() jamin ack(4, 4) == 0 { }
+"
+            .into(),
+        ),
+    ];
+    for (nama, terbukti, isi) in kasus {
+        let f = tulis(
+            &format!("definisi_{nama}.ns"),
+            &format!("{isi}fungsi utama() {{ }}\n"),
+        );
+        let (o, lama) = jalankan_terukur(&["bukti", f.to_str().unwrap()]);
+        let keluar = String::from_utf8_lossy(&o.stdout);
+        if !keluar.contains("ringkasan") {
+            assert!(galat(&o).contains("z3"), "{nama}: {}", galat(&o));
+            return;
+        }
+        let akhir = keluar.lines().last().unwrap_or_default();
+        assert_eq!(o.status.success(), terbukti, "{nama}: {akhir}");
+        assert!(lama < BATAS, "{nama}: {lama:?}");
+        eprintln!("{nama}: {lama:?} {akhir}");
+    }
+}

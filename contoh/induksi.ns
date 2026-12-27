@@ -1,0 +1,84 @@
+// Kontrak yang terbukti benar untuk semua masukan, bukan hanya yang dicoba:
+//
+//     nusa bukti contoh/induksi.ns
+
+// Definisi: mudah dibaca, dan kontraknya terbukti dengan induksi karena `n`
+// mengecil di setiap panggilan.
+fungsi jumlah(n: bil) -> bil
+    perlu n >= 0 dan n <= 1000000
+    jamin hasil == n * (n + 1) / 2
+{
+    jika n == 0 { kembali 0 }
+    kembali n + jumlah(n - 1)
+}
+
+fungsi fib(n: bil) -> bil
+    perlu n >= 0 dan n <= 80
+{
+    jika n < 2 { kembali n }
+    kembali fib(n - 1) + fib(n - 2)
+}
+
+// Versi cepatnya. Kontrak boleh menyebut fungsi lain: hasilnya selalu sama
+// dengan definisi di atas.
+fungsi fib_cepat(n: bil) -> bil
+    perlu n >= 0 dan n <= 80
+    jamin hasil == fib(n)
+{
+    jika n == 0 { kembali 0 }
+    ubah lalu = 0
+    ubah kini = 1
+    untuk i dalam 1..n
+        invarian lalu == fib(i - 1)
+        invarian kini == fib(i)
+    {
+        tetap baru = lalu + kini
+        lalu = kini
+        kini = baru
+    }
+    kembali kini
+}
+
+// `susut` menyebut ukuran yang mengecil bila bukan parameternya sendiri.
+fungsi cari(data: [bil], nilai: bil, awal: bil) -> bil
+    perlu awal >= 0 dan awal <= panjang(data)
+    jamin hasil >= awal dan hasil <= panjang(data)
+    jamin hasil == panjang(data) atau data[hasil] == nilai
+    susut panjang(data) - awal
+{
+    jika awal == panjang(data) { kembali awal }
+    jika data[awal] == nilai { kembali awal }
+    kembali cari(data, nilai, awal + 1)
+}
+
+fungsi pangkat2(n: bil) -> bil
+    perlu n >= 0 dan n <= 62
+    jamin hasil >= 1
+{
+    jika n == 0 { kembali 1 }
+    kembali 2 * pangkat2(n - 1)
+}
+
+// Lemma: pernyataan yang dibuktikan sekali, lalu dipakai di mana saja. Lemma
+// tidak pernah dijalankan, jadi tidak ada biayanya.
+lemma lebih_besar(n: bil)
+    perlu n >= 0 dan n <= 62
+    jamin pangkat2(n) > n
+    susut n
+{ }
+
+fungsi ruang(bit: bil) -> bil
+    perlu bit >= 0 dan bit <= 62
+    jamin hasil >= 0
+{
+    lebih_besar(bit)
+    kembali pangkat2(bit) - bit - 1
+}
+
+fungsi utama() {
+    cetak("jumlah(100) = {jumlah(100)}")
+    cetak("fib(80) = {fib_cepat(80)}")
+    tetap data = [4, 8, 15, 16, 23, 42]
+    cetak("16 di indeks {cari(data, 16, 0)}, 5 di indeks {cari(data, 5, 0)}")
+    cetak("ruang(10) = {ruang(10)}")
+}

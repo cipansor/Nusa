@@ -294,7 +294,10 @@ impl Pemeriksa<'_> {
     /// Nilai cabang `b` setelah pernyataan-pernyataannya diperiksa. `jatuh`:
     /// pernyataan itu dapat selesai.
     pub(super) fn nilai_cabang(&mut self, b: &Block, jatuh: bool, n: &mut NilaiCabang) {
-        if self.ctx.dalam_kontrak && !b.stmts.is_empty() {
+        // `gagal` di dalam kontrak sudah dilaporkan sendiri.
+        let mut isi = b.stmts.iter();
+        let sah = isi.all(|s| matches!(s, Stmt::Ekspresi(e) if e.panggil_gagal()));
+        if self.ctx.dalam_kontrak && !sah {
             self.galat(
                 b.span,
                 "di dalam kontrak, cabang `jika`/`cocok` hanya boleh berisi satu nilai: kontrak dibuktikan, tidak dijalankan".into(),

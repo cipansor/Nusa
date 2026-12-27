@@ -800,6 +800,9 @@ impl Pemeriksa<'_> {
                     "E0354",
                 );
             }
+            if sig.lemma {
+                return self.lemma(e, &nama, &sig, args);
+            }
             if !sig.generik.is_empty() {
                 if args.len() == sig.params.len() {
                     return self.panggil_generik(e, &nama, &sig, args, harap);
@@ -1096,6 +1099,10 @@ impl Pemeriksa<'_> {
                 }
             }
             "gagal" => {
+                if self.ctx.dalam_kontrak {
+                    let pesan = "`gagal` tidak boleh dipakai di dalam kontrak: kontrak dibuktikan, tidak dijalankan";
+                    self.galat(e.span, pesan.into(), "E0399");
+                }
                 if args.len() != 1 {
                     self.galat(e.span, "`gagal` memerlukan 1 argumen teks".into(), "E0368");
                 }

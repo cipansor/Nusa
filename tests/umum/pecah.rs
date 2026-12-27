@@ -28,15 +28,23 @@ fn huruf_nama(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// `f1`, `f2`, …: hanya fungsi yang bernama begitu, jadi tanpa kurung pun ia
+/// fungsi, yaitu sebagai nilai.
+fn nama_acak(kata: &str) -> bool {
+    let nomor = kata.strip_prefix('f').unwrap_or("");
+    !nomor.is_empty() && nomor.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Potong `src` per deklarasi tingkat atas.
 fn deklarasi(src: &str) -> Vec<(String, bool, String)> {
     let mut hasil: Vec<(String, bool, String)> = Vec::new();
     for baris in src.lines() {
         let mut kata = baris.split(|c: char| !huruf_nama(c));
         let pertama = kata.next().unwrap_or("");
-        if matches!(pertama, "fungsi" | "struk" | "enumerasi" | "jenis") {
+        let fungsi = matches!(pertama, "fungsi" | "lemma");
+        if fungsi || matches!(pertama, "struk" | "enumerasi" | "jenis") {
             let nama = kata.next().unwrap().to_string();
-            hasil.push((nama, pertama == "fungsi", String::new()));
+            hasil.push((nama, fungsi, String::new()));
         }
         if let Some((_, _, teks)) = hasil.last_mut() {
             teks.push_str(baris);
@@ -78,10 +86,13 @@ fn tulis_ulang(
         let sebelum = teks[..i].trim_end();
         let sesudah = teks[akhir..].trim_start();
         let milik = sebelum.ends_with("::") || (sebelum.ends_with('.') && !sebelum.ends_with(".."));
-        let dideklarasikan = matches!(kata_lalu, "fungsi" | "struk" | "enumerasi" | "jenis");
+        let dideklarasikan = matches!(
+            kata_lalu,
+            "fungsi" | "lemma" | "struk" | "enumerasi" | "jenis"
+        );
         let ganti = if milik || dideklarasikan {
             None
-        } else if sesudah.starts_with('(') {
+        } else if sesudah.starts_with('(') || nama_acak(kata) {
             fungsi.contains(kata).then_some(true)
         } else if tipe.contains(kata) && (!dalam_pola || sesudah.starts_with("::")) {
             Some(false)

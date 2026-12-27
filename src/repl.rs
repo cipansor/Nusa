@@ -439,7 +439,7 @@ fn coba_deklarasi(entri: &str) -> HasilCoba {
     let tampak = matches!(
         h.token.first().map(|(t, _)| t),
         Some(Tok::Fungsi | Tok::Struk | Tok::Enumerasi | Tok::Jenis | Tok::Luar | Tok::Impor)
-    );
+    ) || matches!(&h.token[..], [(Tok::Ident(l), _), (Tok::Ident(_), _), ..] if l == "lemma");
     if diag::ada_galat(&h.diag) {
         return if tampak {
             HasilCoba::Galat(h.diag)
@@ -533,7 +533,8 @@ fn diawali_kata(s: &str, kata: &str) -> bool {
 fn ringkas_deklarasi(p: &Prog) -> String {
     let mut bagian = Vec::new();
     for f in &p.fungsi {
-        bagian.push(format!("fungsi `{}`", f.nama));
+        let jenis = if f.lemma { "lemma" } else { "fungsi" };
+        bagian.push(format!("{jenis} `{}`", f.nama));
     }
     for s in &p.struk {
         bagian.push(format!("struk `{}`", s.nama));

@@ -321,10 +321,7 @@ impl Pengurai<'_> {
             Tok::Selama => {
                 self.maju();
                 let kond = self.kondisi();
-                let mut invarian = Vec::new();
-                while self.makan(&Tok::Invarian) {
-                    invarian.push(self.kondisi());
-                }
+                let invarian = self.invarian();
                 let badan = self.blok();
                 Some(Stmt::Selama {
                     kond,
@@ -360,6 +357,7 @@ impl Pengurai<'_> {
                     None
                 };
                 self.larang_struk_lit -= 1;
+                let invarian = self.invarian();
                 let badan = self.blok();
                 match rentang {
                     Some((akhir, inklusif)) => Some(Stmt::UntukRentang {
@@ -367,12 +365,14 @@ impl Pengurai<'_> {
                         dari: awal,
                         sampai: akhir,
                         inklusif,
+                        invarian,
                         badan,
                         span: sp,
                     }),
                     None => Some(Stmt::UntukIsi {
                         nama,
                         wadah: awal,
+                        invarian,
                         badan,
                         span: sp,
                     }),

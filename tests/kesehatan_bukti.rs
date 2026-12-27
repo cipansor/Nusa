@@ -94,6 +94,9 @@ fungsi balik(x: &ubah log) { x = bukan x }
 fungsi sambung(t: &ubah teks) { t += "xxxxx" }
 fungsi ganti_s(s: &ubah Sx) { s = Sx { a: [100, 2, 3], d: daftar() } }
 fungsi intip(x: &bil) -> bil { kembali x }
+fungsi bohong(x: &ubah bil) jamin salah { x = 100 }
+fungsi mundur(n: bil) -> bil { jika n == 0 { kembali 0 } kembali mundur(n - 1) + 1 }
+lemma bersyarat(n: bil) perlu n > 5 jamin n >= 6 { }
 "#;
 
 /// Badan `utama()` yang melanggar penjaga saat dijalankan (`b` hanya dua
@@ -358,6 +361,18 @@ const PELANGGAR: &[&str] = &[
     r#"ubah t = "ab"; { ubah t = "x"; t += "y"; } t = t[2..]; cetak(b[panjang(t) + 2])"#,
     r#"jika "ab" + "c" == "abc" { cetak(b[2]) }"#,
     r#"ubah t = "a"; jika t + "b" != "ba" { cetak(b[2]) }"#,
+    // Kontrak dan lemma yang tidak benar, atau tidak berlaku di sini.
+    "ubah x = 1; bohong(&ubah x); cetak(b[x])",
+    "ubah x = 1; ubah s = 0; untuk i dalam 0..3 invarian s == i { s += 1; x += 1 } cetak(b[x])",
+    "ubah s = 0; untuk i dalam 5..3 invarian s == i - 5 { s += 1 } cetak(b[s + 2])",
+    "ubah s = 0; untuk i dalam 0..3 invarian s == i { jika i == 1 { henti } s += 1 } tegas s == 3",
+    "ubah s = 0; untuk i dalam 0..3 invarian s == 0 { s += 1 } cetak(b[s])",
+    "untuk i dalam 0..3 invarian i < 2 { cetak(b[i]) }",
+    "jika mundur(2) == 2 { cetak(b[2]) }",
+    "tetap k = mundur(3); tegas k > 5",
+    "tetap k = b[1]; bersyarat(k); tegas k >= 6",
+    "ubah k = 6; bersyarat(k); k = 2; cetak(b[k])",
+    "jika b[0] == 1 { ubah k = 7; bersyarat(k); k = 1; tegas k >= 6 }",
 ];
 
 #[test]

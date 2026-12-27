@@ -61,7 +61,7 @@ for f in contoh/*.ns; do
 done
 
 echo "== kesetaraan penafsir dengan hasil kompilasi =="
-for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan pesanan pilihan wadah pohon robot kata kas lampu catatan toko diskon; do
+for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan pesanan pilihan wadah pohon robot kata kas lampu catatan toko diskon induksi; do
   harap_sama "$d"
 done
 
@@ -160,10 +160,12 @@ fi
 
 echo "== verifikasi formal =="
 harap_sukses "bukti pencarian.ns (semua tugas terbukti)" "$NUSA" bukti contoh/pencarian.ns
-if "$NUSA" bukti contoh/faktorial.ns >"$TMP/b" 2>&1; then
-  no "bukti faktorial.ns seharusnya melaporkan tugas tak terbukti"
+harap_sukses "bukti faktorial.ns (semua tugas terbukti)" "$NUSA" bukti contoh/faktorial.ns
+harap_sukses "bukti induksi.ns (semua tugas terbukti)" "$NUSA" bukti contoh/induksi.ns
+if "$NUSA" bukti contoh/jaga.ns >"$TMP/b" 2>&1; then
+  no "bukti jaga.ns seharusnya melaporkan tugas tak terbukti"
 else
-  if grep -q "1 tak terbukti" "$TMP/b"; then ok "bukti faktorial.ns jujur (1 tak terbukti)"; else no "bukti faktorial.ns"; fi
+  if grep -q "1 tak terbukti" "$TMP/b"; then ok "bukti jaga.ns jujur (1 tak terbukti)"; else no "bukti jaga.ns"; fi
 fi
 
 echo "== penjaga runtime (penafsir dan biner) =="

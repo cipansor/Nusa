@@ -151,6 +151,16 @@ impl Vc<'_> {
             },
             ExprKind::Biner(op, a, b) => {
                 let x = self.eks(a, j);
+                // Sisi kanan yang pasti tidak dihitung. Definisi rekursif
+                // berargumen angka berhenti di sini.
+                let penentu = match op {
+                    BinOp::Dan => Some(0),
+                    BinOp::Atau => Some(1),
+                    _ => None,
+                };
+                if self.spek && penentu.is_some() && x.konstan() == penentu {
+                    return x;
+                }
                 let y = match op {
                     BinOp::Dan | BinOp::Atau if !polos(b) => {
                         self.sisi_kanan(*op == BinOp::Dan, a, &x, b, j)
@@ -321,9 +331,9 @@ impl Vc<'_> {
                         let rentang = match (x.konstan(), y.konstan(), op) {
                             (Some(a), Some(b), BinOp::Bagi) => a.checked_div(b).and_then(titik),
                             (Some(a), Some(b), BinOp::Sisa) => a.checked_rem(b).and_then(titik),
-                            _ if self.spek => Some(TAK_BERBATAS),
                             _ => None,
                         };
+                        let rentang = rentang.or(self.spek.then_some(TAK_BERBATAS));
                         Nl {
                             term: res,
                             ty: x.ty,
@@ -593,7 +603,7 @@ impl Vc<'_> {
                 // Isi di luar panjang larik ikut bernilai `v`; itu tidak
                 // teramati karena indeks dan kesamaan larik dibatasi
                 // panjangnya.
-                if self.termodel(&v.ty) || larik_skalar(&v.ty) {
+                if self.muat_elemen(&v) && (self.termodel(&v.ty) || larik_skalar(&v.ty)) {
                     j.pc.push(format!("(= {} ((as const {}) {}))", nama, sort(&t), v.term));
                 }
                 Nl {
@@ -612,7 +622,9 @@ impl Vc<'_> {
                 };
                 for (i, x) in isi.iter().enumerate() {
                     let v = self.eks(x, j);
-                    j.pc.push(format!("(= (select {} {}) {})", nama, i, v.term));
+                    if self.muat_elemen(&v) {
+                        j.pc.push(format!("(= (select {} {}) {})", nama, i, v.term));
+                    }
                 }
                 Nl {
                     term: nama,
@@ -679,6 +691,7 @@ impl Vc<'_> {
                     rentang: None,
                 }
             }
+            ExprKind::Jika(p) if self.spek => self.jika_kontrak(p, &t, j),
             ExprKind::Jika(p) => self.jika_nilai(p, &t, j),
             ExprKind::Cocok(_) => {
                 self.lewati_cocok(j);
@@ -777,6 +790,12 @@ impl Vc<'_> {
         }
     }
 
+    /// Elemen larik selalu muat di tipenya. Di kontrak hitungannya tidak
+    /// terbatas, jadi elemen yang mungkin tidak muat dianggap tidak diketahui.
+    fn muat_elemen(&self, v: &Nl) -> bool {
+        !self.spek || !yg_bulat(&v.ty) || di_dalam(v.batas(), batas128(&v.ty))
+    }
+
     pub(super) fn panggil_eks(&mut self, e: &Expr, nama: &str, args: &[Expr], j: &mut Jalur) -> Nl {
         let hasil_ty = self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Kosong);
         let jenis = self.sema.panggil.get(&e.id).cloned();
@@ -858,50 +877,40 @@ impl Vc<'_> {
         if let Some(Panggilan::Nilai) = jenis {
             return self.lewati_fungsi(&hasil_ty);
         }
+        if let Some(Panggilan::Lemma(nama)) = &jenis {
+            self.pakai_lemma(nama, args, e.span.baris, j);
+            return self.buram("lemma", &Ty::Kosong);
+        }
         // Fungsi generik diwakili salinan yang dipanggil di sini.
         let nama = match &jenis {
             Some(Panggilan::Fungsi(n)) => n.as_str(),
             _ => nama,
         };
-        let sig = self.sema.sig.get(nama).cloned();
-        let mut argv_nl = Vec::new();
-        for a in args {
-            let mut n = self.eks(a, j);
+        let prog = self.prog;
+        let indeks = self.indeks_fungsi.get(nama).copied();
+        let f = indeks.map(|i| &prog.fungsi[i]);
+        let mut argv = Vec::new();
+        for (k, a) in args.iter().enumerate() {
+            let p = f.and_then(|f| f.params.get(k)).map(|p| &p.ty);
+            let mut n = self.argumen(a, p, j);
             if n.ty == Ty::Teks {
                 self.lengkapi_panjang(&mut n, j);
             }
-            argv_nl.push(n);
+            argv.push(n);
         }
-        let argv: Vec<String> = argv_nl.iter().map(|x| x.term.clone()).collect();
-        let _ = &argv;
-        let prog = self.prog;
-        let cari_fungsi = |n: &str| self.indeks_fungsi.get(n).map(|&i| &prog.fungsi[i]);
-        let (params, hasil, bisa) = match (&sig, cari_fungsi(nama)) {
-            (Some(s), Some(f)) => (
-                s.params.clone(),
-                s.hasil.clone(),
-                boleh_verifikasi(&s.hasil)
-                    && s.params.iter().all(boleh_verifikasi)
-                    && f.params.iter().all(|p| boleh_verifikasi(&p.ty))
-                    && !ada_lompat(&f.badan),
-            ),
-            (Some(s), None) => (s.params.clone(), s.hasil.clone(), false),
-            (None, _) => (vec![], hasil_ty.clone(), false),
-        };
-        let fnama = format!("f_{}_{}", nama_aman(nama), params.len());
-        if self.fungsi_smt.insert(fnama.clone()) {
-            let sargs: Vec<&str> = params
-                .iter()
-                .map(|p| if bool_ty(p) { "Bool" } else { "Int" })
-                .collect();
-            let shasil = if bool_ty(&hasil) { "Bool" } else { "Int" };
-            self.skrip.push_str(&format!(
-                "(declare-fun {} ({}) {})\n",
-                fnama,
-                sargs.join(" "),
-                shasil
-            ));
+        let baris = e.span.baris;
+        if let (true, Some(i)) = (self.spek, indeks) {
+            return self.sebut(i, &argv, baris, j);
         }
+        if let Some(i) = indeks {
+            self.turun_saat_jalan(i, &argv, baris, j);
+        }
+        let hasil = f.map_or(hasil_ty, |f| f.hasil.clone());
+        let kontrak = f.filter(|f| {
+            boleh_verifikasi(&f.hasil)
+                && f.params.iter().all(|p| boleh_verifikasi(&p.ty))
+                && !ada_lompat(&f.badan)
+        });
         let res = self.segar_nilai(&format!("{}_hasil", nama), &hasil);
         let panjang_hasil = match &hasil {
             Ty::Array(_, n) => Some(n.to_string()),
@@ -912,59 +921,56 @@ impl Vc<'_> {
             }
             lain => self.panjang_segar(&res, lain),
         };
-        if bisa {
+        if let Some(f) = kontrak {
             let mut jj = j.clone();
-            if let Some(f) = self.indeks_fungsi.get(nama).map(|&i| &self.prog.fungsi[i]) {
-                for (p, v) in f.params.iter().zip(argv_nl.iter()) {
-                    jj.env.insert(
-                        p.nama.clone(),
-                        Nl {
-                            term: v.term.clone(),
-                            ty: p.ty.clone(),
-                            panjang: v.panjang.clone(),
-                            rentang: if p.ty == v.ty { v.rentang } else { None },
-                        },
-                    );
-                }
-                if !f.params.iter().any(|p| p.nama == "hasil") {
-                    jj.env.insert(
-                        "hasil".into(),
-                        Nl {
-                            term: res.clone(),
-                            ty: hasil.clone(),
-                            panjang: panjang_hasil.clone(),
-                            rentang: None,
-                        },
-                    );
-                }
-                if self.kontrak_aktif.iter().any(|x| x == nama) {
-                    self.lewat = Some(format!("kontrak `{}` rekursif belum dimodelkan", nama));
+            for (p, v) in f.params.iter().zip(&argv) {
+                jj.env.insert(
+                    p.nama.clone(),
+                    Nl {
+                        term: v.term.clone(),
+                        ty: p.ty.clone(),
+                        panjang: v.panjang.clone(),
+                        rentang: if p.ty == v.ty { v.rentang } else { None },
+                    },
+                );
+            }
+            if !f.params.iter().any(|p| p.nama == "hasil") {
+                jj.env.insert(
+                    "hasil".into(),
+                    Nl {
+                        term: res.clone(),
+                        ty: hasil.clone(),
+                        panjang: panjang_hasil.clone(),
+                        rentang: None,
+                    },
+                );
+            }
+            let lama_spek = self.spek_mulai();
+            for e in &f.perlu {
+                let t = self.eks(e, &mut jj);
+                let pc = jj.pc.clone();
+                let desk = format!("prasyarat `{}` saat dipanggil", nama);
+                if t.konstan() == Some(1) {
+                    self.tugas_pasti(desk, e.span.baris);
                 } else {
-                    self.kontrak_aktif.push(nama.to_string());
-                    let lama_spek = self.spek_mulai();
-                    for e in &f.perlu {
-                        let t = self.eks(e, &mut jj);
-                        let pc = jj.pc.clone();
-                        let desk = format!("prasyarat `{}` saat dipanggil", nama);
-                        if t.konstan() == Some(1) {
-                            self.tugas_pasti(desk, e.span.baris);
-                        } else {
-                            self.tugas(desk, e.span.baris, t.term, &pc);
-                        }
-                    }
-                    // Kontrak hasil koleksi belum dapat dipakai sebagai asumsi
-                    // pemanggil; return verifier tetap memeriksanya.
-                    let koleksi = matches!(hasil, Ty::Array(_, _) | Ty::Irisan(_));
-                    if !koleksi {
-                        for e in &f.jamin {
-                            let t = self.eks(e, &mut jj);
-                            j.pc.push(t.term);
-                        }
-                    }
-                    self.spek_selesai(lama_spek);
-                    self.kontrak_aktif.pop();
+                    self.tugas(desk, e.span.baris, t.term, &pc);
                 }
             }
+            // Fungsi itu sudah selesai dan mengembalikan `res`, jadi
+            // kontraknya berlaku dan `res` nilai matematisnya.
+            if let Some(i) = indeks.filter(|&i| self.logika[i].dipakai && self.logika[i].murni) {
+                let nilai = self.sebut(i, &argv, baris, j);
+                j.pc.push(format!("(= {} {})", res, nilai.term));
+            }
+            // Kontrak hasil koleksi belum dapat dipakai sebagai asumsi
+            // pemanggil; return verifier tetap memeriksanya.
+            if !matches!(hasil, Ty::Array(_, _) | Ty::Irisan(_)) {
+                for e in &f.jamin {
+                    let t = self.eks(e, &mut jj);
+                    j.pc.push(t.term);
+                }
+            }
+            self.spek_selesai(lama_spek);
         }
         Nl {
             term: res,

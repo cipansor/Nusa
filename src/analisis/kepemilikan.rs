@@ -332,7 +332,7 @@ impl Pemeriksa<'_> {
             self.eks(k, Some(&Ty::Log));
         }
         for inv in p.invarian {
-            self.eks(inv, Some(&Ty::Log));
+            self.klausa(inv);
         }
         self.ctx.dalam_selama += 1;
         self.badan_loop(p.badan);

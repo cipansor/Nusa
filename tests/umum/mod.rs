@@ -426,6 +426,7 @@ fn berpenanda(r: &mut Acak, generik: bool) -> String {
          enumerasi Harta { Nihil, Bil(bil, Daftar<bil>), Paket(Paket, teks), Rupa(Rupa, Titik), Kata(Daftar<teks>, Daftar<bil>) }\n\n",
     );
     g.keluar.push_str(PEMBANTU_TEKS);
+    g.keluar.push_str(PEMBANTU_LEMMA);
     g.keluar.push_str(PEMBANTU_HARTA);
     g.pembantu_rekursif();
     g.pembantu_fungsi();
@@ -449,7 +450,50 @@ fn berpenanda(r: &mut Acak, generik: bool) -> String {
     g.keluar
 }
 
+/// Untuk verifier saja: tidak satu pun boleh berpengaruh saat berjalan.
+const PEMBANTU_LEMMA: &str = "\
+lemma lm1(n: bil) jamin n == n susut n { tegas 1 / 0 == n lm1(n) }
+lemma lm2(d: Daftar<bil>, t: teks) jamin panjang(d) >= 0 { jika t == \"a\" { lm1(d[9] / 0) } }
+
+";
+
 impl Generator<'_> {
+    /// Hitungan yang gagal bila sampai dijalankan.
+    fn hanya_bukti(&mut self, nama: &str) -> String {
+        match self.r.bawah(4) {
+            0 => format!("{nama} / ({nama} - {nama})"),
+            1 => format!("[{nama}, 2][{nama} + 7]"),
+            2 => format!(
+                "(jika {nama} > 1 {{ {nama} / 0 }} lain {{ {nama} * 9223372036854775807 * 9 }})"
+            ),
+            _ => format!("({nama} * 2)"),
+        }
+    }
+
+    fn invarian(&mut self, nama: &str) -> String {
+        match self.r.peluang(15) {
+            true => format!(" invarian {} >= 0", self.hanya_bukti(nama)),
+            false => String::new(),
+        }
+    }
+
+    /// Pemanggilan lemma. `Daftar` yang diberikan tidak berpindah.
+    fn lemma(&mut self) {
+        let (bil, daftar) = (self.vars(T::Bil), self.vars(T::Daftar));
+        if bil.is_empty() {
+            return;
+        }
+        let n = self.r.pilih(&bil).nama.clone();
+        let e = self.hanya_bukti(&n);
+        if !daftar.is_empty() && self.r.peluang(50) {
+            let d = self.r.pilih(&daftar).clone();
+            if !d.rujuk {
+                return self.baris(&format!("lm2({}, \"\"[{e}..]);", d.nama));
+            }
+        }
+        self.baris(&format!("lm1({e});"));
+    }
+
     fn baru(&mut self, awalan: &str) -> String {
         self.nomor += 1;
         format!("{}{}", awalan, self.nomor)
@@ -2130,6 +2174,9 @@ impl Generator<'_> {
     }
 
     fn stmt(&mut self, d: usize) {
+        if self.r.peluang(5) {
+            return self.lemma();
+        }
         if self.generik && self.r.peluang(12) {
             return self.stmt_generik(d);
         }
@@ -2240,7 +2287,8 @@ impl Generator<'_> {
                 let batas = 1 + self.r.bawah(4);
                 self.baris(&format!("ubah {}: bil = 0;", i));
                 self.ikat(i.clone(), T::Bil, false);
-                self.baris(&format!("selama {} < {} {{", i, batas));
+                let bukti = self.invarian(&i);
+                self.baris(&format!("selama {} < {}{bukti} {{", i, batas));
                 // Penghitung naik di awal badan agar `lanjut` tetap berhenti.
                 self.indent += 1;
                 self.baris(&format!("{} = {} + 1", i, i));
@@ -2256,7 +2304,8 @@ impl Generator<'_> {
                 let a = self.r.bawah(3);
                 let b = a + self.r.bawah(4);
                 let op = if self.r.peluang(50) { ".." } else { "..=" };
-                self.baris(&format!("untuk {} dalam {}{}{} {{", j, a, op, b));
+                let bukti = self.invarian(&j);
+                self.baris(&format!("untuk {} dalam {}{}{}{bukti} {{", j, a, op, b));
                 self.lingkup.push(vec![Var {
                     nama: j,
                     ty: T::Bil,
