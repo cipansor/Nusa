@@ -310,6 +310,8 @@ fn contoh_penyangkal_terbaca() {
         "fungsi f(w: W) -> bil jamin hasil != 7 { kembali jika w == W::C { 7 } lain { 0 } }",
     );
     assert_eq!(c, "contoh penyangkal: w_1 = C");
+    let c = contoh("fungsi f(s: teks, i: bil) perlu i > 0 { cetak(s[i]) }");
+    assert!(c.contains("s_1_panjang_1 = "), "{c}");
     let c = contoh("fungsi f(t: T) jamin t.l { }");
     assert_eq!(c, "contoh penyangkal: t_1.l = salah");
     let c = contoh("fungsi f(a: [bil; 3]) -> bil jamin hasil != -7 { kembali a[1] }");

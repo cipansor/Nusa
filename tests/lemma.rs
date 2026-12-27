@@ -356,6 +356,12 @@ lemma b(n: bil) perlu n >= 0 jamin n == n + 1 susut n { a(n) }",
             "f",
             mengecil,
         ),
+        // Langkah induksinya benar, tetapi tidak ada kasus dasarnya.
+        (
+            "lemma l(n: bil) perlu n <= 10 jamin n > 20 susut n { }",
+            "lemma l",
+            "jamin lemma",
+        ),
         // `tegas` dijalankan, jadi rekursi di dalamnya juga harus mengecil.
         (
             "fungsi f(n: bil) -> bil perlu n >= 0 susut n { tegas f(n) == 1 kembali 1 }",

@@ -796,7 +796,10 @@ impl Vc<'_> {
                 j.pc.push(rentang_panjang(&l));
                 Some(l)
             }
-            ty => self.panjang_segar("teks", &ty),
+            ty => {
+                let dasar = if atomik(&n.term) { &n.term } else { "teks" };
+                self.panjang_segar(dasar, &ty)
+            }
         };
     }
 
