@@ -204,6 +204,15 @@ const POTONGAN: &[&str] = &[
     "&ubah fungsi(bil)",
     "Daftar<Daftar<bil>>",
     "daftar()",
+    "Peta<teks, bil>",
+    "Himpunan<bil>",
+    "peta()",
+    "himpunan()",
+    "ubah p: Peta<bil, teks> = peta(); ",
+    "p[1] = \"a\"; ",
+    ".punya(",
+    ".ambil(1, 2)",
+    "untuk k, v dalam ",
     "gagal(",
     "\n",
     " ",
@@ -236,6 +245,7 @@ const BENIH_PROGRAM: &[&str] = &[
     "enumerasi P { Daun, Simpul(P, teks, P), Cabang(Daftar<P>), Dua([P; 2]) }\nenumerasi L<T> { K, X(T, L<T>) }\nstruk G { a: Daftar<G>, d: Daftar<Daftar<bil>>, n: teks }\nfungsi baru(n: teks) -> G { kembali G { a: daftar(), d: daftar(), n: n } }\nfungsi tinggi(p: &P) -> bil {\n    kembali cocok p {\n        kasus Daun -> 0,\n        kasus Simpul(a, _, b) -> 1 + tinggi(a) + tinggi(b),\n        kasus Cabang(d) -> { ubah n = 1; untuk x dalam d { n += tinggi(x) } n }\n        kasus Dua(a) -> tinggi(&a[0]) + tinggi(&a[1]),\n    }\n}\nfungsi tanam(p: &ubah P, s: teks) {\n    cocok p {\n        kasus Simpul(a, t, b) { jika s < t { tanam(a, s) } lain { tanam(b, s) } }\n        kasus Cabang(d) { d.tambah(P::Daun); tanam(&ubah d[0], s); d.tukar(0, d.panjang() - 1) }\n        lainnya { tetap lama = p; p = P::Simpul(lama, s, P::Daun) }\n    }\n}\nfungsi balik<T>(l: L<T>) -> L<T> {\n    ubah l = l;\n    ubah h: L<T> = L::K;\n    selama l != L::K { cocok l { kasus X(x, e) { h = L::X(x, h); l = e } kasus K { } } }\n    kembali h\n}\nfungsi utama() -> bil {\n    ubah p = P::Daun;\n    untuk s dalam \"b,a,c\".pisah(\",\") { tanam(&ubah p, s) }\n    p = cocok p { kasus Simpul(Simpul(a, s, b), t, c) -> P::Simpul(a, s, P::Simpul(b, t, c)), lainnya -> p };\n    ubah d: Daftar<P> = daftar();\n    d.tambah(p);\n    d.sisip(0, P::Dua([P::Daun, P::Simpul(P::Daun, \"z\", P::Daun)]));\n    p = P::Cabang(d);\n    tanam(&ubah p, \"q\");\n    cetak(tinggi(&p), p == P::Cabang(daftar()));\n    ubah g = baru(\"a\");\n    g.a.tambah(baru(\"b\"));\n    ubah y: Daftar<bil> = daftar();\n    y.tambah(3);\n    g.d.tambah(y);\n    g.d[0][0] += 1;\n    g.a[0].d.tambah(g.d.keluarkan());\n    untuk x dalam g.a { untuk z dalam x.d { cetak(x.n, z[0], z.panjang()) } }\n    g = g.a.keluarkan(0);\n    ubah a = [daftar_isi(2), daftar_isi(3)];\n    a[0] = daftar_isi(1);\n    cetak(g.n, a[0] == a[1], balik(L::X(\"a\", L::X(\"b\", L::K))) == L::X(\"b\", L::X(\"a\", L::K)));\n    kembali 0\n}\nfungsi daftar_isi(n: bil) -> Daftar<bil> { ubah d: Daftar<bil> = daftar(); untuk i dalam 0..n { d.tambah(i) } kembali d }\n",
     "fungsi g(n: bil) -> bil\n    perlu n >= 0\n    jamin hasil >= 0\n{\n    ubah i: bil = 0;\n    selama i < n invarian i <= n { i = i + 1 }\n    kembali i\n}\nfungsi utama() -> bil { cetak(g(5)) kembali 0 }\n",
     "struk T { x: bil, k: nat8, a: [bil; 3] }\nenumerasi E { K, S(bil), D(T, E), W([T; 2], teks) }\nfungsi c(e: &E) -> E {\n    kembali cocok e { kasus D(t, r) { E::D(T { x: -t.x, k: t.k, a: t.a }, c(r)) } kasus S(n) { E::S(0 - n) } lainnya { E::K } }\n}\nfungsi p(e: &E) -> bil perlu e != &E::K jamin hasil >= 0 {\n    cocok e { kasus D(_, r) { tetap k = E::K; jika r == &k { kembali 1 } tetap m = p(r); kembali jika m < 9 { m + 1 } lain { 9 } } lainnya { } }\n    kembali 0\n}\nlemma l(e: &E) perlu e != &E::K jamin p(&c(&c(e))) == p(e) atau c(&c(e)) != e {\n    cocok e { kasus D(t, D(_, r)) { l(r) } kasus D(_, r) { tegas r == r } lainnya { } }\n}\nfungsi u(e: E, n: bil) -> E perlu n >= 0 dan n < 3 jamin cocok hasil { kasus S(m) { m == n atau e == hasil } lainnya { hasil == hasil } } {\n    ubah h = e;\n    ubah s = [T { x: n, k: 1, a: [n; 3] }; 2];\n    untuk i dalam 0..n invarian s[1].k == 1 { s[0].a[i] += s[1].x; s[1].x = i }\n    cocok &ubah h { kasus S(m) { tetap n = m; m = 3; jika n > 2 { kembali E::S(n) } } kasus D(t, r) { t.a[n] = t.x; r = E::W(s, \"a\") } kasus W(a, _) { a[1] = s[0] } lainnya { } }\n    jika h == E::D(T { x: 1, k: 2, a: [1, 2, 3] }, E::K) { h = E::S(n) }\n    kembali h\n}\nfungsi utama() -> bil { tetap e = u(E::D(T { x: 4, k: 2, a: [1, 2, 3] }, E::K), 2); l(&e); cetak(p(&e), c(&e) == e); kembali 0 }\n",
+    "struk Titik { x: bil, y: teks }\nenumerasi Warna { Merah, Kustom(bil, teks) }\n\nfungsi hitung(kalimat: teks) -> Peta<teks, bil> {\n    ubah p: Peta<teks, bil> = peta()\n    untuk k dalam kalimat.pisah(\" \") {\n        jika p.punya(k) { p[k] += 1 } lain { p[k] = 1 }\n    }\n    kembali p\n}\n\nfungsi jumlah(p: &Peta<teks, bil>) -> bil {\n    ubah n = 0\n    untuk k, v dalam p { n += v * panjang(k) }\n    kembali n\n}\n\nfungsi naik(p: &ubah Peta<teks, bil>, k: teks) {\n    p[k] = p.ambil(k, 0) + 10\n}\n\nfungsi utama() {\n    ubah p = hitung(\"a b a cc b a\")\n    untuk k, v dalam p { cetak(\"{k}={v}\") }\n    cetak(panjang(p), \" \", jumlah(&p))\n    naik(&ubah p, \"cc\")\n    naik(&ubah p, \"baru\")\n    p.hapus(\"a\")\n    p.hapus(\"tidak ada\")\n    untuk k dalam &p { cetak(k, \":\", p[k]) }\n    cetak(p.keluarkan(\"b\"), p.punya(\"b\"))\n\n    ubah h: Himpunan<Titik> = himpunan()\n    h.tambah(Titik { x: 1, y: \"a\" })\n    h.tambah(Titik { x: 1, y: \"a\" })\n    h.tambah(Titik { x: 2, y: \"a\" })\n    untuk t dalam h { cetak(t.x, t.y) }\n    cetak(h.panjang(), h.punya(Titik { x: 2, y: \"a\" }), h.punya(Titik { x: 2, y: \"b\" }))\n\n    ubah w: Peta<Warna, Daftar<bil>> = peta()\n    w[Warna::Merah] = daftar()\n    w[Warna::Kustom(3, \"x\")] = daftar()\n    w[Warna::Merah].tambah(5)\n    w[Warna::Merah].tambah(6)\n    w[Warna::Kustom(3, \"x\")].tambah(7)\n    untuk k, v dalam w {\n        ubah n = 0\n        untuk i, x dalam v { n += (i + 1) * x }\n        cetak(panjang(v), \" \", n)\n    }\n    ubah d = w.keluarkan(Warna::Merah)\n    d[0] = 9\n    cetak(d[0], d[1], panjang(w))\n    ubah s: Peta<bil, Titik> = peta()\n    s[7] = Titik { x: 1, y: \"z\" }\n    s[7].x = 5\n    s[7].y = s[7].y + \"!\"\n    cetak(s[7].x, s[7].y)\n    untuk i, c dalam \"abc\" { tulis(i, c, \" \") }\n    cetak(\"\")\n    cetak(s[8].x)\n}\n",
 ];
 
 fn korpus() -> Vec<String> {
@@ -258,6 +268,7 @@ fn korpus() -> Vec<String> {
     for uji in [
         "tests/regresi.rs",
         "tests/percabangan.rs",
+        "tests/peta.rs",
         "tests/pinjaman.rs",
         "tests/nilai_utuh.rs",
         "tests/rekursif.rs",

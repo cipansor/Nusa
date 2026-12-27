@@ -13,6 +13,7 @@
 //! tumpukan saat dilepas.
 
 use super::kode::Kode;
+use super::peta::Peta;
 pub(crate) use super::teks::Teks;
 use std::cell::RefCell;
 use std::ops::Deref;
@@ -102,11 +103,20 @@ impl Sel {
 impl Wadah {
     #[inline(never)]
     fn pemegang_terakhir(&mut self) {
-        // Elemennya bertipe sama: cukup lihat yang pertama.
-        let isi = self.sendiri().map(|v| v.as_mut_slice());
-        if let Some(isi) = isi.filter(|v| v.first().is_some_and(bukan_skalar)) {
+        if let Some(isi) = self.bertingkat() {
             bongkar(isi);
         }
+    }
+
+    /// Elemennya, bila tidak ada pemegang lain dan mungkin memegang nilai
+    /// lain. Semuanya bertipe sama: cukup lihat yang pertama (`Kosong` hanya
+    /// lubang di `Peta`).
+    fn bertingkat(&mut self) -> Option<&mut [Nilai]> {
+        let isi = self.sendiri().map(|v| v.as_mut_slice());
+        isi.filter(|v| {
+            let mut isi = v.iter().filter(|x| !matches!(x, Nilai::Kosong));
+            isi.next().is_some_and(bukan_skalar)
+        })
     }
 }
 
@@ -179,10 +189,8 @@ fn keluarkan_isi(v: &mut Nilai, antre: &mut Vec<Nilai>) {
     let isi: Option<&mut [Nilai]> = match v {
         Nilai::Kotak(c) | Nilai::Ref(c) => c.sendiri().map(std::slice::from_mut),
         Nilai::RefTempat(t) => t.akar.sendiri().map(std::slice::from_mut),
-        Nilai::Larik(d) | Nilai::Daftar(d) | Nilai::Irisan { data: d, .. } => {
-            let isi = d.sendiri().map(|v| v.as_mut_slice());
-            isi.filter(|v| v.first().is_some_and(bukan_skalar))
-        }
+        Nilai::Larik(d) | Nilai::Daftar(d) | Nilai::Irisan { data: d, .. } => d.bertingkat(),
+        Nilai::Peta(p) => p.sendiri().and_then(Wadah::bertingkat),
         Nilai::Fungsi(f) => f.sendiri(),
         Nilai::Struk { medan: isi, .. }
         | Nilai::Varian {
@@ -212,6 +220,8 @@ pub(crate) enum Nilai {
         panjang: usize,
     },
     Daftar(Wadah),
+    /// `Peta<K, V>` atau `Himpunan<T>`.
+    Peta(Peta),
     /// Medan dibagi antarklon dan baru disalin saat ditulis (`Rc::make_mut`),
     /// sehingga membaca `s.x` tidak menyalin seluruh struk.
     Struk {
@@ -240,6 +250,7 @@ pub(crate) enum Nilai {
 #[derive(Clone)]
 pub(crate) enum Proyeksi {
     Medan(usize),
+    /// Elemen, atau nilai `Peta` di letak itu.
     Indeks(i64),
     /// Muatan ke-sekian dari varian yang sedang tersimpan.
     Muatan(usize),

@@ -12,6 +12,39 @@ pub(crate) fn metode_mengubah(nama: &str) -> bool {
 }
 
 impl Pemeriksa<'_> {
+    /// `p.punya(k)` / `h.punya(x)`.
+    fn punya(&mut self, e: &Expr, args: &[Expr]) -> Ty {
+        if !self.probe_pindah {
+            let bawaan = Panggilan::Bawaan("punya".into());
+            self.s.panggil.insert(e.id, bawaan);
+        }
+        let Some(penerima) = args.first() else {
+            return Ty::Log;
+        };
+        self.ctx.jangan_pindah += 1;
+        let t = self.eks_wadah(penerima);
+        self.ctx.jangan_pindah -= 1;
+        let t = tanpa_pinjaman(&t);
+        if t.berkunci().is_some() {
+            return self.baca_peta(e, "punya", t, args);
+        }
+        if *t != Ty::Galat {
+            let pesan = format!(
+                "metode `punya` hanya untuk `Peta` dan `Himpunan`, bukan `{}`",
+                t.sebutan()
+            );
+            match t {
+                Ty::Teks => {
+                    let saran = "untuk mencari teks, tulis `s.berisi(x)`".into();
+                    self.galat_saran(penerima.span, pesan, "E0384", saran);
+                }
+                _ => self.galat(penerima.span, pesan, "E0384"),
+            }
+        }
+        self.buang(&args[1..]);
+        Ty::Log
+    }
+
     pub(super) fn metode_ubah(&mut self, e: &Expr, args: &[Expr], nama: &str) -> Ty {
         // Banyak argumen selain penerimanya.
         let (sedikit, banyak) = match nama {
@@ -83,23 +116,17 @@ impl Pemeriksa<'_> {
                 .dua_fase
                 .push((tempat.id, pos, args[0].span, tempat.akar.clone()));
         }
-        let elemen = match &tempat.ty {
+        let elemen = match tanpa_pinjaman(&tempat.ty) {
             Ty::Daftar(t) => (**t).clone(),
-            Ty::Ref { dalam, .. } => match &**dalam {
-                Ty::Daftar(t) => (**t).clone(),
-                _ => {
-                    self.galat(
-                        args[0].span,
-                        format!(
-                            "metode `{}` hanya berlaku untuk `Daftar<T>`, bukan `{}`",
-                            nama,
-                            tempat.ty.sebutan()
-                        ),
-                        "E0384",
-                    );
-                    Ty::Galat
+            t @ (Ty::Peta(..) | Ty::Himpunan(_)) => {
+                if !self.probe_pindah {
+                    self.s.metode.insert(e.id);
                 }
-            },
+                self.s
+                    .panggil
+                    .insert(e.id, Panggilan::Bawaan(nama.to_string()));
+                return self.metode_peta(e, args, nama, t);
+            }
             _ => {
                 self.galat(
                     args[0].span,
@@ -696,6 +723,9 @@ impl Pemeriksa<'_> {
         if metode && METODE_UBAH.contains(&nama.as_str()) {
             return self.metode_ubah(e, args, &nama);
         }
+        if metode && nama == "punya" {
+            return self.punya(e, args);
+        }
         if metode && !nama_bawaan(&nama) {
             // `geometri.luas(x)`: titik hanya untuk metode sebuah nilai.
             if let Some(ExprKind::Var(m)) = args.first().map(|a| &a.kind) {
@@ -709,7 +739,7 @@ impl Pemeriksa<'_> {
                 }
             }
             let semua = || {
-                ["panjang", "ambil"]
+                ["panjang", "ambil", "punya"]
                     .into_iter()
                     .chain(METODE_UBAH.iter().copied())
                     .chain(Pustaka::SEMUA.into_iter().map(Pustaka::nama))
@@ -755,10 +785,20 @@ impl Pemeriksa<'_> {
                         "keluarkan" => Some("d.keluarkan(i)"),
                         "tukar" => Some("d.tukar(i, j)"),
                         "urutkan" => Some("d.urutkan()"),
+                        "punya" => Some("p.punya(k)"),
                         _ => None,
                     };
                     let contoh = pustaka.or(daftar.map(String::from));
-                    let pustaka = contoh.map(|c| format!("ini metode: tulis `{c}`"));
+                    let kosong = match nama.as_str() {
+                        "peta" => Some("`peta()` kosong; isinya ditambahkan dengan `p[k] = v`"),
+                        "himpunan" => {
+                            Some("`himpunan()` kosong; isinya ditambahkan dengan `h.tambah(x)`")
+                        }
+                        _ => None,
+                    };
+                    let pustaka = contoh
+                        .map(|c| format!("ini metode: tulis `{c}`"))
+                        .or(kosong.map(String::from));
                     let saran = if pustaka.is_none() && self.boleh_saran() {
                         let terlihat = self.s.ruang.fungsi_terlihat(self.berkas);
                         saran_terdekat(&nama, terlihat.chain(BAWAAN.iter().copied()))
@@ -876,6 +916,23 @@ impl Pemeriksa<'_> {
                     }
                 }
             }
+            PETA_BARU | HIMPUNAN_BARU => match harap {
+                Some(t @ Ty::Peta(..)) if nama == PETA_BARU => t.clone(),
+                Some(t @ Ty::Himpunan(_)) if nama == HIMPUNAN_BARU => t.clone(),
+                Some(Ty::Galat) => Ty::Galat,
+                _ => {
+                    let contoh = match nama == PETA_BARU {
+                        true => "ubah p: Peta<teks, bil> = peta()",
+                        false => "ubah h: Himpunan<teks> = himpunan()",
+                    };
+                    let pesan = format!("`{nama}` memerlukan anotasi tipe, mis. `{contoh}`");
+                    self.galat(e.span, pesan, "E0358");
+                    match nama == PETA_BARU {
+                        true => Ty::Peta(Box::new(Ty::Bil), Box::new(Ty::Bil)),
+                        false => Ty::Himpunan(Box::new(Ty::Bil)),
+                    }
+                }
+            },
             "tambah" => {
                 if args.len() != 2 {
                     self.galat(
@@ -1048,10 +1105,7 @@ impl Pemeriksa<'_> {
                     Ty::Ref { dalam, .. } => *dalam,
                     lain => lain,
                 };
-                if !matches!(
-                    t,
-                    Ty::Teks | Ty::Irisan(_) | Ty::Array(_, _) | Ty::Daftar(_)
-                ) {
+                if !matches!(t, Ty::Teks | Ty::Irisan(_) | Ty::Array(_, _)) && !t.wadah() {
                     self.galat(
                         e.span,
                         format!("`panjang` tidak berlaku untuk `{}`", t.sebutan()),
@@ -1061,7 +1115,8 @@ impl Pemeriksa<'_> {
                 Ty::Bil
             }
             "ambil" => {
-                if args.len() != 2 {
+                let peta = args.len() == 3;
+                if args.len() != 2 && !peta {
                     self.galat(
                         e.span,
                         "`ambil` memerlukan 2 argumen: wadah dan indeks".into(),
@@ -1077,6 +1132,20 @@ impl Pemeriksa<'_> {
                     Ty::Ref { dalam, .. } => *dalam,
                     lain => lain,
                 };
+                if matches!(t, Ty::Peta(..)) {
+                    return self.baca_peta(e, "ambil", &t, args);
+                }
+                if peta {
+                    if t != Ty::Galat {
+                        let pesan = format!(
+                            "`ambil` dengan nilai bawaan hanya untuk `Peta<K, V>`, bukan `{}`",
+                            t.sebutan()
+                        );
+                        self.galat(e.span, pesan, "E0364");
+                    }
+                    self.buang(&args[1..]);
+                    return Ty::Galat;
+                }
                 let (penerima, posisi_pinjaman) = self.pinjam_baca_indeks(&t, &args[0]);
                 let ti = self.eks(&args[1], Some(&Ty::Bil));
                 self.lepas_pinjam_baca(&penerima, posisi_pinjaman);

@@ -30,6 +30,7 @@ impl Sema {
             Ty::Bil32 => (4, 4),
             Ty::Irisan(_) | Ty::Fungsi(_) => (16, 8),
             Ty::Teks | Ty::Daftar(_) => (24, 8),
+            Ty::Peta(..) | Ty::Himpunan(_) => (8, 8),
             Ty::Kosong | Ty::Galat => (0, 1),
             Ty::Bil | Ty::Nat | Ty::Pecah | Ty::Ref { .. } | Ty::Param(_) | Ty::Terap(..) => (8, 8),
             Ty::Array(d, n) => {
@@ -541,6 +542,7 @@ impl Sema {
                     pinjaman(d)
                 }
             }),
+            Ty::Peta(..) | Ty::Himpunan(_) => self.alasan_peta(t),
             Ty::Nama(n) => {
                 let asing = || format!("tipe `{}` belum dideklarasikan", n);
                 let asing = (!self.dikenal(n)).then(asing);
@@ -576,7 +578,7 @@ impl Sema {
 
     pub(super) fn memuat_heap_dalam(&self, t: &Ty, dilihat: &mut HashSet<String>) -> bool {
         match t {
-            Ty::Daftar(_) => true,
+            t if t.wadah() => true,
             Ty::Array(d, _) => self.memuat_heap_dalam(d, dilihat),
             Ty::Nama(n) => {
                 if let Some(h) = self.sifat_tercatat(Sifat::Heap, n) {
@@ -696,7 +698,10 @@ pub(super) fn mengandung_ref_ubah(t: &Ty) -> bool {
 pub(super) fn mengandung_irisan(t: &Ty) -> bool {
     match t {
         Ty::Irisan(_) => true,
-        Ty::Array(d, _) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => mengandung_irisan(d),
+        Ty::Array(d, _) | Ty::Daftar(d) | Ty::Himpunan(d) | Ty::Ref { dalam: d, .. } => {
+            mengandung_irisan(d)
+        }
+        Ty::Peta(k, v) => mengandung_irisan(k) || mengandung_irisan(v),
         Ty::Terap(_, isi) => isi.iter().any(mengandung_irisan),
         _ => false,
     }
@@ -710,7 +715,8 @@ pub(super) fn mengandung_pinjaman(t: &Ty) -> bool {
     match t {
         Ty::Ref { .. } | Ty::Irisan(_) => true,
         Ty::Fungsi(t) => t.pegang != Pegang::Milik,
-        Ty::Array(d, _) | Ty::Daftar(d) => mengandung_pinjaman(d),
+        Ty::Array(d, _) | Ty::Daftar(d) | Ty::Himpunan(d) => mengandung_pinjaman(d),
+        Ty::Peta(k, v) => mengandung_pinjaman(k) || mengandung_pinjaman(v),
         Ty::Terap(_, isi) => isi.iter().any(mengandung_pinjaman),
         _ => false,
     }

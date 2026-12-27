@@ -171,6 +171,18 @@ impl<'a> Mesin<'a> {
                 baris,
             } => self.baca_indeks(wadah, *ulang, indeks, *baris),
             Bawaan::Daftar => Ok(Nilai::Daftar(wadah(Vec::new()))),
+            Bawaan::Peta => Ok(Nilai::Peta(Peta::baru())),
+            Bawaan::Kunci {
+                apa,
+                wadah,
+                kunci,
+                baris,
+            } => self.pakai_kunci(*apa, wadah, kunci, *baris),
+            Bawaan::AmbilKunci {
+                peta,
+                kunci,
+                bawaan,
+            } => self.ambil_kunci(peta, kunci, bawaan),
             Bawaan::Tambah { sel, nilai } => {
                 let c = self.sel_argumen(sel)?;
                 let v = self.eks_milik(nilai)?;

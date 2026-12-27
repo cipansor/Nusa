@@ -145,7 +145,7 @@ impl<'a> Vc<'a> {
     pub(super) fn coba_unroll_isi(
         &mut self,
         j: &mut Jalur,
-        nama: &str,
+        (nama, kedua): (&str, Option<&str>),
         wadah: &Nl,
         badan: &'a Block,
     ) -> bool {
@@ -164,7 +164,12 @@ impl<'a> Vc<'a> {
         let diubah = Diubah::oleh_blok(self.sema, badan);
         for k in 0..*n {
             let el = self.elemen_larik(wadah, &k.to_string());
-            self.blok_dengan(nama, el, badan, j);
+            let mut lokal = vec![(kedua.unwrap_or(nama).to_string(), el)];
+            if kedua.is_some() {
+                let i = Nl::baru(k.to_string(), Ty::Bil).berentang(titik(k as i128));
+                lokal.insert(0, (nama.to_string(), i));
+            }
+            self.di_lingkup(lokal, j, |vc, j| vc.blok(badan, j));
             if !j.hidup {
                 break;
             }

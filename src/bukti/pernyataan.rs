@@ -105,6 +105,15 @@ impl<'a> Vc<'a> {
             Stmt::Tugas { target, nilai, .. } => {
                 // Urutan jalannya: nilai, indeks, baru wadahnya.
                 let v = self.eks(nilai, j);
+                if let ExprKind::Indeks { dasar, indeks } = &target.kind {
+                    if lihat(&self.tipe(dasar)).berkunci().is_some() {
+                        // Isi peta tidak dilacak, dan kunci barunya selalu
+                        // boleh ditambahkan.
+                        self.telusuri(dasar, j);
+                        self.eks(indeks, j);
+                        return;
+                    }
+                }
                 if let (_, Some(t)) = self.telusuri(target, j) {
                     self.tulis(&t, v, j);
                 }
@@ -212,16 +221,19 @@ impl<'a> Vc<'a> {
             }
             Stmt::UntukIsi {
                 nama,
+                kedua,
                 wadah,
                 invarian,
                 badan,
                 ..
             } => {
                 let w = self.eks_dasar(wadah, j);
+                let nama = (nama.as_str(), kedua.as_deref());
                 if invarian.is_empty() && self.coba_unroll_isi(j, nama, &w, badan) {
                     return;
                 }
                 self.periksa_invarian(invarian, MASUK, j);
+                let (nama, kedua) = nama;
                 let i_sym = self.segar(&format!("{}_i", nama), &Ty::Bil);
                 // Badan dan sesudah loop sama-sama mulai dari keadaan sembarang
                 // yang memenuhi invariannya. Wadahnya tidak berubah karena
@@ -233,16 +245,35 @@ impl<'a> Vc<'a> {
                 h.pc.push(format!("(<= 0 {})", i_sym));
                 // Panjang yang tidak diketahui (mis. `Daftar`) tidak boleh
                 // diasumsikan: `i < 0` membuat seluruh badan "terbukti".
-                if let Some(len) = &w.panjang {
-                    h.pc.push(format!("(< {} {})", i_sym, len));
-                }
+                let maks = i64::MAX as i128 - 1;
+                let akhir = match &w.panjang {
+                    Some(len) => {
+                        h.pc.push(format!("(< {} {})", i_sym, len));
+                        len.parse().map_or(maks, |n: i128| n - 1)
+                    }
+                    None => maks,
+                };
+                let isi = lihat(&w.ty);
+                let elemen_ini = kedua.unwrap_or(nama);
                 let el = match &w.ty {
                     Ty::Array(..) | Ty::Irisan(_) => self.elemen_larik(&w, &i_sym),
-                    Ty::Teks => self.buram(nama, &Ty::Huruf),
-                    Ty::Ref { dalam, .. } => self.buram(nama, &elemen(dalam)),
-                    lain => self.buram(nama, &elemen(lain)),
+                    _ => match (isi.berkunci(), kedua) {
+                        (Some((_, Some(v))), Some(k)) => self.buram(k, v),
+                        (Some((k, _)), _) => self.buram(nama, k),
+                        (None, _) => self.buram(elemen_ini, &elemen(isi)),
+                    },
                 };
-                self.blok_dengan(nama, el, badan, &mut h);
+                let mut lokal = vec![(elemen_ini.to_string(), el)];
+                if kedua.is_some() {
+                    let letak = match isi.berkunci() {
+                        Some((k, _)) => self.buram(nama, k),
+                        None => {
+                            Nl::baru(i_sym, Ty::Bil).berentang((akhir >= 0).then_some((0, akhir)))
+                        }
+                    };
+                    lokal.insert(0, (nama.to_string(), letak));
+                }
+                self.di_lingkup(lokal, &mut h, |vc, j| vc.blok(badan, j));
                 self.periksa_invarian(invarian, DIPERTAHANKAN, &h);
                 *j = keluar_;
             }

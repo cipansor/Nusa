@@ -8,6 +8,19 @@ use super::*;
 /// menyimpan jalur dari akarnya.
 const JALUR_PANJANG: usize = 4;
 
+/// Elemen ke-`i` dari `wadah`, yang berada di `t`.
+fn lanjutkan(mut t: TempatRef, wadah: Nilai, i: i64) -> TempatRef {
+    if t.proyeksi.len() >= JALUR_PANJANG && matches!(wadah, Nilai::Daftar(_) | Nilai::Peta(_)) {
+        // Pegangan wadahnya cukup: isinya dipakai bersama.
+        t = TempatRef {
+            akar: sel(wadah),
+            proyeksi: Vec::with_capacity(1),
+        };
+    }
+    t.proyeksi.push(Proyeksi::Indeks(i));
+    t
+}
+
 impl<'a> Mesin<'a> {
     pub(super) fn medan_idx(&self, struk: &str, medan: &str) -> Option<usize> {
         self.sema
@@ -57,6 +70,16 @@ impl<'a> Mesin<'a> {
                 ulang,
                 ..
             } => self.baca_indeks(dasar, *ulang, indeks, *baris),
+            JenisP::Kunci {
+                peta, kunci, baris, ..
+            } => {
+                let (p, i) = self.letak_kunci(peta, kunci)?;
+                let Some(i) = i else {
+                    return Err(self.pelanggaran(11, *baris));
+                };
+                let nilai = isi(&p.nilai)?;
+                Ok(nilai.get(i).cloned().unwrap_or(Nilai::Kosong))
+            }
             JenisP::Alamat(dasar) => {
                 // Elemen `Daftar` pun aman dirujuk: daftarnya terkunci
                 // selama dipinjam, jadi elemennya tidak berpindah.
@@ -147,6 +170,11 @@ impl<'a> Mesin<'a> {
                 let idx = self.batas(i, isi.len(), baris)?;
                 Ok(isi.get(idx).cloned().unwrap_or(Nilai::Kosong))
             }
+            // `i` letak yang ditemukan `urai`.
+            Nilai::Peta(p) => {
+                let isi = self.isi(&p.nilai)?;
+                Ok(isi.get(i as usize).cloned().unwrap_or(Nilai::Kosong))
+            }
             Nilai::Irisan {
                 data,
                 mulai,
@@ -178,6 +206,7 @@ impl<'a> Mesin<'a> {
     pub(super) fn panjang(&self, wadah: &Nilai) -> Hasil<i64> {
         Ok(match wadah {
             Nilai::Larik(d) | Nilai::Daftar(d) => self.isi(d)?.len() as i64,
+            Nilai::Peta(p) => self.tabel(p)?.panjang() as i64,
             Nilai::Irisan { panjang, .. } => *panjang as i64,
             Nilai::Teks(t) => t.len() as i64,
             Nilai::Ref(s) => {
@@ -250,15 +279,27 @@ impl<'a> Mesin<'a> {
                 let wadah = self.baca_ref(&t, *baris_indeks)?;
                 let n = self.panjang(&wadah)?.max(0) as usize;
                 self.batas(i, n, *baris_indeks)?;
-                if t.proyeksi.len() >= JALUR_PANJANG && matches!(wadah, Nilai::Daftar(_)) {
-                    // Pegangan daftarnya cukup: isinya dipakai bersama.
-                    t = TempatRef {
-                        akar: sel(wadah),
-                        proyeksi: Vec::with_capacity(1),
-                    };
+                Ok(Some(lanjutkan(t, wadah, i)))
+            }
+            JenisP::Kunci {
+                peta,
+                kunci,
+                baris,
+                rujukan,
+            } => {
+                let Some(mut t) = self.urai(peta, tulis)? else {
+                    return Ok(None);
+                };
+                let k = self.eks(kunci)?;
+                if *rujukan {
+                    self.tembus(&mut t)?;
                 }
-                t.proyeksi.push(Proyeksi::Indeks(i));
-                Ok(Some(t))
+                let wadah = self.baca_ref(&t, *baris)?;
+                let p = self.sebagai_peta(wadah)?;
+                let Some(i) = self.cari_kunci(&p, &k)?.1 else {
+                    return Err(self.pelanggaran(11, *baris));
+                };
+                Ok(Some(lanjutkan(t, Nilai::Peta(p), i as i64)))
             }
             JenisP::Lain(_) => Ok(None),
         }
@@ -434,6 +475,10 @@ impl<'a> Mesin<'a> {
             (Nilai::Larik(d) | Nilai::Daftar(d), Proyeksi::Indeks(i)) => {
                 let n = self.isi(d)?.len();
                 (&*d, 0, *i, n)
+            }
+            (Nilai::Peta(p), Proyeksi::Indeks(i)) => {
+                let n = self.isi(&p.nilai)?.len();
+                (&p.nilai, 0, *i, n)
             }
             (
                 Nilai::Irisan {

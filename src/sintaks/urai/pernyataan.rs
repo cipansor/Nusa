@@ -333,6 +333,10 @@ impl Pengurai<'_> {
             Tok::Untuk => {
                 self.maju();
                 let (nama, _) = self.harap_ident("variabel `untuk`")?;
+                let kedua = match self.makan(&Tok::Koma) {
+                    true => Some(self.harap_ident("variabel kedua `untuk`")?),
+                    false => None,
+                };
                 let gaya_dari = if self.makan(&Tok::Dari) {
                     true
                 } else {
@@ -359,6 +363,14 @@ impl Pengurai<'_> {
                 self.larang_struk_lit -= 1;
                 let invarian = self.invarian();
                 let badan = self.blok();
+                if let (Some((n, s)), true) = (&kedua, rentang.is_some()) {
+                    let pesan =
+                        format!("rentang hanya punya satu variabel, jadi `{n}` tidak punya isi");
+                    let mut d = Diagnostik::galat(self.berkas, *s, pesan, "E0131");
+                    let saran = format!("tulis `untuk {nama} dalam …`; dua variabel hanya untuk isi wadah, mis. `untuk k, v dalam peta`");
+                    d.saran = Some(saran);
+                    self.diag.push(d);
+                }
                 match rentang {
                     Some((akhir, inklusif)) => Some(Stmt::UntukRentang {
                         nama,
@@ -371,6 +383,7 @@ impl Pengurai<'_> {
                     }),
                     None => Some(Stmt::UntukIsi {
                         nama,
+                        kedua: kedua.map(|(n, _)| n),
                         wadah: awal,
                         invarian,
                         badan,

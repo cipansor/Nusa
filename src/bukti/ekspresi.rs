@@ -632,7 +632,7 @@ impl<'a> Vc<'a> {
                     };
                     return Nl::baru(l, Ty::Bil).berentang(rentang);
                 }
-                "ambil" => {
+                "ambil" if args.len() == 2 => {
                     let (a, i) = self.dasar_dan_indeks(&args[0], &args[1], j);
                     let desk = "indeks `ambil` di dalam batas".into();
                     return self.elemen_ke(&a, &i, desk, e, j);
@@ -641,9 +641,17 @@ impl<'a> Vc<'a> {
                     for a in args {
                         self.eks(a, j);
                     }
-                    if matches!(kanonik, "sisip" | "hapus" | "keluarkan" | "tukar") {
+                    // Menghapus kunci yang tidak ada dari peta tidak menjebak.
+                    let wadah = args.first().map(|a| self.tipe(a));
+                    let wadah = wadah.as_ref().map(lihat);
+                    let menjebak = match wadah.and_then(Ty::berkunci) {
+                        Some(_) => kanonik == "keluarkan",
+                        None => matches!(kanonik, "sisip" | "hapus" | "keluarkan" | "tukar"),
+                    };
+                    if let (true, Some(t)) = (menjebak, wadah) {
                         self.lewat.get_or_insert_with(|| {
-                            format!("`{}` pada `Daftar` belum dimodelkan oleh verifier", kanonik)
+                            let t = t.sebutan();
+                            format!("`{kanonik}` pada `{t}` belum dimodelkan oleh verifier")
                         });
                     }
                     return self.buram(&format!("{}_hasil", kanonik), &hasil_ty);

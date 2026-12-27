@@ -52,6 +52,10 @@ pub enum Ty {
         dalam: Box<Ty>,
     },
     Daftar(Box<Ty>), // Daftar<T>
+    /// `Peta<K, V>`: nilai menurut kuncinya.
+    Peta(Box<Ty>, Box<Ty>),
+    /// `Himpunan<T>`: tiap nilai paling banyak sekali.
+    Himpunan(Box<Ty>),
     /// Nilai fungsi: `fungsi(A, B) -> C`.
     Fungsi(Box<TipeFungsi>),
     /// Struk atau enumerasi. Yang generik ditulis lengkap dengan isinya:
@@ -128,7 +132,22 @@ impl Ty {
             // Yang memiliki tangkapannya dibagi bersama, bukan disalin.
             | Ty::Fungsi(_) => true,
             Ty::Array(dalam, _) => dalam.boleh_salin(),
-            Ty::Daftar(_) | Ty::Nama(_) | Ty::Terap(..) => false,
+            Ty::Daftar(_) | Ty::Peta(..) | Ty::Himpunan(_) | Ty::Nama(_) | Ty::Terap(..) => false,
+        }
+    }
+
+    /// `Daftar`, `Peta`, atau `Himpunan`: memiliki isinya di heap.
+    pub fn wadah(&self) -> bool {
+        matches!(self, Ty::Daftar(_) | Ty::Peta(..) | Ty::Himpunan(_))
+    }
+
+    /// `Peta` atau `Himpunan`: isinya dicari menurut kunci. Hasilnya tipe
+    /// kunci, dan tipe nilai bila ada.
+    pub fn berkunci(&self) -> Option<(&Ty, Option<&Ty>)> {
+        match self {
+            Ty::Peta(k, v) => Some((k, Some(v))),
+            Ty::Himpunan(k) => Some((k, None)),
+            _ => None,
         }
     }
 
@@ -136,9 +155,12 @@ impl Ty {
     pub fn ada(&self, f: &dyn Fn(&Ty) -> bool) -> bool {
         f(self)
             || match self {
-                Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => {
-                    d.ada(f)
-                }
+                Ty::Array(d, _)
+                | Ty::Irisan(d)
+                | Ty::Daftar(d)
+                | Ty::Himpunan(d)
+                | Ty::Ref { dalam: d, .. } => d.ada(f),
+                Ty::Peta(k, v) => k.ada(f) || v.ada(f),
                 Ty::Terap(_, isi) => isi.iter().any(|t| t.ada(f)),
                 Ty::Fungsi(t) => t.params.iter().any(|t| t.ada(f)) || t.hasil.ada(f),
                 _ => false,
@@ -187,6 +209,8 @@ impl Ty {
                 format!("{tanda}fungsi({}){hasil}", params.join(", "))
             }
             Ty::Daftar(t) => format!("Daftar<{}>", t.sebutan()),
+            Ty::Peta(k, v) => format!("Peta<{}, {}>", k.sebutan(), v.sebutan()),
+            Ty::Himpunan(t) => format!("Himpunan<{}>", t.sebutan()),
             Ty::Nama(n) => n.clone(),
             Ty::Param(n) => format!("{TANDA_PARAM}{n}"),
             Ty::Terap(n, isi) => Ty::nama_terap(n, isi),
@@ -194,6 +218,16 @@ impl Ty {
         }
     }
 }
+
+/// Bawaan yang membuat wadah kosong; tipenya mengikuti konteks.
+pub fn wadah_kosong(nama: &str) -> bool {
+    nama == "daftar" || nama == PETA_BARU || nama == HIMPUNAN_BARU
+}
+
+/// `peta()` dan `himpunan()` bawaan. Kedua namanya boleh dipakai fungsi buatan
+/// sendiri, jadi [`crate::ruang`] menandai yang bawaan dengan kurungnya.
+pub const PETA_BARU: &str = "peta()";
+pub const HIMPUNAN_BARU: &str = "himpunan()";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
@@ -311,10 +345,15 @@ impl Expr {
         }
     }
 
-    /// Tipenya mengikuti konteks: literal bilangan bulat atau `daftar()`.
+    /// `daftar()`, `peta()`, atau `himpunan()`.
+    pub fn wadah_kosong(&self) -> bool {
+        matches!(&self.kind, ExprKind::Panggil { nama, args, .. } if wadah_kosong(nama) && args.is_empty())
+    }
+
+    /// Tipenya mengikuti konteks: literal bilangan bulat, `daftar()`,
+    /// `peta()`, atau `himpunan()`.
     pub fn ikut_konteks(&self) -> bool {
-        self.literal_bulat()
-            || matches!(&self.kind, ExprKind::Panggil { nama, args, .. } if nama == "daftar" && args.is_empty())
+        self.literal_bulat() || self.wadah_kosong()
     }
 
     /// Nilai cabang yang tidak menentukan tipe percabangannya.
@@ -614,8 +653,12 @@ pub enum Stmt {
     },
     UntukIsi {
         nama: String,
+        /// `untuk k, v dalam p`: nilai di kunci `k`. Atas wadah lain, `nama`
+        /// letaknya (dari 0) dan `kedua` elemennya.
+        kedua: Option<String>,
         wadah: Expr,
-        /// Tidak dapat menyebut `nama`: sesudah loop tidak ada elemennya.
+        /// Tidak dapat menyebut kedua nama itu: sesudah loop tidak ada
+        /// elemennya.
         invarian: Vec<Expr>,
         badan: Block,
         span: Span,

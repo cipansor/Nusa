@@ -134,11 +134,12 @@ impl Pemeriksa<'_> {
         let tempat = self.tempat(wadah);
         let nama = tempat.as_ref().map(|t| sebutan_tempat(&t.akar, &t.jalur));
         let nama = nama.unwrap_or_else(|| "…".into());
-        let daftar = tempat.is_some_and(|t| match &t.ty {
-            Ty::Ref { dalam, .. } => matches!(**dalam, Ty::Daftar(_)),
-            t => matches!(t, Ty::Daftar(_)),
-        });
-        let pinjam = format!("pinjam dengan `&{nama}[i]`");
+        let (i, asal) = match tempat.as_ref().map(|t| tanpa_pinjaman(&t.ty)) {
+            Some(Ty::Daftar(_)) => ("i", "daftarnya"),
+            Some(Ty::Peta(..)) => ("k", "petanya"),
+            _ => ("i", ""),
+        };
+        let pinjam = format!("pinjam dengan `&{nama}[{i}]`");
         self.galat_saran(
             span,
             format!(
@@ -146,9 +147,9 @@ impl Pemeriksa<'_> {
                 t.sebutan()
             ),
             "E0377",
-            match daftar {
-                true => format!("{pinjam}, atau keluarkan dari daftarnya dengan `{nama}.keluarkan(i)`"),
-                false => pinjam,
+            match asal {
+                "" => pinjam,
+                asal => format!("{pinjam}, atau keluarkan dari {asal} dengan `{nama}.keluarkan({i})`"),
             },
         );
     }
@@ -322,7 +323,7 @@ impl Pemeriksa<'_> {
         self.probe_pesan = None;
         self.terjangkau = true;
         self.masuk();
-        if let Some((nama, ty)) = p.binder.clone() {
+        for (nama, ty) in p.binder.clone() {
             self.deklarasi_var(nama, ty, false);
         }
         if let Some((id, jalur, oleh)) = p.loan.clone() {
@@ -448,7 +449,7 @@ impl Pemeriksa<'_> {
         t: &Ty,
         e: &Expr,
     ) -> (Option<Tempat>, Option<usize>) {
-        if matches!(t, Ty::Daftar(_)) {
+        if t.wadah() || self.tempat(e).is_some_and(|t| t.lewat_peta) {
             self.kunci_baca(e)
         } else {
             (None, None)
@@ -496,6 +497,7 @@ impl Pemeriksa<'_> {
                     akar: n.clone(),
                     jalur: String::new(),
                     lewat_ref: false,
+                    lewat_peta: false,
                 })
             }
             ExprKind::Medan { dasar, nama } => {
@@ -521,6 +523,7 @@ impl Pemeriksa<'_> {
                     akar: d.akar,
                     jalur,
                     lewat_ref,
+                    lewat_peta: d.lewat_peta,
                 })
             }
             ExprKind::Indeks { dasar, .. } => {
@@ -530,9 +533,12 @@ impl Pemeriksa<'_> {
                     lain => (lain, d.ubah, d.lewat_ref),
                 };
                 let ty = match wadah {
-                    Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t) => (**t).clone(),
+                    Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t) | Ty::Peta(_, t) => {
+                        (**t).clone()
+                    }
                     _ => return None,
                 };
+                let lewat_peta = d.lewat_peta || matches!(wadah, Ty::Peta(..));
                 self.catat_tipe(e.id, ty.clone());
                 let jalur = format!("{}[]", d.jalur);
                 Some(Tempat {
@@ -542,6 +548,7 @@ impl Pemeriksa<'_> {
                     akar: d.akar,
                     jalur,
                     lewat_ref,
+                    lewat_peta,
                 })
             }
             _ => None,
@@ -618,14 +625,17 @@ impl Pemeriksa<'_> {
             ExprKind::Indeks { dasar, indeks } => {
                 self.periksa_indeks_tempat(dasar, false);
                 let sebelum = if cek_tujuan { self.tempat(e) } else { None };
-                let ti = self.eks(indeks, Some(&Ty::Bil));
-                if !self.bulat(&ti) {
-                    self.galat(
-                        indeks.span,
-                        format!("indeks harus bilangan bulat, bukan `{}`", ti.sebutan()),
-                        "E0335",
-                    );
-                }
+                let wadah = self.tempat(dasar);
+                let tw = wadah.as_ref().map_or(Ty::Galat, |t| t.ty.clone());
+                // Kunci dicari sesudah ini, dan nilai yang ditemukan tidak
+                // dicari ulang: petanya tidak boleh berubah sementara itu.
+                let peta = matches!(tanpa_pinjaman(&tw), Ty::Peta(..));
+                let terkunci = match wadah {
+                    Some(t) if peta || t.lewat_peta => self.kunci_baca(dasar),
+                    _ => Default::default(),
+                };
+                self.isi_kurung(&tw, indeks);
+                self.lepas_pinjam_baca(&terkunci.0, terkunci.1);
                 if let Some(t) = sebelum {
                     if let Some(p) = self.cek_tempat_tujuan_terpindah(&t) {
                         self.galat(

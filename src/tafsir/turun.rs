@@ -5,7 +5,8 @@ use super::nilai::{Proyeksi, Teks};
 use crate::analisis::pola::{Simpul, Tuju, Uji};
 use crate::analisis::{bawaan_kanonik, urutan_nilai, Cara, Dipanggil, Panggilan, Sema, Tangkapan};
 use crate::sintaks::ast::{
-    self, letak, BinOp, Closure, Expr, ExprKind, Prog, Stmt, TipeFungsi, Ty, UnOp,
+    self, letak, BinOp, Closure, Expr, ExprKind, Prog, Stmt, TipeFungsi, Ty, UnOp, HIMPUNAN_BARU,
+    PETA_BARU,
 };
 use crate::sistem::Sistem;
 use std::collections::HashMap;
@@ -176,6 +177,12 @@ impl<'a> Penurun<'a> {
         self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Bil)
     }
 
+    /// `e` bertipe `Peta` atau `Himpunan` (atau rujukan ke sana).
+    fn peta(&self, e: &Expr) -> bool {
+        let t = self.sema.tipe.get(&e.id);
+        t.is_some_and(|t| tanpa_ref(t).berkunci().is_some())
+    }
+
     /// `e` bertipe rujukan, tetapi yang dipakai isinya.
     fn isinya(&self, e: &Expr) -> bool {
         self.sema.baca_lewat.contains(&e.id)
@@ -294,6 +301,11 @@ impl<'a> Penurun<'a> {
                             },
                         ])),
                     },
+                    ExprKind::Indeks { dasar, indeks } if self.peta(dasar) => S::TugasKunci {
+                        peta: self.eks(dasar),
+                        kunci: self.simpan(indeks),
+                        nilai,
+                    },
                     // `d[0].a[f(&ubah d)] = v`: indeks dapat memindahkan atau
                     // menghapus elemen yang memuat lariknya, jadi tempatnya
                     // diurai ulang setelah indeks dievaluasi. Elemen berupa
@@ -377,14 +389,24 @@ impl<'a> Penurun<'a> {
                 }
             }
             Stmt::UntukIsi {
-                nama, wadah, badan, ..
+                nama,
+                kedua,
+                wadah,
+                badan,
+                ..
             } => {
                 let wadah = self.eks(wadah);
                 self.masuk();
                 let slot = self.slot_baru(nama);
+                let kedua = kedua.as_ref().map(|n| self.slot_baru(n));
                 let badan = self.blok(badan);
                 self.keluar();
-                S::UntukIsi { slot, wadah, badan }
+                S::UntukIsi {
+                    slot,
+                    kedua,
+                    wadah,
+                    badan,
+                }
             }
             Stmt::Kembali(None, _) => S::Kembali(None),
             Stmt::Kembali(Some(e), _) => match self.tanam(e, &|nilai| S::Kembali(Some(nilai))) {
@@ -614,6 +636,15 @@ impl<'a> Penurun<'a> {
                     stabil,
                 }
             }
+            ExprKind::Indeks { dasar, indeks } if self.peta(dasar) => P {
+                jenis: JenisP::Kunci {
+                    peta: Box::new(self.tempat(dasar)),
+                    kunci: Box::new(self.eks(indeks)),
+                    baris: letak(self.modul, e.span),
+                    rujukan: matches!(self.tipe(dasar), Ty::Ref { .. }),
+                },
+                stabil: false,
+            },
             ExprKind::Indeks { dasar, indeks } => {
                 let td = self.tipe(dasar);
                 let d = self.tempat(dasar);
@@ -1077,6 +1108,33 @@ impl<'a> Penurun<'a> {
         }
     }
 
+    /// Bawaan atas satu kunci `args[0]`, sebuah `Peta` atau `Himpunan`.
+    fn bawaan_peta(&mut self, nama: &str, args: &'a [Expr], baris: u32) -> Option<Bawaan> {
+        let apa = match nama {
+            "punya" => OpKunci::Punya,
+            "tambah" => OpKunci::Tambah,
+            "hapus" => OpKunci::Hapus,
+            "keluarkan" => OpKunci::Keluarkan,
+            "ambil" => {
+                return Some(Bawaan::AmbilKunci {
+                    peta: self.tempat(&args[0]),
+                    kunci: self.eks(args.get(1)?),
+                    bawaan: self.simpan(args.get(2)?),
+                })
+            }
+            _ => return None,
+        };
+        Some(Bawaan::Kunci {
+            apa,
+            wadah: self.tempat(&args[0]),
+            kunci: match apa {
+                OpKunci::Tambah => self.simpan(args.get(1)?),
+                _ => self.eks(args.get(1)?),
+            },
+            baris,
+        })
+    }
+
     fn bawaan(&mut self, nama: &str, args: &'a [Expr], baris: u32) -> E {
         if let Some(apa) = Sistem::dari_nama(nama) {
             return E::Bawaan(Box::new(Bawaan::Sistem {
@@ -1085,8 +1143,14 @@ impl<'a> Penurun<'a> {
                 baris,
             }));
         }
+        if let Some(b) = args.first().filter(|a| self.peta(a)).and_then(|_| {
+            // Penerimanya dievaluasi sebelum kuncinya.
+            self.bawaan_peta(nama, args, baris)
+        }) {
+            return E::Bawaan(Box::new(b));
+        }
         let butuh = match nama {
-            "cetak" | "tulis" | "daftar" => 0,
+            "cetak" | "tulis" | "daftar" | PETA_BARU | HIMPUNAN_BARU => 0,
             "panjang" | "gagal" | "keluarkan" | "urutkan" => 1,
             "ambil" | "tambah" | "hapus" => 2,
             "sisip" | "tukar" => 3,
@@ -1117,6 +1181,7 @@ impl<'a> Penurun<'a> {
                 }
             }
             "daftar" => Bawaan::Daftar,
+            PETA_BARU | HIMPUNAN_BARU => Bawaan::Peta,
             "tambah" => Bawaan::Tambah {
                 sel: self.tempat(&args[0]),
                 nilai: self.simpan(&args[1]),
@@ -1155,10 +1220,11 @@ impl<'a> Penurun<'a> {
 
 fn jenis_banding(t: &Ty) -> JenisBanding {
     match t {
+        t if t.wadah() => JenisBanding::Struktur,
         Ty::Teks => JenisBanding::Teks,
         Ty::Pecah => JenisBanding::Pecah,
         Ty::Log => JenisBanding::Log,
-        Ty::Nama(_) | Ty::Array(..) | Ty::Irisan(_) | Ty::Daftar(_) => JenisBanding::Struktur,
+        Ty::Nama(_) | Ty::Array(..) | Ty::Irisan(_) => JenisBanding::Struktur,
         lain => JenisBanding::Bulat {
             bertanda: Num::dari(lain).bertanda,
         },

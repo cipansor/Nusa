@@ -151,7 +151,7 @@ pub(crate) enum JenisBanding {
     Pecah,
     Teks,
     Log,
-    /// Kesetaraan struktural: struk, enumerasi, larik, irisan, daftar.
+    /// Kesetaraan struktural: struk, enumerasi, larik, irisan, daftar, peta.
     Struktur,
 }
 
@@ -347,8 +347,26 @@ pub(crate) enum JenisP {
         /// Dasar bertipe rujukan.
         rujukan: bool,
     },
+    /// `p[k]`: nilai di kunci `k`, yang harus sudah ada.
+    Kunci {
+        peta: Box<P>,
+        kunci: Box<E>,
+        baris: u32,
+        /// Petanya bertipe rujukan.
+        rujukan: bool,
+    },
     Alamat(Box<P>),
     Lain(Box<E>),
+}
+
+/// Pemakaian satu kunci `Peta` atau `Himpunan`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpKunci {
+    Punya,
+    /// `h.tambah(x)`.
+    Tambah,
+    Hapus,
+    Keluarkan,
 }
 
 pub(crate) struct BuatClosure {
@@ -396,6 +414,20 @@ pub(crate) enum Bawaan {
         baris: u32,
     },
     Daftar,
+    /// `peta()` atau `himpunan()`.
+    Peta,
+    Kunci {
+        apa: OpKunci,
+        wadah: P,
+        kunci: E,
+        baris: u32,
+    },
+    /// `p.ambil(k, bawaan)`.
+    AmbilKunci {
+        peta: P,
+        kunci: E,
+        bawaan: E,
+    },
     Tambah {
         sel: P,
         nilai: E,
@@ -466,6 +498,12 @@ pub(crate) enum S {
         nilai: E,
         baris: u32,
     },
+    /// `p[k] = v`: tambah kuncinya, atau ganti nilainya.
+    TugasKunci {
+        peta: E,
+        kunci: E,
+        nilai: E,
+    },
     TugasMedan {
         slot: u32,
         jalur: Box<[Proyeksi]>,
@@ -496,6 +534,9 @@ pub(crate) enum S {
     },
     UntukIsi {
         slot: u32,
+        /// Dengan dua variabel, `slot` kunci atau letaknya dan ini nilai atau
+        /// elemennya.
+        kedua: Option<u32>,
         wadah: E,
         badan: Blok,
     },

@@ -266,12 +266,14 @@ impl Stmt {
             },
             Stmt::UntukIsi {
                 nama,
+                kedua,
                 wadah,
                 invarian,
                 badan,
                 span,
             } => Stmt::UntukIsi {
                 nama: nama.clone(),
+                kedua: kedua.clone(),
                 wadah: wadah.salin_dengan(p),
                 invarian: semua(invarian, p),
                 badan: badan.salin_dengan(p),

@@ -16,6 +16,7 @@ mod fungsi;
 mod panggilan;
 mod percabangan;
 mod pernyataan;
+mod peta;
 mod pola;
 mod pustaka;
 mod teks;
@@ -202,6 +203,9 @@ struct FnCtx {
     lingkup_irisan: Option<usize>,
     /// Slot hasil bersama untuk fungsi runtime pembuat teks.
     slot_teks: Option<String>,
+    /// Slot bersama per tipe LLVM untuk kunci dan alamat entri `Peta`, yang
+    /// hanya hidup dari penyimpanannya sampai panggilan runtime sesudahnya.
+    slot_peta: HashMap<String, String>,
     /// Panggilan sejak percabangan terakhir, lihat `PANGGILAN_LURUS_MAKS`.
     panggilan_lurus: u32,
 }
@@ -228,6 +232,7 @@ impl FnCtx {
             cabang_disimpan: false,
             lingkup_irisan: None,
             slot_teks: None,
+            slot_peta: HashMap::new(),
             panggilan_lurus: 0,
         }
     }
@@ -318,11 +323,11 @@ impl<'a> Codegen<'a> {
         self.ctx.scope.push(HashMap::new());
     }
 
-    /// Tipe yang memiliki memori heap (`Daftar`, muatan berkotak): nilainya
+    /// Tipe yang memiliki memori heap (wadah, muatan berkotak): nilainya
     /// berpindah, tidak disalin.
     fn perlu_bebas(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Daftar(_) => true,
+            t if t.wadah() => true,
             Ty::Array(d, _) => self.perlu_bebas(d),
             Ty::Nama(n) => {
                 if let Some(&b) = self.perlu_bebas_memo.borrow().get(n) {
@@ -652,6 +657,12 @@ impl<'a> Codegen<'a> {
                 format!("r{}_{}", if *ubah { "u" } else { "s" }, Self::mangle(dalam))
             }
             Ty::Daftar(d) => format!("d_{}", Self::mangle(d)),
+            Ty::Himpunan(d) => format!("h_{}", Self::mangle(d)),
+            Ty::Peta(k, v) => {
+                // Panjangnya memisahkan kedua nama tanpa ragu.
+                let k = Self::mangle(k);
+                format!("p{}_{}_{}", k.len(), k, Self::mangle(v))
+            }
             Ty::Nama(n) => format!("n_{}", nama_aman(n)),
             Ty::Fungsi(_) => "f".into(),
         }
@@ -683,6 +694,7 @@ impl<'a> Codegen<'a> {
                 self.daftar.insert(m.clone(), (**d).clone());
                 format!("%daftar.{}", m)
             }
+            Ty::Peta(..) | Ty::Himpunan(_) => "i8*".into(),
             Ty::Ref { dalam, .. } => {
                 let d = self.llty(dalam);
                 format!("{}*", d)
@@ -890,6 +902,7 @@ impl<'a> Codegen<'a> {
         // macOS, x86-64, maupun AArch64.
         m.push('\n');
         m.push_str("%teks = type { i8*, i64, i8* }\n%fungsi = type { i8*, i8* }\n");
+        m.push_str(peta::RUNTIME);
         let tipe_enum = self.tipe_enumerasi();
         m.push_str(&tipe_enum);
         let mut struk_urut: Vec<(String, Arc<StrukInfo>)> = self

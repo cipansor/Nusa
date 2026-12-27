@@ -189,6 +189,13 @@ jobs:
         run: |
           echo "benih bentuk: ${NUSA_BENTUK_BENIH}"
           cargo test --locked --release --test bentuk_acak -- --nocapture
+      - name: Peta dan himpunan vs rujukan
+        env:
+          NUSA_PETA_ITER: "2000"
+          NUSA_PETA_BENIH: ${{ github.run_id }}
+        run: |
+          echo "benih peta: ${NUSA_PETA_BENIH}"
+          cargo test --locked --release --test peta acak -- --nocapture
       - name: Simpan program yang berbeda
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

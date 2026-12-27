@@ -619,7 +619,7 @@ fn anggaran_program() -> std::time::Duration {
     std::time::Duration::from_secs(detik)
 }
 
-/// Parameter dan hasil yang nilainya dapat dilacak. Isi `Daftar` dan `pecah`
+/// Parameter dan hasil yang nilainya dapat dilacak. Isi wadah dan `pecah`
 /// tidak diketahui, tetapi nilainya sendiri boleh disimpan dan diteruskan.
 fn boleh_verifikasi(t: &Ty) -> bool {
     match t {
@@ -910,6 +910,7 @@ fn atomik(s: &str) -> bool {
 fn elemen(t: &Ty) -> Ty {
     match lihat(t) {
         Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => (**d).clone(),
+        Ty::Teks => Ty::Huruf,
         _ => Ty::Bil,
     }
 }

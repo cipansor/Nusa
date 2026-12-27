@@ -634,15 +634,8 @@ impl Pemeriksa<'_> {
                     lain => lain,
                 };
                 let (penerima, posisi_pinjaman) = self.pinjam_baca_indeks(t_dalam, dasar);
-                let ti = self.eks_indeks(indeks);
+                self.isi_kurung(t_dalam, indeks);
                 self.lepas_pinjam_baca(&penerima, posisi_pinjaman);
-                if !self.bulat(&ti) {
-                    self.galat(
-                        indeks.span,
-                        format!("indeks harus bilangan bulat, bukan `{}`", ti.sebutan()),
-                        "E0335",
-                    );
-                }
                 if let Some(t) = self.tempat(dasar) {
                     if let Some(p) = self.pinjaman_aktif(t.id, &t.akar, &t.jalur, true) {
                         self.galat(
@@ -656,26 +649,20 @@ impl Pemeriksa<'_> {
                         );
                     }
                 }
-                let elemen = match td.clone() {
-                    Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t) => *t,
-                    Ty::Teks => Ty::Huruf,
-                    Ty::Ref { dalam, .. } => match (*dalam).clone() {
-                        Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t) => *t,
-                        _ => {
-                            self.galat(
-                                dasar.span,
-                                format!("tipe `{}` tidak dapat diindeks", td.sebutan()),
-                                "E0337",
-                            );
-                            Ty::Galat
-                        }
-                    },
+                let elemen = match t_dalam {
+                    Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t) | Ty::Peta(_, t) => {
+                        (**t).clone()
+                    }
+                    Ty::Teks if td == Ty::Teks => Ty::Huruf,
                     lain => {
-                        self.galat(
-                            dasar.span,
-                            format!("tipe `{}` tidak dapat diindeks", lain.sebutan()),
-                            "E0337",
-                        );
+                        let pesan = format!("tipe `{}` tidak dapat diindeks", td.sebutan());
+                        match lain {
+                            Ty::Himpunan(_) => {
+                                let saran = "untuk memeriksa isinya, tulis `h.punya(x)`".into();
+                                self.galat_saran(dasar.span, pesan, "E0337", saran);
+                            }
+                            _ => self.galat(dasar.span, pesan, "E0337"),
+                        }
                         Ty::Galat
                     }
                 };

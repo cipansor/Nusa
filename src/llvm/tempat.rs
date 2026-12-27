@@ -172,6 +172,11 @@ impl<'a> Codegen<'a> {
                 self.alamat_medan(&bp, &nama_struk, nama)
             }
             ExprKind::Indeks { dasar, indeks } => {
+                if let Some(isi) = self.isi_peta_di(dasar) {
+                    return self
+                        .nilai_di_kunci(dasar, indeks, &isi, self.letak(e.span))
+                        .0;
+                }
                 let td = self.sema.tipe.get(&dasar.id).cloned().unwrap_or(Ty::Bil);
                 if let Ty::Array(_, n) = &td {
                     // Larik tetap harus ditulis ke lokasi aslinya. `ptr_wadah`
@@ -181,7 +186,7 @@ impl<'a> Codegen<'a> {
                     let ti = self.ekspresi(indeks);
                     let idx64 = self.ke_i64(&ti);
                     self.tempat_siap.insert(e.id, idx64.clone());
-                    if !indeks.tanpa_panggilan() && self.lewat_daftar(dasar) {
+                    if !indeks.tanpa_panggilan() && self.dapat_pindah(dasar) {
                         base_ptr = self.alamat_ulang(dasar);
                     }
                     self.jaga_batas(&idx64, &n.to_string(), self.letak(e.span));
@@ -199,7 +204,7 @@ impl<'a> Codegen<'a> {
                 self.tempat_siap.insert(e.id, idx64.clone());
                 // Indeks boleh menumbuhkan atau memendekkan daftar yang sama
                 // (`d[tambah_lalu(&ubah d)] = x`): baca ulang penyimpanannya.
-                if !indeks.tanpa_panggilan() && self.lewat_daftar(e) {
+                if !indeks.tanpa_panggilan() && self.dapat_pindah(e) {
                     (base_ptr, len) = self.daftar_ulang(dasar, &elemen);
                 }
                 self.jaga_batas(&idx64, &len, self.letak(e.span));
@@ -257,17 +262,23 @@ impl<'a> Codegen<'a> {
     }
 
     /// Jalur tempat `e` melewati elemen `Daftar`, jadi alamatnya dapat
-    /// berpindah saat daftar tumbuh.
-    fn lewat_daftar(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Indeks { dasar, .. } => {
-                self.sema.tipe.get(&dasar.id).is_some_and(Self::daftar_di)
-                    || self.lewat_daftar(dasar)
+    /// berpindah saat daftar tumbuh. Jalur yang juga melewati `Peta` sudah
+    /// dikunci analisis selama indeksnya dihitung.
+    fn dapat_pindah(&self, e: &Expr) -> bool {
+        let mut daftar = false;
+        let mut kini = e;
+        loop {
+            kini = match &kini.kind {
+                ExprKind::Indeks { dasar, .. } => {
+                    if self.isi_peta_di(dasar).is_some() {
+                        return false;
+                    }
+                    daftar |= self.sema.tipe.get(&dasar.id).is_some_and(Self::daftar_di);
+                    dasar
+                }
+                ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => dasar,
+                _ => return daftar,
             }
-            ExprKind::Medan { dasar, .. } | ExprKind::Alamat { dasar, .. } => {
-                self.lewat_daftar(dasar)
-            }
-            _ => false,
         }
     }
 
@@ -402,6 +413,9 @@ impl<'a> Codegen<'a> {
 
     /// Alamat elemen `dasar[indeks]` untuk dibaca, dengan penjaga batas.
     pub(super) fn elemen_ptr(&mut self, dasar: &Expr, indeks: &Expr, baris: u32) -> (String, Ty) {
+        if let Some(isi) = self.isi_peta_di(dasar) {
+            return self.nilai_di_kunci(dasar, indeks, &isi, baris);
+        }
         let (base, len, elemen, idx) = match self.alamat_daftar(dasar) {
             Some((alamat, elemen)) => {
                 let ti = self.ekspresi(indeks);

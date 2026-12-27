@@ -61,6 +61,13 @@ impl<'a> Mesin<'a> {
                 let i = self.eks_i(indeks)?;
                 self.tulis_unsur(&w, i, v, *baris)?;
             }
+            S::TugasKunci { peta, kunci, nilai } => {
+                let v = self.eks_milik(nilai)?;
+                let p = self.eks(peta)?;
+                let k = self.eks_milik(kunci)?;
+                let p = self.sebagai_peta(p)?;
+                self.simpan_kunci(&p, k, Some(v))?;
+            }
             S::TugasMedan { slot, jalur, nilai } => {
                 let v = self.eks_milik(nilai)?;
                 self.tulis_medan(*slot, jalur, v)?;
@@ -123,9 +130,11 @@ impl<'a> Mesin<'a> {
             }
             S::UntukIsi {
                 slot,
+                kedua,
                 wadah: sumber,
                 badan,
             } => {
+                let elemen = kedua.unwrap_or(*slot);
                 // `untuk x dalam &s.medan` menghasilkan pinjaman tempat;
                 // ikuti sampai ke koleksinya.
                 let w = self.eks(sumber)?;
@@ -140,7 +149,10 @@ impl<'a> Mesin<'a> {
                     Nilai::Teks(t) => {
                         for i in 0..t.len() {
                             self.langkah()?;
-                            self.ikat(*slot, Nilai::Bulat(t.ke(i) as i64));
+                            if kedua.is_some() {
+                                self.ikat(*slot, Nilai::Bulat(i as i64));
+                            }
+                            self.ikat(elemen, Nilai::Bulat(t.ke(i) as i64));
                             match self.blok(badan)? {
                                 Aliran::Henti => break,
                                 Aliran::Kembali(v) => return Ok(Aliran::Kembali(v)),
@@ -149,6 +161,7 @@ impl<'a> Mesin<'a> {
                         }
                         return Ok(Aliran::Normal);
                     }
+                    Nilai::Peta(p) => return self.ulang_peta(p, *slot, *kedua, badan),
                     _ => return Err(self.mati("nilai ini tidak dapat diulang")),
                 };
                 for i in 0..panjang {
@@ -158,7 +171,10 @@ impl<'a> Mesin<'a> {
                         Some(v) => v.clone(),
                         None => Nilai::Kosong,
                     };
-                    self.ikat(*slot, el);
+                    if kedua.is_some() {
+                        self.ikat(*slot, Nilai::Bulat(i as i64));
+                    }
+                    self.ikat(elemen, el);
                     match self.blok(badan)? {
                         Aliran::Henti => break,
                         Aliran::Kembali(v) => return Ok(Aliran::Kembali(v)),

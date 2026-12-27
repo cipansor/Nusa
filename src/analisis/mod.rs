@@ -22,6 +22,7 @@ mod kontrak;
 mod panggilan;
 mod percabangan;
 mod pernyataan;
+mod peta;
 pub mod pola;
 mod rekursif;
 
@@ -33,6 +34,7 @@ use generik::Pabrik;
 use keadaan::{Delta, Gabungan, Keadaan, Tanda};
 pub(crate) use panggilan::metode_mengubah;
 use percabangan::{Cabang, NilaiCabang};
+use peta::{tanpa_pinjaman, BukanKunci};
 use pola::PohonCocok;
 
 #[derive(Clone, Debug)]
@@ -103,7 +105,8 @@ impl Sema {
     /// penafsir, dan pembangkit kode.
     pub fn ikatan(&self, nilai: &Ty, kasus: u32, muatan: &Ty) -> Ikatan {
         let agregat = match muatan {
-            Ty::Array(..) | Ty::Daftar(_) => true,
+            Ty::Array(..) => true,
+            t if t.wadah() => true,
             Ty::Nama(n) => self.enumerasi.get(n).is_none_or(|e| e.bermuatan),
             _ => false,
         };
@@ -224,6 +227,8 @@ pub struct Sema {
     memo_komponen: std::sync::Mutex<rekursif::Komponen>,
     /// Memo (ukuran, perataan) struk dan enumerasi dalam byte.
     memo_ukuran: std::sync::Mutex<HashMap<String, (u64, u64)>>,
+    /// Tipe bernama yang sudah diperiksa sebagai kunci `Peta`.
+    memo_kunci: std::sync::Mutex<HashMap<String, Option<BukanKunci>>>,
 }
 
 /// Sifat tipe yang dimemo per nama.
@@ -291,6 +296,8 @@ struct Tempat {
     /// Tempat ini dicapai lewat pinjaman, jadi `ubah` berasal dari jenis
     /// pinjamannya (`&` atau `&ubah`), bukan dari deklarasi variabelnya.
     lewat_ref: bool,
+    /// Jalurnya melewati nilai sebuah `Peta`.
+    lewat_peta: bool,
 }
 
 struct FungsiCtx {
@@ -380,7 +387,8 @@ struct ProbeLoop<'a> {
     span: Span,
     kond: Option<&'a Expr>,
     invarian: &'a [Expr],
-    binder: Option<(&'a str, Ty)>,
+    /// Variabel loop beserta tipenya.
+    binder: Vec<(&'a str, Ty)>,
     loan: Option<(u64, String, String)>,
 }
 
@@ -391,6 +399,8 @@ pub const BAWAAN: &[&str] = &[
     "tulis",
     "tls",
     "daftar",
+    PETA_BARU,
+    HIMPUNAN_BARU,
     "tambah",
     "tmb",
     "panjang",
@@ -534,6 +544,7 @@ pub fn periksa(
         memo_sifat: Default::default(),
         memo_komponen: Default::default(),
         memo_ukuran: Default::default(),
+        memo_kunci: Default::default(),
     };
     s.daftar_deklarasi(prog, berkas);
     for f in &prog.fungsi {

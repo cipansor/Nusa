@@ -141,7 +141,16 @@ impl<'a> Codegen<'a> {
         if let Some(apa) = crate::sistem::Sistem::dari_nama(nama) {
             return self.sistem(apa, args, self.letak(e.span));
         }
+        if let Some(isi) = args.first().and_then(|a| self.isi_peta_di(a)) {
+            if let Some(v) = self.bawaan_peta(e, nama, args, &isi) {
+                return v;
+            }
+        }
         match nama {
+            PETA_BARU | HIMPUNAN_BARU => Val {
+                reg: "null".into(),
+                ty: self.sema.tipe.get(&e.id).cloned().unwrap_or(Ty::Galat),
+            },
             "cetak" | "tulis" => {
                 let simpan = self.ctx.jangan_pindah;
                 self.ctx.jangan_pindah += 1;

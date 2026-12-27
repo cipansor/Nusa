@@ -167,6 +167,11 @@ impl<'a> Codegen<'a> {
                 }
                 self.emit(&format!("call void @nusa_daftar_bebas(i8* {})", p));
             }
+            t if op == Rawat::Lepas && t.berkunci().is_some() => {
+                if let Some(isi) = peta::isi_peta(t) {
+                    self.lepas_peta(reg, &isi);
+                }
+            }
             Ty::Array(d, n) => {
                 if self.besar(ty) {
                     let at = self.llty(ty);
@@ -242,30 +247,45 @@ impl<'a> Codegen<'a> {
         nama
     }
 
-    /// Rawat `n` elemen berurutan bertipe `d` mulai dari alamat `p`, lewat
-    /// satu fungsi berisi loop per tipe elemen.
+    /// Rawat `n` elemen berurutan bertipe `d` mulai dari alamat `p`.
     fn rawat_urutan(&mut self, op: Rawat, p: &str, n: &str, d: &Ty) {
         let nama = format!("@nusa.{}.urut.{}", op.nama(), Self::mangle(d));
+        self.tiap_elemen(&nama, p, n, d, None, |g, v| g.rawat(op, v, d));
+    }
+
+    /// Kerjakan `isi` untuk `n` elemen berurutan bertipe `d` mulai dari alamat
+    /// `p`, lewat satu fungsi berisi loop bernama `nama`. `sisa`: parameter
+    /// tambahannya, yang diteruskan apa adanya.
+    pub(super) fn tiap_elemen(
+        &mut self,
+        nama: &str,
+        p: &str,
+        n: &str,
+        d: &Ty,
+        sisa: Option<&str>,
+        isi: impl FnOnce(&mut Self, &str),
+    ) {
         let et = self.llty(d);
-        let tanda = format!("void {}({}* %awal, i64 %n)", nama, et);
-        self.fungsi_bantu(&nama, &tanda, |g| {
+        let sisa = sisa.map_or(String::new(), |s| format!(", {}", s));
+        let tanda = format!("void {}({}* %awal, i64 %n{})", nama, et, sisa);
+        self.fungsi_bantu(nama, &tanda, |g| {
             let idx = g.alloca("i64");
             g.emit(&format!("store i64 0, i64* {}", idx));
-            let (cek, isi, tamat) = (g.lbl("urut.cek"), g.lbl("urut.isi"), g.lbl("urut.tamat"));
+            let (cek, satu, tamat) = (g.lbl("urut.cek"), g.lbl("urut.isi"), g.lbl("urut.tamat"));
             g.emit(&format!("br label %{}", cek));
             g.label_mulai(&cek);
             let (i, c) = (g.tmp(), g.tmp());
             g.emit(&format!("{} = load i64, i64* {}", i, idx));
             g.emit(&format!("{} = icmp slt i64 {}, %n", c, i));
-            g.emit(&format!("br i1 {}, label %{}, label %{}", c, isi, tamat));
-            g.label_mulai(&isi);
+            g.emit(&format!("br i1 {}, label %{}, label %{}", c, satu, tamat));
+            g.label_mulai(&satu);
             let ep = g.tmp();
             g.emit(&format!(
                 "{} = getelementptr inbounds {}, {}* %awal, i64 {}",
                 ep, et, et, i
             ));
             let v = g.lihat(&ep, d);
-            g.rawat(op, &v, d);
+            isi(g, &v);
             let lanjut = g.tmp();
             g.emit(&format!("{} = add nuw nsw i64 {}, 1", lanjut, i));
             g.emit(&format!("store i64 {}, i64* {}", lanjut, idx));
@@ -273,7 +293,10 @@ impl<'a> Codegen<'a> {
             g.label_mulai(&tamat);
             g.emit("ret void");
         });
-        self.emit(&format!("call void {}({}* {}, i64 {})", nama, et, p, n));
+        self.emit(&format!(
+            "call void {}({}* {}, i64 {}{})",
+            nama, et, p, n, sisa
+        ));
     }
 
     /// Titipkan nilai baru: hitungannya dilepas di akhir pernyataan.

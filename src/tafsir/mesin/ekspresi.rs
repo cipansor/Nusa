@@ -349,6 +349,7 @@ impl<'a> Mesin<'a> {
                 (Nilai::Larik(x), Nilai::Larik(y)) | (Nilai::Daftar(x), Nilai::Daftar(y)) => {
                     self.sama_urutan(&self.isi(x)?, &self.isi(y)?, &mut antre)?
                 }
+                (Nilai::Peta(x), Nilai::Peta(y)) => self.sama_peta(x, y, &mut antre)?,
                 (
                     Nilai::Irisan {
                         data: d1,
@@ -394,7 +395,12 @@ impl<'a> Mesin<'a> {
 
     /// Bandingkan bagian terluar `a` dan `b`. Isi yang masih harus
     /// dibandingkan masuk ke `antre`.
-    fn sama_satu(&self, a: &Nilai, b: &Nilai, antre: &mut Vec<(Nilai, Nilai)>) -> Hasil<bool> {
+    pub(super) fn sama_satu(
+        &self,
+        a: &Nilai,
+        b: &Nilai,
+        antre: &mut Vec<(Nilai, Nilai)>,
+    ) -> Hasil<bool> {
         Ok(match (a, b) {
             (Nilai::Bulat(x), Nilai::Bulat(y)) => x == y,
             (Nilai::Pecah(x), Nilai::Pecah(y)) => x == y,
@@ -434,6 +440,7 @@ impl<'a> Mesin<'a> {
             }
             (Nilai::Larik(_), Nilai::Larik(_))
             | (Nilai::Daftar(_), Nilai::Daftar(_))
+            | (Nilai::Peta(_), Nilai::Peta(_))
             | (Nilai::Irisan { .. }, Nilai::Irisan { .. }) => {
                 antre.push((a.clone(), b.clone()));
                 true

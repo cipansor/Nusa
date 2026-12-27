@@ -282,7 +282,7 @@ impl Pemeriksa<'_> {
                     span: *span,
                     kond: Some(kond),
                     invarian,
-                    binder: None,
+                    binder: Vec::new(),
                     loan: None,
                 };
                 self.selesaikan_loop(&probe);
@@ -331,13 +331,14 @@ impl Pemeriksa<'_> {
                     span: *span,
                     kond: None,
                     invarian,
-                    binder: Some((nama.as_str(), Ty::Bil)),
+                    binder: vec![(nama.as_str(), Ty::Bil)],
                     loan: None,
                 };
                 self.selesaikan_loop(&probe);
             }
             Stmt::UntukIsi {
                 nama,
+                kedua,
                 wadah,
                 invarian,
                 badan,
@@ -356,16 +357,30 @@ impl Pemeriksa<'_> {
                     Ty::Ref { dalam, .. } => *dalam,
                     lain => lain,
                 };
-                let elemen = match &tw {
-                    Ty::Array(t, _) => (**t).clone(),
-                    Ty::Irisan(t) => (**t).clone(),
-                    Ty::Daftar(t) => (**t).clone(),
-                    Ty::Teks => Ty::Huruf,
-                    lain => {
-                        self.galat(wadah.span, format!("`untuk ... dalam ...` memerlukan larik, irisan, `teks`, atau `Daftar`, bukan `{}`", lain.sebutan()), "E0312");
-                        Ty::Galat
+                // `letak`: tipe variabel pertama bila ada dua.
+                let (letak, elemen) = match (&tw, kedua) {
+                    (Ty::Array(t, _) | Ty::Irisan(t) | Ty::Daftar(t), _) => {
+                        (Ty::Bil, (**t).clone())
+                    }
+                    (Ty::Teks, _) => (Ty::Bil, Ty::Huruf),
+                    (Ty::Peta(k, v), Some(_)) => ((**k).clone(), (**v).clone()),
+                    (Ty::Peta(k, _) | Ty::Himpunan(k), None) => (Ty::Bil, (**k).clone()),
+                    (Ty::Himpunan(k), Some(_)) => {
+                        let pesan =
+                            format!("`{}` hanya berisi satu nilai per putaran", tw.sebutan());
+                        let saran = format!("tulis `untuk {nama} dalam …`");
+                        self.galat_saran(wadah.span, pesan, "E0312", saran);
+                        ((**k).clone(), Ty::Galat)
+                    }
+                    (lain, _) => {
+                        self.galat(wadah.span, format!("`untuk ... dalam ...` memerlukan larik, irisan, `teks`, `Daftar`, `Peta`, atau `Himpunan`, bukan `{}`", lain.sebutan()), "E0312");
+                        (Ty::Galat, Ty::Galat)
                     }
                 };
+                if kedua.as_ref().is_some_and(|k| k == nama && k != "_") {
+                    let pesan = format!("kedua variabel `untuk` sama-sama bernama `{nama}`");
+                    self.galat(*span, pesan, "E0305");
+                }
                 let loan = wadah_tempat
                     .as_ref()
                     .map(|t| (t.id, t.jalur.clone(), format!("iterasi `{}`", nama)));
@@ -380,7 +395,10 @@ impl Pemeriksa<'_> {
                         dalam: Box::new(elemen),
                     },
                 };
-                let elemen_probe = elemen.clone();
+                let binder = match kedua {
+                    Some(k) => vec![(nama.as_str(), letak), (k.as_str(), elemen)],
+                    None => vec![(nama.as_str(), elemen)],
+                };
                 self.invarian(invarian);
                 self.mulai_loop();
                 self.masuk();
@@ -402,7 +420,9 @@ impl Pemeriksa<'_> {
                     };
                     self.dorong_pinjaman(t.id, &t.akar, p, wadah.span);
                 }
-                self.deklarasi_var(nama, elemen, false);
+                for (nama, ty) in binder.clone() {
+                    self.deklarasi_var(nama, ty, false);
+                }
                 self.badan_loop(badan);
                 self.ctx.dalam_selama -= 1;
                 self.keluar_blok(badan);
@@ -411,7 +431,7 @@ impl Pemeriksa<'_> {
                     span: *span,
                     kond: None,
                     invarian,
-                    binder: Some((nama.as_str(), elemen_probe)),
+                    binder,
                     loan,
                 };
                 self.selesaikan_loop(&probe);
@@ -513,7 +533,19 @@ impl Pemeriksa<'_> {
                         );
                         let bawaan = self.s.panggil.get(&e.id);
                         if matches!(bawaan, Some(Panggilan::Bawaan(n)) if n == "keluarkan") {
-                            let saran = "untuk membuang elemennya, pakai `d.hapus(i)`".into();
+                            let berkunci = |e: &Expr| match self.s.tipe.get(&e.id) {
+                                Some(Ty::Ref { dalam, .. }) => dalam.berkunci().is_some(),
+                                t => t.is_some_and(|t| t.berkunci().is_some()),
+                            };
+                            let saran = match &e.kind {
+                                ExprKind::Panggil { args, .. }
+                                    if args.first().is_some_and(berkunci) =>
+                                {
+                                    "untuk membuang isinya, pakai `p.hapus(k)`"
+                                }
+                                _ => "untuk membuang elemennya, pakai `d.hapus(i)`",
+                            };
+                            let saran = saran.into();
                             self.galat_saran(e.span, pesan, "E0317", saran);
                         } else if let (ExprKind::Var(n), Ty::Fungsi(_)) = (&e.kind, &t) {
                             let saran = format!("untuk memanggilnya, tulis `{n}(…)`");

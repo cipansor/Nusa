@@ -48,6 +48,41 @@ impl<'a> Codegen<'a> {
         self.simpan(p, ty, &v.reg);
     }
 
+    /// Ikat `nama` ke elemen di alamat `ep`. Wadahnya terkunci selama loop dan
+    /// variabel loop tidak dapat diubah, jadi elemen besar dibaca langsung di
+    /// tempatnya.
+    pub(super) fn ikat_elemen(&mut self, nama: &str, ep: String, elemen: &Ty) {
+        let elemen = elemen.clone();
+        let (ptr, ty) = if self.perlu_bebas(&elemen) {
+            // Elemennya tetap milik wadah: `nama` merujuknya.
+            let ty = Ty::Ref {
+                ubah: false,
+                dalam: Box::new(elemen),
+            };
+            let rt = self.llty(&ty);
+            let lp = self.alloca(&rt);
+            self.simpan(&lp, &ty, &ep);
+            (lp, ty)
+        } else if self.besar(&elemen) {
+            (ep, elemen)
+        } else {
+            let el = self.muat(&ep, &elemen);
+            let et = self.llty(&elemen);
+            let lp = self.alloca(&et);
+            self.simpan(&lp, &elemen, &el);
+            (lp, elemen)
+        };
+        self.ikat(
+            nama,
+            Lokal {
+                ptr,
+                ty,
+                pemilik: false,
+                daur: false,
+            },
+        );
+    }
+
     /// `sisa`: titipan pernyataan ini dimulai di sini. Pernyataan yang
     /// bercabang melepas titipan kondisinya sebelum bercabang.
     fn stmt_isi(&mut self, st: &Stmt, sisa: usize) {
@@ -82,6 +117,11 @@ impl<'a> Codegen<'a> {
                             self.ctx.lingkup_irisan = None;
                         }
                     };
+                }
+                if let ExprKind::Indeks { dasar, .. } = &target.kind {
+                    if let Some(isi) = self.isi_peta_di(dasar) {
+                        return self.tugas_kunci(target, &isi, nilai);
+                    }
                 }
                 self.ctx.lingkup_irisan = self.lingkup_akar(target);
                 let mut v = if target.tanpa_panggilan() {
@@ -182,8 +222,17 @@ impl<'a> Codegen<'a> {
                 self.ctx.buntu = false;
             }
             Stmt::UntukIsi {
-                nama, wadah, badan, ..
+                nama,
+                kedua,
+                wadah,
+                badan,
+                ..
             } => {
+                let kedua = kedua.as_deref();
+                if let Some(isi) = self.isi_peta_di(wadah) {
+                    self.ulang_peta([Some(nama), kedua], wadah, &isi, badan, sisa);
+                    return;
+                }
                 let elemen = self
                     .sema
                     .elemen_untuk
@@ -216,36 +265,19 @@ impl<'a> Codegen<'a> {
                     "{} = getelementptr inbounds {}, {}* {}, i64 {}",
                     ep, et, et, ptr, i4
                 ));
-                // Wadahnya terkunci selama loop dan variabel loop tidak dapat
-                // diubah, jadi elemen besar dibaca langsung di tempatnya.
-                let (lp, ty) = if self.perlu_bebas(&elemen) {
-                    // Elemennya tetap milik wadah: `nama` merujuknya.
-                    let ty = Ty::Ref {
-                        ubah: false,
-                        dalam: Box::new(elemen),
-                    };
-                    let rt = self.llty(&ty);
-                    let lp = self.alloca(&rt);
-                    self.simpan(&lp, &ty, &ep);
-                    (lp, ty)
-                } else if self.besar(&elemen) {
-                    (ep, elemen)
-                } else {
-                    let el = self.muat(&ep, &elemen);
-                    let lp = self.alloca(&et);
-                    self.simpan(&lp, &elemen, &el);
-                    (lp, elemen)
-                };
                 self.masuk();
-                self.ikat(
-                    nama,
-                    Lokal {
-                        ptr: lp,
-                        ty,
-                        pemilik: false,
-                        daur: false,
-                    },
-                );
+                if kedua.is_some() {
+                    self.ikat(
+                        nama,
+                        Lokal {
+                            ptr: p.clone(),
+                            ty: Ty::Bil,
+                            pemilik: false,
+                            daur: false,
+                        },
+                    );
+                }
+                self.ikat_elemen(kedua.unwrap_or(nama), ep, &elemen);
                 self.mulai_loop(&ls, &le);
                 for s in &badan.stmts {
                     self.stmt(s);

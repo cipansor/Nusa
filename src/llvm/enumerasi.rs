@@ -189,7 +189,7 @@ impl<'a> Codegen<'a> {
     }
 
     /// Alamat nilai enumerasi `v`.
-    fn alamat_varian(&mut self, v: &str, ty: &Ty) -> String {
+    pub(super) fn alamat_varian(&mut self, v: &str, ty: &Ty) -> String {
         if self.besar(ty) {
             return v.to_string();
         }
@@ -203,7 +203,7 @@ impl<'a> Codegen<'a> {
     /// tersendiri untuk tiap varian yang lolos `perlu`, menurut `tag`. Tiap
     /// blok harus ditutup `isi`; varian lain menuju blok yang ditulis
     /// pemanggil sesudahnya.
-    fn per_varian(
+    pub(super) fn per_varian(
         &mut self,
         nama: &str,
         tag: &str,

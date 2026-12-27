@@ -1,0 +1,26 @@
+== hitungan ==
+di: 2 kali
+sawah: 2 kali
+7: 2 kali
+9 kata berbeda dari 12
+== indeks ==
+padi: 1
+tumbuh: 1
+di: 1 3
+sawah: 1 2
+hijau: 2
+7: 2 3
+petak: 2
+padi_gogo: 3
+ladang: 3
+sawah di 2 baris; sisa 8 kata
+== jenis ==
+kata: 7
+angka: 1
+lain: 1
+== papan ==
+..x
+.o.
+x..
+benar
+salah

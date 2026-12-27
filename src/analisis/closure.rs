@@ -110,7 +110,13 @@ pub(super) struct DiClosure {
 fn cukup_disalin(t: &Ty) -> bool {
     match t {
         Ty::Fungsi(t) => t.pegang == Pegang::Milik,
-        Ty::Array(..) | Ty::Daftar(_) | Ty::Nama(_) | Ty::Terap(..) | Ty::Ref { .. } => false,
+        Ty::Array(..)
+        | Ty::Daftar(_)
+        | Ty::Peta(..)
+        | Ty::Himpunan(_)
+        | Ty::Nama(_)
+        | Ty::Terap(..)
+        | Ty::Ref { .. } => false,
         _ => true,
     }
 }
@@ -149,9 +155,12 @@ impl Sema {
     pub(super) fn memuat_fungsi(&self, t: &Ty) -> bool {
         match t {
             Ty::Fungsi(_) => true,
-            Ty::Array(d, _) | Ty::Daftar(d) | Ty::Irisan(d) | Ty::Ref { dalam: d, .. } => {
-                self.memuat_fungsi(d)
-            }
+            // Kunci tidak pernah memuat fungsi, lihat `alasan_kunci`.
+            Ty::Array(d, _)
+            | Ty::Daftar(d)
+            | Ty::Peta(_, d)
+            | Ty::Irisan(d)
+            | Ty::Ref { dalam: d, .. } => self.memuat_fungsi(d),
             Ty::Nama(n) => self.nama_memuat_fungsi(n),
             _ => false,
         }
@@ -170,7 +179,7 @@ impl Sema {
         while let Some((n, _)) = simpul.get(i).copied() {
             for t in self.isi_tipe(n) {
                 let mut t = t;
-                while let Ty::Array(d, _) | Ty::Daftar(d) = t {
+                while let Ty::Array(d, _) | Ty::Daftar(d) | Ty::Peta(_, d) = t {
                     t = d;
                 }
                 let ada = match t {

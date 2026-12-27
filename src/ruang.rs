@@ -589,14 +589,26 @@ pub fn satukan(mut modul: Vec<Modul>, urut: &[usize]) -> Satuan {
 
 fn dalamnya(t: &Ty) -> usize {
     match t {
-        Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Ref { dalam: d, .. } => {
-            1 + dalamnya(d)
-        }
+        Ty::Array(d, _)
+        | Ty::Irisan(d)
+        | Ty::Daftar(d)
+        | Ty::Himpunan(d)
+        | Ty::Ref { dalam: d, .. } => 1 + dalamnya(d),
+        Ty::Peta(k, v) => 1 + dalamnya(k).max(dalamnya(v)),
         Ty::Fungsi(t) => {
             let params = t.params.iter().map(dalamnya).max();
             1 + params.unwrap_or(0).max(dalamnya(&t.hasil))
         }
         _ => 0,
+    }
+}
+
+/// Parameter tipe wadah bawaan bernama `nama`.
+fn isian_wadah(nama: &str) -> Option<&'static str> {
+    match nama {
+        "Daftar" | "Himpunan" => Some("T"),
+        "Peta" => Some("K, V"),
+        _ => None,
     }
 }
 
@@ -649,7 +661,13 @@ impl Gudang {
     /// Ganti alias bernomor di `t` dengan tipe yang dirujuknya.
     fn isi_alias(&mut self, t: &mut Ty, tipe: &[Ty]) -> bool {
         match t {
-            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => self.isi_alias(d, tipe),
+            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Himpunan(d) => {
+                self.isi_alias(d, tipe)
+            }
+            Ty::Peta(k, v) => {
+                let muat = self.isi_alias(k, tipe);
+                self.isi_alias(v, tipe) && muat
+            }
             Ty::Ref { dalam: d, .. } => {
                 let alias = matches!(**d, Ty::Param(_));
                 let muat = self.isi_alias(d, tipe);
@@ -1019,7 +1037,11 @@ impl<'a> Penyelesai<'a> {
     // Tanpa `_`: tipe baru yang lupa ditelusuri menjadi galat kompilasi.
     fn tipe(&mut self, t: &mut Ty, span: Span) {
         match t {
-            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) => self.tipe(d, span),
+            Ty::Array(d, _) | Ty::Irisan(d) | Ty::Daftar(d) | Ty::Himpunan(d) => self.tipe(d, span),
+            Ty::Peta(k, v) => {
+                self.tipe(k, span);
+                self.tipe(v, span);
+            }
             Ty::Ref { dalam: d, .. } => {
                 let alias = matches!(**d, Ty::Nama(_));
                 self.tipe(d, span);
@@ -1059,6 +1081,42 @@ impl<'a> Penyelesai<'a> {
         }
     }
 
+    /// `Peta<K, V>`, `Himpunan<T>`, atau `Daftar` tanpa isinya. `param`: nama
+    /// parameternya untuk pesan galat.
+    fn wadah(&mut self, nama: &str, param: &str, isi: Vec<Ty>, span: Span) -> Ty {
+        let (butuh, dapat) = (param.split(", ").count(), isi.len());
+        let mut isi = isi.into_iter().map(Box::new);
+        match (nama, isi.next(), isi.next()) {
+            ("Peta", Some(k), Some(v)) if dapat == butuh => Ty::Peta(k, v),
+            ("Himpunan", Some(k), None) => Ty::Himpunan(k),
+            _ => self.salah_isian(nama, param, butuh, dapat, span),
+        }
+    }
+
+    /// Tipe `nama<param>` ditulis dengan `dapat` isi, bukan `butuh`.
+    fn salah_isian(
+        &mut self,
+        nama: &str,
+        param: &str,
+        butuh: usize,
+        dapat: usize,
+        span: Span,
+    ) -> Ty {
+        let contoh = format!("`{nama}<{param}>`");
+        let (pesan, saran) = if butuh == 0 {
+            let pesan = format!("tipe `{nama}` tidak punya parameter tipe");
+            (pesan, format!("tulis `{nama}` saja"))
+        } else if dapat == 0 {
+            let pesan = format!("tipe `{nama}` generik, jadi isinya harus disebut");
+            (pesan, format!("tulis {contoh} dengan tipe yang sebenarnya"))
+        } else {
+            let pesan = format!("tipe `{nama}` memerlukan {butuh} isi, tetapi diberi {dapat}");
+            (pesan, format!("bentuknya {contoh}"))
+        };
+        self.galat(span, pesan, "E0407", Some(saran));
+        Ty::Galat
+    }
+
     /// Tipe bernama `nama` dengan `isi` parameternya (kosong bila tidak
     /// ditulis).
     fn tipe_isian(&mut self, nama: String, isi: Vec<Ty>, span: Span) -> Ty {
@@ -1068,6 +1126,12 @@ impl<'a> Penyelesai<'a> {
                 self.galat(span, pesan, "E0407", None);
             }
             return Ty::Param(nama);
+        }
+        if let Some(param) = isian_wadah(&nama) {
+            // Tipe buatan sendiri yang bernama sama didahulukan.
+            if matches!(self.ruang.cari(self.m, Ranah::Tipe, &nama), Cari::Tidak) {
+                return self.wadah(&nama, param, isi, span);
+            }
         }
         let sebelum = self.diag.len();
         let Some((t, asli)) = self.rujuk(Ranah::Tipe, &nama, span) else {
@@ -1082,23 +1146,7 @@ impl<'a> Penyelesai<'a> {
         let ruang = self.ruang;
         let param = ruang.isi[t].generik.get(&asli).map_or(&[][..], |p| p);
         if param.len() != isi.len() {
-            let contoh = format!("`{nama}<{}>`", param.join(", "));
-            let (pesan, saran) = if param.is_empty() {
-                let pesan = format!("tipe `{nama}` tidak punya parameter tipe");
-                (pesan, format!("tulis `{nama}` saja"))
-            } else if isi.is_empty() {
-                let pesan = format!("tipe `{nama}` generik, jadi isinya harus disebut");
-                (pesan, format!("tulis {contoh} dengan tipe yang sebenarnya"))
-            } else {
-                let pesan = format!(
-                    "tipe `{nama}` memerlukan {} isi, tetapi diberi {}",
-                    param.len(),
-                    isi.len()
-                );
-                (pesan, format!("bentuknya {contoh}"))
-            };
-            self.galat(span, pesan, "E0407", Some(saran));
-            return Ty::Galat;
+            return self.salah_isian(&nama, &param.join(", "), param.len(), isi.len(), span);
         }
         if let Some(Tipe::Alias(k)) = ruang.isi[t].tipe.get(&asli) {
             if let Some((_, rujuk)) = &mut self.alias_ini {
@@ -1287,6 +1335,7 @@ impl<'a> Penyelesai<'a> {
             }
             Stmt::UntukIsi {
                 nama,
+                kedua,
                 wadah,
                 invarian,
                 badan,
@@ -1296,7 +1345,12 @@ impl<'a> Penyelesai<'a> {
                 for i in invarian {
                     self.ekspresi(i);
                 }
+                let awal = self.urut_lokal.len();
+                if let Some(n) = kedua {
+                    self.kenalkan(n);
+                }
                 self.badan_loop(nama, &mut [], badan);
+                self.tutup(awal);
             }
             Stmt::Tegas { kond, pesan, .. } => {
                 self.ekspresi(kond);
@@ -1376,8 +1430,18 @@ impl<'a> Penyelesai<'a> {
                     if self.ada_lokal(nama) {
                         *lokal = Some(nama.as_str().into());
                     }
-                    if lokal.is_none() || self.fungsi_dikenal(nama) {
-                        self.fungsi(nama, span);
+                    let wadah = match nama.as_str() {
+                        "peta" => Some(PETA_BARU),
+                        "himpunan" => Some(HIMPUNAN_BARU),
+                        _ => None,
+                    };
+                    match wadah.filter(|_| args.is_empty()) {
+                        // Fungsi buatan sendiri yang bernama sama didahulukan.
+                        Some(baru) if !self.fungsi_dikenal(nama) => *nama = baru.into(),
+                        _ if lokal.is_none() || self.fungsi_dikenal(nama) => {
+                            self.fungsi(nama, span)
+                        }
+                        _ => {}
                     }
                 }
             }

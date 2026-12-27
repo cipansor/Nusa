@@ -112,6 +112,8 @@ fn ganti_sekilas(t: &Ty, nama: &[String], isi: &[Ty]) -> Option<Ty> {
         },
         Ty::Array(d, n) => Ty::Array(dalam(d)?, *n),
         Ty::Daftar(d) => Ty::Daftar(dalam(d)?),
+        Ty::Himpunan(d) => Ty::Himpunan(dalam(d)?),
+        Ty::Peta(k, v) => Ty::Peta(dalam(k)?, dalam(v)?),
         Ty::Terap(d, a) => {
             let a: Option<Vec<Ty>> = a.iter().map(|a| ganti_sekilas(a, nama, isi)).collect();
             Ty::Terap(d.clone(), a?)
@@ -165,6 +167,8 @@ impl Sema {
             Ty::Array(d, n) => Ty::Array(dalam(d), *n),
             Ty::Irisan(d) => Ty::Irisan(dalam(d)),
             Ty::Daftar(d) => Ty::Daftar(dalam(d)),
+            Ty::Himpunan(d) => Ty::Himpunan(dalam(d)),
+            Ty::Peta(k, v) => Ty::Peta(dalam(k), dalam(v)),
             Ty::Ref { ubah, dalam: d } => Ty::Ref {
                 ubah: *ubah,
                 dalam: dalam(d),
@@ -837,8 +841,12 @@ impl Pemeriksa<'_> {
             (Ty::Irisan(a), Ty::Irisan(b) | Ty::Array(b, _))
             | (Ty::Array(a, _), Ty::Array(b, _))
             | (Ty::Daftar(a), Ty::Daftar(b))
+            | (Ty::Himpunan(a), Ty::Himpunan(b))
             | (Ty::Ref { dalam: a, .. }, Ty::Ref { dalam: b, .. }) => {
                 self.cocokkan(a, b, nama, isi)
+            }
+            (Ty::Peta(ka, va), Ty::Peta(kb, vb)) => {
+                self.cocokkan(ka, kb, nama, isi) && self.cocokkan(va, vb, nama, isi)
             }
             (Ty::Fungsi(a), Ty::Fungsi(b)) if a.params.len() == b.params.len() => {
                 let isi_a = a.params.iter().chain([&a.hasil]);
@@ -870,16 +878,14 @@ impl Pemeriksa<'_> {
             }
             // Tidak ada yang dapat dipelajari dari `daftar()`; bila tidak
             // tertolong argumen lain, `simpulkan` yang melaporkannya.
-            None if matches!(&a.kind, ExprKind::Panggil { nama, args, .. } if nama == "daftar" && args.is_empty()) => {
-                Ty::Galat
-            }
+            None if a.wadah_kosong() => Ty::Galat,
             None => match self.eks(a, None) {
                 t if matches!(pola, Ty::Ref { .. } | Ty::Irisan(_)) => t,
                 t => self.sebagai_nilai(a, t),
             },
         };
         let nama = std::mem::take(&mut tk.nama);
-        let kosong = matches!(&a.kind, ExprKind::Panggil { nama, .. } if nama == "daftar");
+        let kosong = a.wadah_kosong();
         tk.meleset |= !self.cocokkan(pola, &t, &nama, &mut tk.isi) && !kosong;
         tk.nama = nama;
         let isi = tk.sejauh_ini();

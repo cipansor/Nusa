@@ -1,4 +1,4 @@
-//! Perbandingan: kesetaraan struktural (struk, larik, irisan, daftar, teks)
+//! Perbandingan: kesetaraan struktural (struk, larik, irisan, wadah, teks)
 //! dan urutan bilangan/teks.
 
 use super::*;
@@ -83,6 +83,10 @@ impl<'a> Codegen<'a> {
                     false => self.sama_urutan(&px, &lx, &py, &ly, d),
                 }
             }
+            Ty::Peta(..) | Ty::Himpunan(_) => match peta::isi_peta(ty) {
+                Some(isi) => self.sama_peta(x, y, &isi),
+                None => "true".into(),
+            },
             _ => {
                 let t = if *ty == Ty::Log {
                     "i1".to_string()
@@ -101,19 +105,8 @@ impl<'a> Codegen<'a> {
     /// Di dalam perbandingan lain hasilnya baru diketahui kemudian; `true`
     /// berarti belum ada yang berbeda.
     pub(super) fn sama_isi(&mut self, px: &str, lx: &str, py: &str, ly: &str, el: &Ty) -> String {
-        let nama = format!("@nusa.sama_isi.{}", Self::mangle(el));
+        let nama = self.fungsi_sama_isi(el);
         let et = self.llty(el);
-        self.fungsi_bantu(&nama, &format!("i32 {}(i8* %x, i8* %y)", nama), |g| {
-            let [x, y] = ["%x", "%y"].map(|p| {
-                let a = g.tmp();
-                g.emit(&format!("{} = bitcast i8* {} to {}*", a, p, et));
-                g.lihat(&a, el)
-            });
-            let sama = g.sama_nilai(&x, &y, el);
-            let r = g.tmp();
-            g.emit(&format!("{} = zext i1 {} to i32", r, sama));
-            g.emit(&format!("ret i32 {}", r));
-        });
         let n = self.ukuran_konst(el);
         let [x, y] = [px, py].map(|p| {
             let a = self.tmp();
@@ -127,6 +120,24 @@ impl<'a> Codegen<'a> {
         ));
         self.emit(&format!("{} = icmp ne i32 {}, 0", c, r));
         c
+    }
+
+    /// `i32 f(i8* x, i8* y)`: nilai bertipe `el` di kedua alamat itu sama.
+    pub(super) fn fungsi_sama_isi(&mut self, el: &Ty) -> String {
+        let nama = format!("@nusa.sama_isi.{}", Self::mangle(el));
+        let et = self.llty(el);
+        self.fungsi_bantu(&nama, &format!("i32 {}(i8* %x, i8* %y)", nama), |g| {
+            let [x, y] = ["%x", "%y"].map(|p| {
+                let a = g.tmp();
+                g.emit(&format!("{} = bitcast i8* {} to {}*", a, p, et));
+                g.lihat(&a, el)
+            });
+            let sama = g.sama_nilai(&x, &y, el);
+            let r = g.tmp();
+            g.emit(&format!("{} = zext i1 {} to i32", r, sama));
+            g.emit(&format!("ret i32 {}", r));
+        });
+        nama
     }
 
     /// `@nusa.sama.<Struk>`: kesetaraan per medan, satu fungsi per struk.
@@ -222,10 +233,9 @@ impl<'a> Codegen<'a> {
         let y = self.ekspresi_lihat(b);
         self.ctx.jangan_pindah -= 1;
         let ty = x.ty.clone();
-        let struktural = matches!(
-            ty,
-            Ty::Ref { .. } | Ty::Array(..) | Ty::Irisan(_) | Ty::Daftar(_)
-        ) || matches!(&ty, Ty::Nama(n) if self.sema.enumerasi.get(n).is_none_or(|e| e.bermuatan));
+        let struktural = ty.wadah()
+            || matches!(ty, Ty::Ref { .. } | Ty::Array(..) | Ty::Irisan(_))
+            || matches!(&ty, Ty::Nama(n) if self.sema.enumerasi.get(n).is_none_or(|e| e.bermuatan));
         if struktural && matches!(op, BinOp::Sama | BinOp::TidakSama) {
             let mut r = self.sama_nilai(&x.reg, &y.reg, &ty);
             if op == BinOp::TidakSama {

@@ -14,6 +14,7 @@
 
 use super::kode::*;
 use super::nilai::*;
+use super::peta::{Peta, Tabel};
 use super::sajian::{self, Keluaran};
 use super::sistem::Luar;
 use crate::analisis::{Ikatan, Sema};
@@ -27,6 +28,7 @@ mod ekspresi;
 mod fungsi;
 mod panggilan;
 mod pernyataan;
+mod peta;
 mod pustaka;
 mod sistem;
 mod tempat;
@@ -287,6 +289,7 @@ impl<'a> Mesin<'a> {
             8 => "masukan habis",
             9 => "masukan tidak bisa dibaca",
             10 => "satu baris masukan lebih dari 1 GiB",
+            11 => "kunci tidak ada di peta",
             _ => "pelanggaran runtime",
         };
         galat(format!("{}{}", pesan, self.pada(baris)))
@@ -553,6 +556,7 @@ impl<'a> Mesin<'a> {
                     .collect();
                 format!("[{}]", bagian?.join(", "))
             }
+            (Nilai::Peta(p), t) => self.sajian_peta(p, t, sarang)?,
             (
                 Nilai::Varian {
                     nama,
@@ -604,6 +608,7 @@ fn bertingkat(v: &Nilai) -> bool {
         Nilai::Varian { muatan, .. } => muatan.is_some(),
         Nilai::Struk { .. } => true,
         Nilai::Larik(d) | Nilai::Daftar(d) => d.try_borrow().is_ok_and(|d| !d.is_empty()),
+        Nilai::Peta(p) => p.tabel.try_borrow().is_ok_and(|t| t.panjang() > 0),
         _ => false,
     }
 }

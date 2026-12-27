@@ -12,6 +12,7 @@
 mod kode;
 mod mesin;
 mod nilai;
+mod peta;
 mod sajian;
 mod sistem;
 mod teks;

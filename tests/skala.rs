@@ -1821,3 +1821,158 @@ lemma l(p: &P) jamin c(&c(p)) == p {{ cocok p {{ kasus Cabang(a, _, b) {{\n{}}} 
         eprintln!("{nama}: {lama:?} {akhir}");
     }
 }
+
+/// Setiap operasi `Peta` dan `Himpunan` rata-rata tetap biayanya: juga bila
+/// isinya selalu diambil dari depan, dari belakang, atau hampir kosong, dan
+/// bila kuncinya berpola.
+#[test]
+fn peta_linear_saat_jalan() {
+    let isi = r#"
+struk Berat { nama: teks, isi: [bil; 200] }
+fungsi jumlah(p: &Peta<bil, bil>) -> bil { ubah n = 0; untuk k, v dalam p { n += k + v } kembali n }
+fungsi utama() {
+    tetap n = 200000
+    ubah p: Peta<bil, bil> = peta()
+    // Kunci berpola: deretan, kelipatan 2^40, dan negatif.
+    untuk i dalam 0..n { p[i] = i; p[(i + 1) << 40] = i; p[-i - 1] = i }
+    cetak(panjang(p))
+    untuk i dalam 0..n { p.hapus((i + 1) << 40); p.hapus(-i - 1) }
+    // Ambil dan buang isi pertama, lalu tambahkan lagi di belakang.
+    untuk i dalam 0..n { untuk k, v dalam p { tegas k == i dan v == i; henti } p.hapus(i); p[i] = i }
+    // Buang dari belakang sambil melihat isi pertama.
+    untuk i dalam 1..n { p.hapus(n - i); untuk k dalam p { tegas k == 0; henti } }
+    // Hampir kosong, di dalam tabel yang besar.
+    untuk i dalam 0..n { tegas jumlah(&p) == 0 }
+    cetak(panjang(p), p == p)
+    // Antrean yang panjangnya tetap.
+    ubah h: Himpunan<teks> = himpunan()
+    untuk i dalam 0..n { h.tambah("kunci yang awalannya sama panjang {i}"); jika i >= 8 { h.hapus("kunci yang awalannya sama panjang {i - 8}") } }
+    cetak(panjang(h))
+    // Nilai besar dipinjam dan dibaca satu medan, tidak disalin.
+    ubah b: Peta<bil, Berat> = peta()
+    untuk i dalam 0..100 { b[i] = Berat { nama: "b{i}", isi: [i; 200] } }
+    ubah m = 0
+    untuk i dalam 0..n { m += b[i % 100].isi[i % 200]; b[i % 100].isi[0] += 1; untuk _, x dalam b { m += x.isi[1]; henti } }
+    cetak(m)
+    // Peta di dalam peta, dipindahkan keluar masuk utuh.
+    ubah g: Peta<bil, Peta<bil, bil>> = peta()
+    untuk i dalam 0..n { p[i] = 1 }
+    g[0] = p
+    untuk i dalam 0..n { tetap x = g.keluarkan(i); g[i + 1] = x; g[i + 1][i] += 1 }
+    cetak(panjang(g), panjang(g[n]), jumlah(&g[n]) - n * (n - 1) / 2)
+}
+"#;
+    let f = tulis("peta.ns", isi);
+    for perintah in ["jalan", "jalankan"] {
+        let (o, t) = jalankan_terukur(&[perintah, f.to_str().unwrap()]);
+        if perintah == "jalankan" && galat(&o).contains("butuh `llc` atau `clang`") {
+            eprintln!("biner dilewati: {}", galat(&o));
+            continue;
+        }
+        let keluar = String::from_utf8_lossy(&o.stdout);
+        let harap = "600000\n1benar\n8\n10899000\n1200000400000\n";
+        assert_eq!(keluar, harap, "{perintah}: {}", galat(&o));
+        assert!(t < BATAS, "{perintah}: {t:?}");
+        eprintln!("{perintah}: {t:?}");
+    }
+}
+
+/// Ribuan peta, tipe kunci yang bertingkat, dan ribuan kesalahan: setiap
+/// tahap sebanding dengan ukuran program.
+#[test]
+fn peta_linear_di_semua_tahap() {
+    let deret = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    // Tiap lapis memuat lapis sebelumnya dua kali; hanya muatan paling dalam
+    // yang menentukan boleh tidaknya menjadi kunci.
+    let lapis = |dasar: &str| {
+        format!(
+            "enumerasi E0 {{ A, B({dasar}) }}\n{}",
+            deret(300, &|i| format!(
+                "enumerasi E{} {{ A, B(E{i}), C(E{i}, bil) }}\n",
+                i + 1
+            )),
+        )
+    };
+    let kasus = [
+        (
+            "banyak",
+            format!(
+                "fungsi utama() {{ ubah p: Peta<bil, bil> = peta()\n{}cetak(panjang(p), p[7]) }}\n",
+                deret(5_000, &|i| format!("p[{i}] = {i}; p[{i}] += 1\n")),
+            ),
+            "50008\n",
+        ),
+        (
+            "banyak_tipe",
+            format!(
+                "{}fungsi utama() {{ ubah n = 0\n{}cetak(n) }}\n",
+                deret(800, &|i| format!("struk K{i} {{ x: bil, s: teks }}\n")),
+                deret(800, &|i| format!(
+                    "jika benar {{ ubah p: Peta<K{i}, K{i}> = peta(); tetap k = K{i} {{ x: {i}, s: \"a\" }}; p[k] = k; untuk a, b dalam p {{ n += a.x + b.x }} }}\n"
+                )),
+            ),
+            "639200\n",
+        ),
+        (
+            "pinjam",
+            format!(
+                "fungsi utama() {{ ubah p: Peta<bil, Daftar<bil>> = peta(); p[1] = daftar()\n{}cetak(panjang(p[1])) }}\n",
+                deret(3_000, &|i| format!(
+                    "p[1].tambah({i}); untuk k, v dalam p {{ jika k > panjang(v) {{ cetak(k) }} }}\n"
+                )),
+            ),
+            "3000\n",
+        ),
+        (
+            "bersarang",
+            format!(
+                "fungsi utama() {{ ubah n = 0; ubah h: Himpunan<bil> = himpunan(); h.tambah(1)\n{}n += 1\n{}cetak(n) }}\n",
+                deret(60, &|i| format!("untuk k{i} dalam h {{ n += k{i}\n")),
+                deret(60, &|_| "}\n".into()),
+            ),
+            "61\n",
+        ),
+    ];
+    for (nama, isi, harap) in kasus {
+        let f = tulis(&format!("peta_{nama}.ns"), &isi);
+        for perintah in ["periksa", "ir", "jalan", "jalankan"] {
+            let (o, t) = jalankan_terukur(&[perintah, f.to_str().unwrap()]);
+            if perintah == "jalankan" && galat(&o).contains("butuh `llc` atau `clang`") {
+                continue;
+            }
+            assert!(o.status.success(), "{nama}: {}", galat(&o));
+            assert!(t < BATAS, "{nama} {perintah}: {t:?}");
+            eprintln!("{nama} {perintah}: {t:?}");
+            if perintah.starts_with("jalan") {
+                assert_eq!(String::from_utf8_lossy(&o.stdout), harap, "{nama}");
+            }
+        }
+    }
+    for (nama, isi, kode) in [
+        (
+            "kunci_bertingkat",
+            format!(
+                "{}fungsi utama() {{\n{}}}\n",
+                lapis("pecah"),
+                deret(300, &|i| format!(
+                    "ubah p{i}: Himpunan<E{i}> = himpunan()\n"
+                )),
+            ),
+            "E0203",
+        ),
+        (
+            "kunci_salah",
+            format!(
+                "fungsi utama() {{ ubah p: Peta<teks, bil> = peta()\n{}}}\n",
+                deret(20_000, &|i| format!("p[{i}] = 1\n")),
+            ),
+            "E0420",
+        ),
+    ] {
+        let f = tulis(&format!("peta_{nama}.ns"), &isi);
+        let (o, t) = jalankan_terukur(&["periksa", f.to_str().unwrap()]);
+        assert!(galat(&o).contains(kode), "{nama}: {}", galat(&o));
+        assert!(t < BATAS, "{nama}: {t:?}");
+        eprintln!("{nama}: {t:?}");
+    }
+}

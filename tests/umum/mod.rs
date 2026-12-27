@@ -12,6 +12,7 @@
 
 pub mod fungsi;
 pub mod generik;
+mod peta;
 mod rekursif;
 
 /// xorshift64*: deterministik dan cukup untuk pengujian.
@@ -429,6 +430,7 @@ fn berpenanda(r: &mut Acak, generik: bool) -> String {
     g.keluar.push_str(PEMBANTU_LEMMA);
     g.keluar.push_str(PEMBANTU_HARTA);
     g.pembantu_rekursif();
+    g.pembantu_peta();
     g.pembantu_fungsi();
     g.keluar.push_str(
         "fungsi tumbuh(l: &ubah Daftar<Titik>) -> bil {\n    untuk i dalam 0..9 { tambah(l, l[0]) }\n    kembali 1\n}\n\n",
@@ -2180,8 +2182,10 @@ impl Generator<'_> {
         if self.generik && self.r.peluang(12) {
             return self.stmt_generik(d);
         }
-        match self.r.bawah(53) {
+        match self.r.bawah(57) {
             50 | 51 => self.nilai_fungsi(),
+            53 | 54 => self.peta(d),
+            55 | 56 => self.catatan(),
             41..=43 if d < 3 => self.nilai_dipinjam(d),
             45 | 46 => self.pohon(),
             47 | 48 => self.dahan(),

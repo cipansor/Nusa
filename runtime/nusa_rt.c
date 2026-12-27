@@ -1,10 +1,11 @@
-/* Runtime Nusa: pemeriksaan runtime, pencetakan, masukan, berkas, teks, dan
- * Daftar. */
+/* Runtime Nusa: pemeriksaan runtime, pencetakan, masukan, berkas, teks,
+ * Daftar, dan Peta. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <errno.h>
+#include <time.h>
 #if defined(__unix__) || defined(__APPLE__)
 #define NUSA_POSIX 1
 #include <fcntl.h>
@@ -31,6 +32,8 @@
 #define NUSA_MASUKAN_HABIS 8
 #define NUSA_MASUKAN_RUSAK 9
 #define NUSA_BARIS_PANJANG 10
+/* `p[k]` dan `p.keluarkan(k)`, diperiksa pembangkit IR. */
+#define NUSA_TANPA_KUNCI 11
 
 /* Letak galat: nomor baris di 22 bit bawah, nomor modul di atasnya. Modul 0
  * adalah berkas utama, yang namanya tidak disebut. */
@@ -57,6 +60,7 @@ _Noreturn void nusa_gagal(int32_t kode, int32_t letak) {
     case NUSA_MASUKAN_HABIS: pesan = "masukan habis"; break;
     case NUSA_MASUKAN_RUSAK: pesan = "masukan tidak bisa dibaca"; break;
     case NUSA_BARIS_PANJANG: pesan = "satu baris masukan lebih dari 1 GiB"; break;
+    case NUSA_TANPA_KUNCI: pesan = "kunci tidak ada di peta"; break;
     default: break;
     }
     /* Keluaran program selalu mendahului pesan galat, seperti penafsir. */
@@ -1245,3 +1249,299 @@ void nusa_cetak_huruf(int8_t v) { putchar((unsigned char)v); putchar('\n'); }
 void nusa_tulis_huruf(int8_t v) { putchar((unsigned char)v); }
 void nusa_cetak_teks(const char *p, int64_t n) { fwrite(p, 1, (size_t)n, stdout); putchar('\n'); }
 void nusa_tulis_teks(const char *p, int64_t n) { fwrite(p, 1, (size_t)n, stdout); }
+
+/* ---- `Peta<K, V>` dan `Himpunan<T>` ----
+ *
+ * Isinya deretan entri `{ hash, kunci, nilai }` menurut urutan ditambahkan,
+ * dan `indeks` memetakan hash ke letaknya. Penunjuk null berarti kosong.
+ *
+ * Bit teratas `hash` entri yang hidup selalu 1. Entri yang dihapus menjadi
+ * lubang sampai tabelnya penuh, dan deretan lubang mencatat panjangnya di
+ * kedua ujungnya, jadi dilewati dalam satu langkah: mengambil lalu menghapus
+ * isi pertama berulang kali tetap linear.
+ *
+ * Aturannya sama dengan penafsir (`src/tafsir/peta.rs`). */
+
+typedef struct {
+    int64_t hidup; /* harus pertama: dibaca langsung oleh kode IR */
+    int64_t terpakai, kap;
+    char *entri;
+    uint64_t *indeks; /* 2 * kap slot; 40 bit letak + 1, selebihnya hash */
+} nusa_peta;
+
+/* Keadaan SipHash-1-3, satu kata 64-bit per putaran. */
+typedef struct { uint64_t v0, v1, v2, v3; } nusa_sip;
+
+/* Seperti apa entri sebuah peta; dibuat pembangkit IR. */
+typedef struct {
+    int64_t langkah;      /* ukuran satu entri */
+    int64_t kunci, nilai; /* letaknya di entri */
+    int64_t ukuran;       /* ukuran kunci */
+    int64_t macam;        /* 1, 4, 8: satu kata; 0: teks; -1: `serap` dan `sama` */
+    void (*serap)(void *kunci, nusa_sip *s);
+    int32_t (*sama)(void *a, void *b);
+} nusa_jenis;
+
+#define NUSA_HIDUP ((uint64_t)1 << 63)
+#define NUSA_LETAK (((uint64_t)1 << 40) - 1)
+#define NUSA_SEBARIS static inline __attribute__((always_inline))
+#define NUSA_PUTAR(x, b) ((x) << (b) | (x) >> (64 - (b)))
+
+/* Kunci hash acak, dipilih sekali per proses: masukan dari luar tidak dapat
+ * disusun supaya semuanya bertabrakan. */
+static uint64_t nusa_acak[2];
+
+static void nusa_siapkan_acak(void) {
+    static int siap;
+    if (siap) return;
+    siap = 1;
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (f) {
+        setvbuf(f, NULL, _IONBF, 0);
+        size_t n = fread(nusa_acak, sizeof nusa_acak, 1, f);
+        fclose(f);
+        if (n == 1) return;
+    }
+    nusa_acak[0] = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&f;
+    nusa_acak[1] = (uint64_t)clock() ^ (uint64_t)(uintptr_t)f ^ (uint64_t)(uintptr_t)&siap << 20;
+}
+
+NUSA_SEBARIS void nusa_sip_putaran(nusa_sip *s) {
+    s->v0 += s->v1, s->v2 += s->v3;
+    s->v1 = NUSA_PUTAR(s->v1, 13) ^ s->v0;
+    s->v3 = NUSA_PUTAR(s->v3, 16) ^ s->v2;
+    s->v0 = NUSA_PUTAR(s->v0, 32);
+    s->v2 += s->v1, s->v0 += s->v3;
+    s->v1 = NUSA_PUTAR(s->v1, 17) ^ s->v2;
+    s->v3 = NUSA_PUTAR(s->v3, 21) ^ s->v0;
+    s->v2 = NUSA_PUTAR(s->v2, 32);
+}
+
+NUSA_SEBARIS void nusa_sip_kata(nusa_sip *s, uint64_t w) {
+    s->v3 ^= w;
+    nusa_sip_putaran(s);
+    s->v0 ^= w;
+}
+
+/* Byte `p[0..n]`; kata terakhirnya memuat panjangnya. */
+NUSA_SEBARIS void nusa_sip_byte(nusa_sip *s, const char *p, int64_t n) {
+    uint64_t w = (uint64_t)n << 56, x = 0;
+    for (; n >= 8; p += 8, n -= 8) {
+        memcpy(&x, p, 8);
+        nusa_sip_kata(s, x);
+    }
+    x = 0;
+    if (n & 4) {
+        uint32_t a, b;
+        memcpy(&a, p, 4);
+        memcpy(&b, p + n - 4, 4);
+        x = (uint64_t)b << (8 * (n - 4)) | a;
+    } else if (n > 0) {
+        x = (uint64_t)(uint8_t)p[0] | (uint64_t)(uint8_t)p[n / 2] << (8 * (n / 2)) |
+            (uint64_t)(uint8_t)p[n - 1] << (8 * (n - 1));
+    }
+    nusa_sip_kata(s, w | x);
+}
+
+/* Bagian kunci bertingkat, dipanggil dari `serap`. */
+void nusa_serap(nusa_sip *s, int64_t w) { nusa_sip_kata(s, (uint64_t)w); }
+
+void nusa_serap_teks(nusa_sip *s, const char *p, int64_t n) {
+    nusa_sip_kata(s, (uint64_t)n);
+    nusa_sip_byte(s, p, n);
+}
+
+NUSA_SEBARIS uint64_t nusa_kata(const void *p, int64_t macam) {
+    uint8_t a;
+    uint32_t b;
+    uint64_t c;
+    switch (macam) {
+    case 1: memcpy(&a, p, 1); return a;
+    case 4: memcpy(&b, p, 4); return b;
+    default: memcpy(&c, p, 8); return c;
+    }
+}
+
+NUSA_SEBARIS uint64_t nusa_cincang(const nusa_jenis *j, const void *k, int64_t macam) {
+    nusa_sip s = {
+        nusa_acak[0] ^ 0x736f6d6570736575u,
+        nusa_acak[1] ^ 0x646f72616e646f6du,
+        nusa_acak[0] ^ 0x6c7967656e657261u,
+        nusa_acak[1] ^ 0x7465646279746573u,
+    };
+    if (macam > 0) {
+        nusa_sip_kata(&s, nusa_kata(k, macam));
+    } else if (macam == 0) {
+        const nusa_teks *t = k;
+        nusa_sip_byte(&s, t->p, t->n);
+    } else {
+        j->serap((void *)k, &s);
+    }
+    s.v2 ^= 0xff;
+    nusa_sip_putaran(&s);
+    nusa_sip_putaran(&s);
+    nusa_sip_putaran(&s);
+    return (s.v0 ^ s.v1 ^ s.v2 ^ s.v3) | NUSA_HIDUP;
+}
+
+NUSA_SEBARIS int nusa_kunci_sama(const nusa_jenis *j, const void *a, const void *b, int64_t macam) {
+    if (macam > 0) return nusa_kata(a, macam) == nusa_kata(b, macam);
+    if (macam < 0) return j->sama((void *)a, (void *)b);
+    const nusa_teks *x = a, *y = b;
+    return nusa_teks_sama(x->p, x->n, y->p, y->n);
+}
+
+/* Entri berkunci `k` yang hash-nya `h`, atau null. */
+NUSA_SEBARIS char *nusa_letak(const nusa_peta *p, const nusa_jenis *j, const void *k, uint64_t h,
+                              int64_t macam) {
+    uint64_t topeng = 2 * (uint64_t)p->kap - 1, potongan = NUSA_PUTAR(h, 20) & ~NUSA_LETAK;
+    for (uint64_t s = h & topeng, isi; (isi = p->indeks[s]) != 0; s = (s + 1) & topeng) {
+        if ((isi & ~NUSA_LETAK) != potongan) continue;
+        char *e = p->entri + (int64_t)((isi & NUSA_LETAK) - 1) * j->langkah;
+        if (nusa_kata(e, 8) == h && nusa_kunci_sama(j, e + j->kunci, k, macam)) return e;
+    }
+    return NULL;
+}
+
+/* Jalankan `f` yang disisipkan dengan `macam` tetap, supaya jalur kunci yang
+ * lazim tidak bercabang per langkah. */
+#define NUSA_MENURUT_MACAM(j, f)        \
+    switch ((j)->macam) {               \
+    case 0: return f(0);                \
+    case 1: return f(1);                \
+    case 4: return f(4);                \
+    case 8: return f(8);                \
+    default: return f(-1);              \
+    }
+
+void *nusa_peta_cari(const nusa_peta *p, const nusa_jenis *j, const void *k) {
+    if (!p || p->hidup == 0) return NULL;
+#define NUSA_CARI(m) nusa_letak(p, j, k, nusa_cincang(j, k, m), m)
+    NUSA_MENURUT_MACAM(j, NUSA_CARI)
+}
+
+static void nusa_tautkan(nusa_peta *p, uint64_t h, int64_t i) {
+    uint64_t topeng = 2 * (uint64_t)p->kap - 1, s = h & topeng;
+    while (p->indeks[s]) s = (s + 1) & topeng;
+    p->indeks[s] = (NUSA_PUTAR(h, 20) & ~NUSA_LETAK) | ((uint64_t)i + 1);
+}
+
+/* Beri tempat untuk satu entri lagi: buang lubangnya bila cukup banyak, atau
+ * lipat duakan tabelnya. Biayanya terbagi ke kap/4 penambahan atau lebih. */
+static void nusa_peta_sediakan(nusa_peta *p, const nusa_jenis *j) {
+    int64_t u = j->langkah;
+    if (p->hidup < p->terpakai) {
+        char *ke = p->entri;
+        for (int64_t i = 0; i < p->terpakai; i++) {
+            char *dari = p->entri + i * u;
+            if (!(nusa_kata(dari, 8) & NUSA_HIDUP)) continue;
+            if (ke != dari) memcpy(ke, dari, (size_t)u);
+            ke += u;
+        }
+        p->terpakai = p->hidup;
+    }
+    if (p->hidup >= p->kap / 4 * 3) {
+        int64_t baru = p->kap ? p->kap * 2 : 4, byte;
+        if (baru > (int64_t)(NUSA_LETAK / 2) || __builtin_mul_overflow(baru, u, &byte) ||
+            (uint64_t)byte > SIZE_MAX || (uint64_t)baru > SIZE_MAX / (2 * sizeof *p->indeks))
+            nusa_gagal(NUSA_MEMORI_HABIS, 0);
+        char *entri = realloc(p->entri, (size_t)byte);
+        if (!entri) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+        p->entri = entri;
+        free(p->indeks);
+        p->indeks = malloc((size_t)baru * 2 * sizeof *p->indeks);
+        if (!p->indeks) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+        p->kap = baru;
+    }
+    memset(p->indeks, 0, (size_t)p->kap * 2 * sizeof *p->indeks);
+    for (int64_t i = 0; i < p->terpakai; i++) nusa_tautkan(p, nusa_kata(p->entri + i * u, 8), i);
+}
+
+NUSA_SEBARIS int32_t nusa_masuk(nusa_peta *p, const nusa_jenis *j, const void *k, char **entri,
+                                int64_t macam) {
+    uint64_t h = nusa_cincang(j, k, macam);
+    if (p->hidup > 0 && (*entri = nusa_letak(p, j, k, h, macam)) != NULL) return 0;
+    if (p->terpakai == p->kap) nusa_peta_sediakan(p, j);
+    int64_t i = p->terpakai++;
+    char *e = *entri = p->entri + i * j->langkah;
+    memcpy(e, &h, 8);
+    memcpy(e + j->kunci, k, (size_t)(macam > 0 ? macam : j->ukuran));
+    p->hidup++;
+    nusa_tautkan(p, h, i);
+    return 1;
+}
+
+/* Entri untuk kunci `k`. Bila baru ditambahkan (hasilnya 1), nilainya belum
+ * diisi. */
+int32_t nusa_peta_masuk(nusa_peta **pp, const nusa_jenis *j, const void *k, char **entri) {
+    nusa_peta *p = *pp;
+    if (!p) {
+        nusa_siapkan_acak();
+        p = *pp = calloc(1, sizeof *p);
+        if (!p) nusa_gagal(NUSA_MEMORI_HABIS, 0);
+    }
+#define NUSA_MASUK(m) nusa_masuk(p, j, k, entri, m)
+    NUSA_MENURUT_MACAM(j, NUSA_MASUK)
+}
+
+/* Jadikan entri berkunci `k` lubang. Isinya masih dapat dibaca pemanggil
+ * sampai ada kunci yang ditambahkan; null bila kuncinya tidak ada. */
+void *nusa_peta_hapus(nusa_peta *p, const nusa_jenis *j, const void *k) {
+    char *e = nusa_peta_cari(p, j, k);
+    if (!e) return NULL;
+    uint64_t kiri = 0, kanan = 0, h;
+    if (e > p->entri) {
+        h = nusa_kata(e - j->langkah, 8);
+        if (!(h & NUSA_HIDUP)) kiri = h;
+    }
+    if (e + j->langkah < p->entri + p->terpakai * j->langkah) {
+        h = nusa_kata(e + j->langkah, 8);
+        if (!(h & NUSA_HIDUP)) kanan = h;
+    }
+    h = kiri + kanan + 1;
+    memcpy(e, &h, 8);
+    memcpy(e - (int64_t)kiri * j->langkah, &h, 8);
+    memcpy(e + (int64_t)kanan * j->langkah, &h, 8);
+    p->hidup--;
+    return e;
+}
+
+/* Entri hidup sesudah `e` (null: yang pertama), atau null bila habis. */
+void *nusa_peta_maju(const nusa_peta *p, int64_t langkah, char *e) {
+    if (!p) return NULL;
+    char *akhir = p->entri + p->terpakai * langkah;
+    e = e ? e + langkah : p->entri;
+    if (e < akhir) {
+        uint64_t h = nusa_kata(e, 8);
+        if (!(h & NUSA_HIDUP)) e += (int64_t)h * langkah;
+    }
+    return e < akhir ? e : NULL;
+}
+
+/* Isinya sama, dalam urutan apa pun? `sama` membandingkan nilainya (null untuk
+ * `Himpunan`). */
+int32_t nusa_peta_sama(const nusa_peta *a, const nusa_peta *b, const nusa_jenis *j,
+                       int32_t (*sama)(void *, void *)) {
+    int64_t n = a ? a->hidup : 0;
+    if (n != (b ? b->hidup : 0)) return 0;
+    if (n == 0) return 1;
+    for (char *e = NULL; (e = nusa_peta_maju(a, j->langkah, e)) != NULL;) {
+        char *f = nusa_letak(b, j, e + j->kunci, nusa_kata(e, 8), j->macam);
+        if (!f) return 0;
+        if (sama && !nusa_sama_isi(e + j->nilai, 1, f + j->nilai, 1, 0, sama)) return 0;
+    }
+    return 1;
+}
+
+/* `lepas` (boleh null) melepas isi satu entri, dan melewati lubang. */
+void nusa_peta_lepas(nusa_peta *p, int64_t langkah, void (*lepas)(void *)) {
+    if (!p) return;
+    char *entri = p->entri;
+    int64_t n = p->terpakai;
+    free(p->indeks);
+    free(p);
+    if (lepas)
+        nusa_lepas_isi(entri, n, langkah, lepas);
+    else
+        free(entri);
+}

@@ -123,7 +123,7 @@ impl Penulis<'_> {
                     );
                     if metode_mengubah(kanonik) {
                         self.catat(a, false, l);
-                    } else if matches!(kanonik, "panjang" | "ambil") {
+                    } else if matches!(kanonik, "panjang" | "ambil" | "punya") {
                         dilihat.insert(a.id);
                     }
                 }
@@ -211,6 +211,9 @@ impl Penulis<'_> {
                 Stmt::UntukRentang { nama, .. } | Stmt::UntukIsi { nama, .. } => {
                     let mut dalam = l.clone();
                     dalam.insert(nama.clone(), Lokal::Sendiri);
+                    if let Stmt::UntukIsi { kedua: Some(k), .. } = s {
+                        dalam.insert(k.clone(), Lokal::Sendiri);
+                    }
                     dalam
                 }
                 _ => l.clone(),

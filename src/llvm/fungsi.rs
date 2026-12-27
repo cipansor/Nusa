@@ -377,6 +377,8 @@ impl<'a> Codegen<'a> {
                 | Ty::Teks
                 | Ty::Fungsi(_)
                 | Ty::Daftar(_)
+                | Ty::Peta(..)
+                | Ty::Himpunan(_)
         );
         // Agregat besar dikirim tanpa cuplikan bila tidak ada yang dapat
         // mengubah atau membuang aslinya sebelum fungsi selesai (`f(d[0], d)`
