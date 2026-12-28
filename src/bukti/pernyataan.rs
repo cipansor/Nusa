@@ -12,7 +12,7 @@ const DIPERTAHANKAN: &str = "invarian dipertahankan oleh badan loop";
 impl<'a> Vc<'a> {
     pub(super) fn blok(&mut self, b: &'a Block, j: &mut Jalur) {
         if let Some(n) = self.isi_blok(b, j) {
-            j.env.insert(NILAI_CABANG.into(), n);
+            j.env.setel(NILAI_CABANG.into(), n);
         }
     }
 
@@ -69,7 +69,7 @@ impl<'a> Vc<'a> {
         isi(self, j);
         self.dipinjam_ubah = dipinjam;
         let nilai = j.env.get(NILAI_CABANG).cloned();
-        j.env.remove(NILAI_CABANG);
+        j.env.hapus(NILAI_CABANG);
         match nilai {
             Some(n) if j.hidup => {
                 // Nilai antara tidak berarti apa-apa di contoh penyangkal.
@@ -93,20 +93,27 @@ impl<'a> Vc<'a> {
             Stmt::Ikat {
                 nama, nilai, ty, ..
             } => {
+                if let ExprKind::Alamat { ubah: true, dasar } = &nilai.kind {
+                    if let (_, Some(asal)) = self.telusuri(dasar, j) {
+                        if self.ikat_pinjaman(nama, asal, j) {
+                            return;
+                        }
+                    }
+                    let n = Nl::baru("0", self.tipe(nilai));
+                    return self.deklarasikan(nama, n, j);
+                }
                 let mut n = self.eks(nilai, j);
                 if let Some(t) = ty {
                     n = n.bertipe(t);
                 }
                 let n = self.simpan_atomik(nama, n);
-                self.deklarasikan(nama.clone(), n, j);
+                self.deklarasikan(nama, n, j);
             }
-            // `r = v` lewat pinjaman: isi pemiliknya sudah dilupakan saat
-            // dipinjam, dan `r` sendiri tetap pinjaman yang sama.
             Stmt::Tugas { target, nilai, .. } => {
                 // Urutan jalannya: nilai, indeks, baru wadahnya.
                 let v = self.eks(nilai, j);
                 if let ExprKind::Indeks { dasar, indeks } = &target.kind {
-                    if lihat(&self.tipe(dasar)).berkunci().is_some() {
+                    if isi_param(&self.tipe(dasar)).berkunci().is_some() {
                         // Isi peta tidak dilacak, dan kunci barunya selalu
                         // boleh ditambahkan.
                         self.telusuri(dasar, j);
@@ -393,14 +400,14 @@ impl<'a> Vc<'a> {
             false => Self::term_tertanda(b),
         };
         let batas = self.definisi(&format!("{nama}_batas"), &Ty::Bil, batas);
-        let luar = j.env.get(nama).cloned();
         let indeks =
             |term: String, rentang: Option<Rentang>| Nl::baru(term, Ty::Bil).berentang(rentang);
         let mut masuk = j.clone();
         let rentang_awal = (a.ty == Ty::Bil).then(|| a.batas()).flatten();
         let i = indeks(awal.clone(), rentang_awal.or(Some(TAK_BERBATAS)));
-        masuk.env.insert(nama.into(), i);
-        self.periksa_invarian(invarian, MASUK, &masuk);
+        self.di_lingkup(vec![(nama.into(), i)], &mut masuk, |vc, j| {
+            vc.periksa_invarian(invarian, MASUK, j)
+        });
 
         let mut keluar = j.clone();
         self.havok_diubah(&mut keluar, &Diubah::oleh_blok(self.sema, badan));
@@ -413,16 +420,16 @@ impl<'a> Vc<'a> {
             vc.anggap_invarian(invarian, j);
             vc.blok(badan, j);
             let i = indeks(format!("(+ {kini} 1)"), Some(TAK_BERBATAS));
-            j.env.insert(nama.into(), i);
+            j.env.ubah(nama, i);
             vc.periksa_invarian(invarian, DIPERTAHANKAN, j);
         });
 
         let akhir = format!("(ite (<= {awal} {batas}) {batas} {awal})");
         let akhir = self.definisi(&format!("{nama}_akhir"), &Ty::Bil, akhir);
         let i = indeks(akhir, Some(TAK_BERBATAS));
-        keluar.env.insert(nama.into(), i);
-        self.anggap_invarian(invarian, &mut keluar);
-        pulihkan(&mut keluar.env, vec![(nama.into(), luar)]);
+        self.di_lingkup(vec![(nama.into(), i)], &mut keluar, |vc, j| {
+            vc.anggap_invarian(invarian, j)
+        });
         *j = keluar;
     }
 
@@ -447,14 +454,15 @@ impl<'a> Vc<'a> {
             (true, true) => {
                 let mut env = a.env.clone();
                 let mut panjang_pc = Vec::new();
-                for nama in Peta::beda(&a.env, &b.env) {
-                    let (Some(na), Some(nb)) = (a.env.get(&nama), b.env.get(&nama)) else {
+                for kunci in Env::beda(&a.env, &b.env) {
+                    let (Some(na), Some(nb)) = (a.env.isi(&kunci), b.env.isi(&kunci)) else {
                         // Hanya di `a`: sudah ada di `env`. Hanya di `b`:
                         // binding lokal cabang itu, tidak terlihat di luar.
                         continue;
                     };
-                    let nl = self.gabung_nilai(&nama, k, na, nb, &mut panjang_pc);
-                    env.insert(nama, nl);
+                    let nama = nama_kunci(&kunci);
+                    let nl = self.gabung_nilai(nama, k, na, nb, &mut panjang_pc);
+                    env.setel(kunci, nl);
                 }
                 // asal /\ ((k /\ jalur a) \/ (~k /\ jalur b)): penjaga tiap
                 // cabang sudah memuat seluruh kondisinya sampai akar.

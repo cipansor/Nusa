@@ -132,14 +132,16 @@ impl<'a> Vc<'a> {
     pub(super) fn keadaan_awal(&mut self) -> Jalur {
         let f = self.fungsi;
         let mut j = Jalur {
-            env: Env::new(),
+            env: Env::default(),
             pc: Pc::default(),
             hidup: true,
         };
         for p in &f.params {
-            let nilai = self.sembarang(&p.nama, lihat(&p.ty), &mut j);
-            self.params.push(nilai.clone());
-            j.env.insert(p.nama.clone(), nilai);
+            let nilai = self.sembarang(&p.nama, isi_param(&p.ty), &mut j);
+            if matches!(p.ty, Ty::Ref { ubah: true, .. }) {
+                self.lama.insert(p.nama.clone(), nilai.clone());
+            }
+            j.env.setel(p.nama.clone(), nilai);
         }
         let lama_spek = self.spek_mulai();
         for e in &f.perlu {

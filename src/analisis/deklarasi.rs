@@ -302,6 +302,17 @@ impl Sema {
                         "E0203",
                     );
                 }
+                if f.lemma && matches!(ty, Ty::Ref { ubah: true, .. }) {
+                    self.galat(
+                        berkas,
+                        p.span,
+                        format!(
+                            "lemma tidak dapat menerima `{}`: lemma dibuktikan, tidak dijalankan, jadi tidak dapat mengubah apa pun",
+                            ty.sebutan()
+                        ),
+                        "E0423",
+                    );
+                }
                 if f.params[..i].iter().any(|q| q.nama == p.nama) {
                     self.galat(
                         berkas,

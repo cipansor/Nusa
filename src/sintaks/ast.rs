@@ -229,6 +229,10 @@ pub fn wadah_kosong(nama: &str) -> bool {
 pub const PETA_BARU: &str = "peta()";
 pub const HIMPUNAN_BARU: &str = "himpunan()";
 
+/// `lama(x)` bawaan: isi parameter `&ubah x` saat fungsinya dipanggil. Seperti
+/// `peta()`, fungsi buatan sendiri yang bernama sama didahulukan.
+pub const LAMA: &str = "lama()";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
     Tambah,

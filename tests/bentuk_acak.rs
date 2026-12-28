@@ -4,6 +4,10 @@
 //! * [`keadaan_nyata_tidak_dinyatakan_mustahil`]: program acak dijalankan
 //!   sampai sebuah titik dan semua variabelnya dicatat. Verifier tidak boleh
 //!   membuktikan bahwa keadaan itu mustahil.
+//! * [`kontrak_ubah_sesuai_dengan_jalannya`]: fungsi acak berparameter `&ubah`
+//!   dijalankan, dan isi parameternya sebelum dan sesudahnya dicatat. Verifier
+//!   tidak boleh membuktikan bahwa perubahan itu mustahil, baik di fungsinya
+//!   maupun di pemanggilnya.
 //! * [`klaim_terbukti_berlaku_untuk_setiap_masukan`]: fungsi dan lemma acak
 //!   atas struk dan pohon dengan klaim yang hampir benar. Yang dinyatakan
 //!   terbukti dijalankan atas ribuan masukan.
@@ -187,6 +191,8 @@ struct Gen {
     kunci: Vec<String>,
     /// Hasil kali jumlah putaran loop yang mengurungnya.
     putaran: usize,
+    /// Yang dibuat badan fungsi berparameter `&ubah`, bukan `utama`.
+    fungsi: bool,
 }
 
 type Lingkup = Vec<Var>;
@@ -200,6 +206,9 @@ impl Gen {
         // Sesekali nama lama, supaya ada yang terbayangi.
         if self.r.peluang(12) {
             return format!("{p}{}", self.r.bawah(self.nomor + 1));
+        }
+        if self.fungsi && self.r.peluang(8) {
+            return self.r.pilih(&["p", "q", "s", "n"]).to_string();
         }
         self.nomor += 1;
         format!("{p}{}", self.nomor)
@@ -381,6 +390,10 @@ impl Gen {
             if self.r.peluang(40) {
                 self.titik(&sc);
             }
+        }
+        if self.fungsi && self.r.peluang(12) {
+            let e = self.e(&sc, Bil, 1);
+            self.k(format!("kembali {e};"));
         }
         self.dalam -= 1;
     }
@@ -578,6 +591,7 @@ fn program(benih: u64) -> Gen {
         nomor: 0,
         kunci: Vec::new(),
         putaran: 1,
+        fungsi: false,
     };
     g.k("fungsi utama() {");
     let mut sc = Vec::new();
@@ -710,16 +724,11 @@ fn coba(benih: u64) -> Hasil {
     Hasil::Lewat("titiknya tidak tercapai".into())
 }
 
-#[test]
-fn keadaan_nyata_tidak_dinyatakan_mustahil() {
-    if !ada_z3() {
-        return;
-    }
-    let n = angka("NUSA_BENTUK_ITER", 60) as usize;
-    let benih = angka("NUSA_BENTUK_BENIH", 2027).wrapping_mul(1 << 32);
+/// Periksa `n` program acak. Tidak satu pun boleh dinyatakan mustahil.
+fn periksa_semua(judul: &str, n: usize, satu: impl Fn(usize) -> Hasil + Sync) {
     let rinci = std::env::var("NUSA_BENTUK_RINCI").is_ok();
     let (benar, tepat) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let keluhan = paralel(n, |k| match satu(benih + k as u64) {
+    let keluhan = paralel(n, |k| match satu(k) {
         Hasil::Benar(t) => {
             benar.fetch_add(1, Ordering::Relaxed);
             tepat.fetch_add(t as usize, Ordering::Relaxed);
@@ -738,7 +747,7 @@ fn keadaan_nyata_tidak_dinyatakan_mustahil() {
     });
     let (benar, tepat) = (benar.into_inner(), tepat.into_inner());
     eprintln!(
-        "bentuk acak: {n} program, {benar} diperiksa penuh ({tepat} keadaannya terbukti tepat), {} lubang",
+        "{judul}: {n} program, {benar} diperiksa penuh ({tepat} keadaannya terbukti tepat), {} lubang",
         keluhan.len()
     );
     assert!(
@@ -749,6 +758,170 @@ fn keadaan_nyata_tidak_dinyatakan_mustahil() {
     );
     // Generator yang hampir selalu dilewati tidak menguji apa pun.
     assert!(benar * 2 >= n, "hanya {benar} dari {n} program terpakai");
+}
+
+#[test]
+fn keadaan_nyata_tidak_dinyatakan_mustahil() {
+    if !ada_z3() {
+        return;
+    }
+    let n = angka("NUSA_BENTUK_ITER", 60) as usize;
+    let benih = angka("NUSA_BENTUK_BENIH", 2027).wrapping_mul(1 << 32);
+    periksa_semua("bentuk acak", n, |k| satu(benih + k as u64));
+}
+
+/// Badan acak `fungsi acak(p: &ubah E, q: &ubah K, s: &ubah P, n: bil) -> bil`,
+/// dan nilai awal ketiga argumennya.
+fn badan_ubah(benih: u64) -> (String, Vec<String>) {
+    let mut g = Gen {
+        r: Acak::baru(benih),
+        keluar: Vec::new(),
+        dalam: 1,
+        nomor: 0,
+        kunci: Vec::new(),
+        putaran: 1,
+        fungsi: true,
+    };
+    let awal = [E, K, P].map(|t| g.e(&Vec::new(), t, 2)).to_vec();
+    let mut sc: Lingkup = [
+        ("p", E, true),
+        ("q", K, true),
+        ("s", P, true),
+        ("n", Bil, false),
+    ]
+    .map(|(n, ty, ubah)| Var {
+        nama: n.into(),
+        ty,
+        ubah,
+    })
+    .to_vec();
+    for _ in 0..3 + g.r.bawah(5) {
+        g.stmt(&mut sc);
+    }
+    let e = g.e(&sc, Bil, 2);
+    g.k(format!("kembali {e};"));
+    let baris = g.keluar.iter().filter_map(|x| match x {
+        Potong::Baris(b) => Some(b.as_str()),
+        Potong::Titik(_) => None,
+    });
+    (baris.collect::<Vec<_>>().join("\n"), awal)
+}
+
+/// Tugas di antara `keluar` yang deskripsinya memuat `apa` terbukti semua.
+fn semua_terbukti(keluar: &str, apa: &str) -> bool {
+    let mut tugas = keluar.lines().filter(|l| l.contains(apa));
+    tugas.all(|l| l.trim_start().starts_with("terbukti"))
+}
+
+fn satu_ubah(benih: u64) -> Hasil {
+    let mut alasan = String::new();
+    for k in 0..20 {
+        let benih = benih + (k << 24);
+        let f = berkas(format!("ubah{benih}.ns"));
+        let hasil = coba_ubah(benih, &f);
+        if !matches!(hasil, Hasil::Lubang(_)) {
+            let _ = std::fs::remove_file(f);
+        }
+        match hasil {
+            Hasil::Lewat(a) if a.contains("galat[") => alasan = a,
+            hasil => return hasil,
+        }
+    }
+    Hasil::Lewat(alasan)
+}
+
+fn coba_ubah(benih: u64, f: &std::path::Path) -> Hasil {
+    let (badan, awal) = badan_ubah(benih);
+    let siap = format!(
+        "ubah p = {}; ubah q = {}; ubah s = {};",
+        awal[0], awal[1], awal[2]
+    );
+    let program = |alat: &str, kontrak: &str, sesudah: &str| {
+        format!(
+            "{TIPE}{ALAT}{alat}fungsi acak(p: &ubah E, q: &ubah K, s: &ubah P, n: bil) -> bil\n{kontrak}\n{{\n{badan}\n}}\nfungsi utama() {{\n{siap}\n{sesudah}\n}}\n"
+        )
+    };
+    let catat = |tanda: &str| {
+        let semua = [("p", E), ("q", K), ("s", P)];
+        let satu = semua.map(|(n, t)| format!("cetak(\"{tanda}{n}@\" + {});", t.tulis(n)));
+        satu.join(" ")
+    };
+    let rekam = format!(
+        "{} tetap h = acak(&ubah p, &ubah q, &ubah s, 2); {} cetak(\"@akhir@h@{{h}}\");",
+        catat("@awal@"),
+        catat("@akhir@")
+    );
+    std::fs::write(f, program(TULIS, "", &rekam)).unwrap();
+    let o = nusa("jalan", f);
+    let galat = teks(&o.stderr);
+    if galat.contains("galat[") || !o.status.success() {
+        return Hasil::Lewat(galat);
+    }
+    let keluar = teks(&o.stdout);
+    let nilai = |tanda: &str, nama: &str| {
+        let awalan = format!("{tanda}{nama}@");
+        let isi = keluar.lines().find_map(|l| l.strip_prefix(&*awalan));
+        isi.unwrap().to_string()
+    };
+    let sama = |tanda: &str, sebut: &dyn Fn(&str) -> String| {
+        let satu = ["p", "q", "s"].map(|n| format!("{} == {}", sebut(n), nilai(tanda, n)));
+        satu.join(" dan ")
+    };
+    let h = nilai("@akhir@", "h");
+    let akhir = sama("@akhir@", &|n| n.to_string());
+    let perlu = format!("perlu {} dan n == 2", sama("@awal@", &|n| n.to_string()));
+    let lama = sama("@awal@", &|n| format!("lama({n})"));
+    // Pemanggilnya tidak boleh dapat menyangkal yang sebenarnya terjadi.
+    let sesudah =
+        |klaim: &str| format!("tetap h = acak(&ubah p, &ubah q, &ubah s, 2);\ntegas({klaim});");
+    let nyata = format!("{akhir} dan h == {h}");
+    let mut tepat = true;
+    for (salah, kontrak, klaim) in [
+        (
+            true,
+            format!("jamin bukan ({akhir} dan {lama} dan hasil == {h})"),
+            "benar".to_string(),
+        ),
+        (
+            false,
+            format!("jamin {akhir} dan {lama} dan hasil == {h}"),
+            nyata.clone(),
+        ),
+        (true, format!("jamin {akhir}"), format!("bukan ({nyata})")),
+    ] {
+        let isi = program("", &format!("{perlu}\n{kontrak}"), &sesudah(&klaim));
+        std::fs::write(f, &isi).unwrap();
+        let o = teks(&nusa("bukti", f).stdout);
+        if o.contains("[lewat] acak") || o.contains("[lewat] utama") || o.contains("(error") {
+            return Hasil::Lewat(o);
+        }
+        let fungsi = o.split("  [").find(|b| b.contains("] acak\n")).unwrap();
+        let (jamin, tegas) = (
+            semua_terbukti(fungsi, "jamin"),
+            semua_terbukti(&o, "`tegas`"),
+        );
+        match salah {
+            true if klaim == "benar" && jamin || klaim != "benar" && tegas => {
+                return Hasil::Lubang(format!("benih {benih}:\n{isi}\n{o}"));
+            }
+            true => {}
+            false => tepat = jamin && tegas,
+        }
+        if !salah && std::env::var("NUSA_BENTUK_SIMPAN").is_ok() {
+            let _ = std::fs::copy(f, berkas(format!("simpan_ubah{benih}.ns")));
+        }
+    }
+    Hasil::Benar(tepat)
+}
+
+#[test]
+fn kontrak_ubah_sesuai_dengan_jalannya() {
+    if !ada_z3() {
+        return;
+    }
+    let n = angka("NUSA_BENTUK_ITER", 60) as usize;
+    let benih = angka("NUSA_BENTUK_BENIH", 2027).wrapping_mul(1 << 32);
+    periksa_semua("kontrak &ubah acak", n, |k| satu_ubah(benih + k as u64));
 }
 
 // ---------------------------------------------------------------------------

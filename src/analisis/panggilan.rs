@@ -46,6 +46,12 @@ impl Pemeriksa<'_> {
     }
 
     pub(super) fn metode_ubah(&mut self, e: &Expr, args: &[Expr], nama: &str) -> Ty {
+        if self.tolak_ubah(e.span, || {
+            format!("`{nama}` mengubah isinya, jadi tidak dapat dipanggil")
+        }) {
+            self.buang(args);
+            return Ty::Galat;
+        }
         // Banyak argumen selain penerimanya.
         let (sedikit, banyak) = match nama {
             "tambah" | "hapus" => (1, 1),
@@ -848,6 +854,20 @@ impl Pemeriksa<'_> {
             if sig.lemma {
                 return self.lemma(e, &nama, &sig, args);
             }
+            let mengubah = |t: &Ty| matches!(t, Ty::Ref { ubah: true, .. });
+            if sig.params.iter().any(mengubah)
+                && self.tolak_ubah(e.span, || {
+                    format!("`{nama}` menerima `&ubah`, jadi tidak dapat dipanggil")
+                })
+            {
+                for a in args {
+                    self.buang(std::slice::from_ref(match &a.kind {
+                        ExprKind::Alamat { ubah: true, dasar } => dasar,
+                        _ => a,
+                    }));
+                }
+                return Ty::Galat;
+            }
             if !sig.generik.is_empty() {
                 if args.len() == sig.params.len() {
                     return self.panggil_generik(e, &nama, &sig, args, harap);
@@ -868,6 +888,7 @@ impl Pemeriksa<'_> {
             return self.sistem(e, l, args);
         }
         match nama.as_str() {
+            LAMA => self.lama(e, args),
             "cetak" | "tulis" => {
                 for a in args {
                     let simpan = self.ctx.jangan_pindah;

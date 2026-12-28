@@ -110,7 +110,8 @@ impl Penulis<'_> {
             match &x.kind {
                 ExprKind::Medan { dasar, .. }
                 | ExprKind::Indeks { dasar, .. }
-                | ExprKind::Potong { dasar, .. } => {
+                | ExprKind::Potong { dasar, .. }
+                | ExprKind::Alamat { ubah: false, dasar } => {
                     dilihat.insert(dasar.id);
                 }
                 ExprKind::Alamat { ubah: true, dasar } => self.catat(dasar, false, l),
@@ -232,8 +233,11 @@ impl<'a> Vc<'a> {
     /// salinan keadaan badan iterasi terakhir.
     pub(super) fn havok_diubah(&mut self, j: &mut Jalur, d: &Diubah) {
         for (nama, u) in &d.0 {
+            let asal = Jejak::nama(nama, &j.env);
             if u.seluruh {
                 let Some(lama) = j.env.get(nama).cloned() else {
+                    // Lewat pinjaman, yang diganti isi tempat asalnya.
+                    self.lupakan(&asal, j);
                     continue;
                 };
                 let baru = match &lama.ty {
@@ -244,7 +248,7 @@ impl<'a> Vc<'a> {
                     }
                     ty => self.sembarang(nama, ty, j),
                 };
-                j.env.insert(nama.clone(), baru);
+                j.env.ubah(nama, baru);
                 continue;
             }
             // Medan di dalam medan yang sudah dilupakan tidak perlu lagi.
@@ -254,10 +258,9 @@ impl<'a> Vc<'a> {
                     continue;
                 }
                 terakhir = Some(medan);
-                let jejak = Jejak {
-                    akar: nama.clone(),
-                    langkah: medan.iter().cloned().map(Langkah::Medan).collect(),
-                };
+                let mut jejak = asal.clone();
+                let medan = medan.iter().cloned().map(Langkah::Medan);
+                jejak.langkah.extend(medan);
                 self.lupakan(&jejak, j);
             }
         }

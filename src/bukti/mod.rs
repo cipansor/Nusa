@@ -17,6 +17,7 @@ mod contoh;
 mod definisi;
 mod diubah;
 mod ekspresi;
+mod lingkup;
 mod logika;
 mod pengulangan;
 mod pernyataan;
@@ -27,10 +28,11 @@ mod z3;
 
 use peta::{Pc, Peta};
 
-use bentuk::{lihat, Bentuk, Isi, Model};
+use bentuk::{isi_param, lihat, Bentuk, Isi, Model};
 use definisi::Bukaan;
 use diubah::Diubah;
 use ekspresi::indeks_pasti;
+use lingkup::{nama_kunci, Env};
 use pengulangan::ada_lompat;
 use tempat::{Jejak, Langkah};
 
@@ -387,7 +389,7 @@ fn sempitkan_var(j: &mut Jalur, nama: &str, op: BinOp, (b0, b1): Rentang) {
     }
     let mut baru = v.clone();
     baru.rentang = Some((lo2, hi2));
-    j.env.insert(nama.to_string(), baru);
+    j.env.ubah(nama, baru);
 }
 
 /// Nilai logika yang pasti dari perbandingan dua interval bulat.
@@ -422,8 +424,6 @@ fn bandingkan_rentang(op: BinOp, x: Rentang, y: Rentang) -> Option<Rentang> {
     titik(benar as i128)
 }
 
-type Env = Peta<Nl>;
-
 struct Vc<'a> {
     sema: &'a Sema,
     prog: &'a Prog,
@@ -457,11 +457,11 @@ struct Vc<'a> {
     versi: HashMap<String, u32>,
     spek: bool,
     lewat: Option<String>,
-    /// Nama yang dideklarasikan setiap blok yang sedang berjalan, dan artinya
-    /// sebelum itu.
-    lingkup: Vec<Vec<(String, Option<Nl>)>>,
-    /// Nilai parameter. Parameter tidak dapat diubah, hanya dibayangi.
-    params: Vec<Nl>,
+    /// Kunci variabel yang dideklarasikan setiap blok yang sedang berjalan.
+    lingkup: Vec<Vec<String>>,
+    /// `lama(x)`: isi setiap parameter `&ubah x` saat fungsi yang kontraknya
+    /// sedang dihitung dipanggil.
+    lama: HashMap<String, Nl>,
     bukaan: Bukaan,
     /// Variabel yang dipinjam `&ubah` sebagai argumen panggilan yang sedang
     /// dievaluasi (satu lapis per panggilan). Isinya tidak diketahui lagi
@@ -498,7 +498,7 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
         }
         let mut alasan = None;
         for p in &f.params {
-            if !boleh_verifikasi(&p.ty) {
+            if !boleh_param(&p.ty) {
                 alasan = Some(format!(
                     "parameter `{}` bertipe `{}` belum dimodelkan",
                     p.nama,
@@ -557,7 +557,7 @@ pub fn periksa(prog: &Prog, sema: &Sema, _berkas: &str) -> Laporan {
                 spek: false,
                 lewat: None,
                 lingkup: Vec::new(),
-                params: Vec::new(),
+                lama: HashMap::new(),
                 bukaan: Bukaan::baru(f.nomor.1 - f.nomor.0),
                 dipinjam_ubah: Vec::new(),
                 unroll_budget: ANGGARAN_UNROLL,
@@ -627,6 +627,15 @@ fn boleh_verifikasi(t: &Ty) -> bool {
         Ty::Ref { ubah, dalam } => !ubah && boleh_verifikasi(dalam),
         Ty::Fungsi(_) => false,
         _ => true,
+    }
+}
+
+/// Seperti [`boleh_verifikasi`], untuk tipe parameter: isi `&ubah T` dilacak
+/// seperti variabel bertipe `T`.
+fn boleh_param(t: &Ty) -> bool {
+    match t {
+        Ty::Ref { ubah: true, dalam } => boleh_verifikasi(dalam),
+        t => boleh_verifikasi(t),
     }
 }
 
@@ -803,30 +812,30 @@ impl Vc<'_> {
         };
     }
 
-    /// Jalankan `isi` di lingkup baru yang berisi `nama`, lalu kembalikan arti
-    /// nama-nama yang dibayanginya.
+    /// Jalankan `isi` di lingkup baru yang berisi `nama`.
     fn di_lingkup<T>(
         &mut self,
         nama: Vec<(String, Nl)>,
         j: &mut Jalur,
         isi: impl FnOnce(&mut Self, &mut Jalur) -> T,
     ) -> T {
+        let luar = j.env.luar();
         self.lingkup.push(Vec::new());
         for (n, v) in nama {
-            self.deklarasikan(n, v, j);
+            self.deklarasikan(&n, v, j);
         }
         let hasil = isi(self, j);
-        if let Some(l) = self.lingkup.pop() {
-            pulihkan(&mut j.env, l);
+        if let Some(kunci) = self.lingkup.pop() {
+            j.env.tutup(luar, kunci);
         }
         hasil
     }
 
-    fn deklarasikan(&mut self, nama: String, n: Nl, j: &mut Jalur) {
+    fn deklarasikan(&mut self, nama: &str, n: Nl, j: &mut Jalur) {
+        let kunci = j.env.ikat(nama, n);
         if let Some(l) = self.lingkup.last_mut() {
-            l.push((nama.clone(), j.env.get(&nama).cloned()));
+            l.push(kunci);
         }
-        j.env.insert(nama, n);
     }
 
     fn tertanda(k: i128, t: &Ty) -> i128 {
@@ -878,16 +887,6 @@ impl Vc<'_> {
                 n.term
             ),
             _ => n.term.clone(),
-        }
-    }
-}
-
-/// Nama yang dideklarasikan sebuah lingkup kembali berarti seperti di luarnya.
-fn pulihkan(env: &mut Env, lama: Vec<(String, Option<Nl>)>) {
-    for (n, v) in lama.into_iter().rev() {
-        match v {
-            Some(v) => env.insert(n, v),
-            None => env.remove(&n),
         }
     }
 }

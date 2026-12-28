@@ -90,7 +90,7 @@ impl<'a> Vc<'a> {
             let sym = self.segar(&format!("{}__iter{}", n, suffix), &v.ty);
             j.pc.push(format!("(= {} {})", sym, v.term));
             v.term = sym;
-            j.env.insert(n.clone(), v);
+            j.env.ubah(n, v);
         }
     }
 

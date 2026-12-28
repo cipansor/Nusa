@@ -1122,7 +1122,9 @@ fungsi utama() { cetak(nyata()) }
     let o = nusa(&["bukti", f.to_str().unwrap()]);
     let k = teks(&o.stdout);
     if k.is_empty() {
-        eprintln!("dilewati: {}", teks(&o.stderr));
+        let galat = teks(&o.stderr);
+        assert!(galat.contains("z3"), "{galat}");
+        eprintln!("dilewati: {galat}");
         return;
     }
     for nama in [

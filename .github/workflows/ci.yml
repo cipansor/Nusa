@@ -127,7 +127,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for c in pencarian faktorial induksi bentuk; do
+          for c in pencarian faktorial induksi bentuk rekening; do
             ./target/release/nusa bukti "contoh/$c.ns"
           done
       - name: Bukti contoh yang harus jujur gagal

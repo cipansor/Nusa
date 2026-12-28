@@ -548,6 +548,12 @@ impl Pemeriksa<'_> {
                     },
                 }
             }
+            ExprKind::Alamat { ubah: true, dasar }
+                if self.tolak_ubah(e.span, || "`&ubah` tidak dapat dipakai".into()) =>
+            {
+                self.buang(std::slice::from_ref(dasar));
+                Ty::Galat
+            }
             ExprKind::Alamat { ubah, dasar } => {
                 // `&x` dengan `x` sebuah pinjaman meminjam ulang isinya.
                 let t = match self.perlu_tempat(dasar, "peminjaman") {

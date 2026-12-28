@@ -594,12 +594,12 @@ fn domain_kecil(f: &Fungsi) -> Option<Rentang> {
         return None;
     }
     let mut j = Jalur {
-        env: Env::new(),
+        env: Env::default(),
         pc: Pc::default(),
         hidup: true,
     };
     let nilai = Nl::baru(String::new(), p.ty.clone());
-    j.env.insert(p.nama.clone(), nilai);
+    j.env.setel(p.nama.clone(), nilai);
     for e in &f.perlu {
         persempit(&mut j, e, true);
     }

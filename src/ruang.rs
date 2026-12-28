@@ -1435,7 +1435,11 @@ impl<'a> Penyelesai<'a> {
                         "himpunan" => Some(HIMPUNAN_BARU),
                         _ => None,
                     };
-                    match wadah.filter(|_| args.is_empty()) {
+                    let lunak = match nama.as_str() {
+                        "lama" => Some(LAMA),
+                        _ => wadah.filter(|_| args.is_empty()),
+                    };
+                    match lunak {
                         // Fungsi buatan sendiri yang bernama sama didahulukan.
                         Some(baru) if !self.fungsi_dikenal(nama) => *nama = baru.into(),
                         _ if lokal.is_none() || self.fungsi_dikenal(nama) => {

@@ -11,16 +11,6 @@ use crate::analisis::pola::{PohonCocok, Uji};
 use crate::analisis::Ikatan;
 use std::collections::BTreeMap;
 
-/// Kasus `cocok &ubah tempat` yang sedang berjalan. Ikatannya disimpan sebagai
-/// variabel biasa, dan isinya dikembalikan ke `tempat` saat kasusnya selesai.
-struct Tunda<'a> {
-    pohon: &'a PohonCocok,
-    /// Ikatan yang boleh diubah.
-    ikat: Vec<(&'a str, u32)>,
-    nilai: Nl,
-    tempat: Jejak,
-}
-
 /// Yang dicocokkan.
 struct Sasaran<'a> {
     pohon: &'a PohonCocok,
@@ -60,6 +50,18 @@ pub(super) fn pohon<'a>(sema: &'a Sema, nilai: &Expr) -> Option<&'a PohonCocok> 
     };
     let p = sema.pohon.get(&nilai.id);
     p.or_else(|| sema.pohon.get(&dalam?)).map(|p| &**p)
+}
+
+/// Langkah dari yang dicocokkan ke tempat ke-`t` di dalamnya.
+fn jalur_muatan(pohon: &PohonCocok, t: u32) -> Vec<Langkah> {
+    let mut hasil = Vec::new();
+    let mut kini = t;
+    while let Some(a) = pohon.tempat[kini as usize].asal {
+        hasil.push(Langkah::Muatan(a.varian as usize, a.muatan as usize));
+        kini = a.tempat;
+    }
+    hasil.reverse();
+    hasil
 }
 
 impl<'a> Vc<'a> {
@@ -171,86 +173,80 @@ impl<'a> Vc<'a> {
         })
     }
 
-    /// Nama yang diikat kasus ke-`i` beserta isinya, dan yang harus
-    /// dikembalikan ke tempatnya.
-    fn ikatan_kasus(
-        &mut self,
-        s: &mut Sasaran<'a>,
-        i: usize,
-        id: u32,
-    ) -> (Vec<(String, Nl)>, Option<Tunda<'a>>) {
-        let mut nama = Vec::new();
-        let mut ubah = Vec::new();
-        for (n, t) in &s.pohon.ikat[i] {
+    /// Nama yang diikat kasus ke-`i` beserta nilainya.
+    fn nilai_ikatan(&mut self, s: &mut Sasaran<'a>, i: usize) -> Vec<(String, Nl)> {
+        let ikat = s.pohon.ikat[i].iter();
+        ikat.map(|(n, t)| {
             let isi = self.isi_tempat(s.pohon, &s.nilai, &mut s.isi, *t);
-            let ty = &s.pohon.tempat[*t as usize].ty;
-            if let Ikatan::Rujuk { ubah: true } = self.sema.ikatan(&s.ty, id, ty) {
-                ubah.push((n.as_str(), *t));
-            }
-            nama.push((n.clone(), isi));
-        }
-        let tunda = s.tempat.as_ref().filter(|_| !ubah.is_empty());
-        let tunda = tunda.map(|tempat| Tunda {
-            pohon: s.pohon,
-            ikat: ubah,
-            nilai: s.nilai.clone(),
-            tempat: tempat.clone(),
-        });
-        (nama, tunda)
+            (n.clone(), isi)
+        })
+        .collect()
     }
 
-    /// Isi tempat yang dicocokkan setelah ikatannya diubah, bila diubah.
-    fn isi_baru(&mut self, t: &Tunda<'a>, j: &mut Jalur) -> Option<Nl> {
-        type Muatan = (usize, usize, Nl);
-        let mut isi_lama = HashMap::new();
-        // Tempat diproses dari yang terdalam: induk selalu bernomor lebih
-        // kecil daripada isinya.
-        let mut berubah: BTreeMap<u32, (Option<Nl>, Vec<Muatan>)> = BTreeMap::new();
-        for (nama, tempat) in &t.ikat {
-            let Some(kini) = j.env.get(nama).cloned() else {
+    /// Badan kasus `k`, yang ke-`i`. Ikatan yang boleh diubah menjadi nama lain
+    /// untuk tempatnya di dalam yang dicocokkan.
+    fn badan_kasus(&mut self, s: &mut Sasaran<'a>, i: usize, k: &'a Kasus, j: &mut Jalur) {
+        let Some(asal) = s.tempat.clone() else {
+            let nama = self.nilai_ikatan(s, i);
+            return self.di_lingkup(nama, j, |vc, j| vc.blok(&k.badan, j));
+        };
+        let mut nama = Vec::new();
+        let mut pinjaman = Vec::new();
+        for (n, t) in &s.pohon.ikat[i] {
+            let ty = &s.pohon.tempat[*t as usize].ty;
+            match self.sema.ikatan(&s.ty, k.id, ty) {
+                Ikatan::Rujuk { ubah: true } => pinjaman.push((n, *t)),
+                _ => {
+                    let isi = self.isi_tempat(s.pohon, &s.nilai, &mut s.isi, *t);
+                    nama.push((n.clone(), isi));
+                }
+            }
+        }
+        self.pastikan_varian(&asal, s.pohon, &pinjaman, j);
+        self.di_lingkup(nama, j, |vc, j| {
+            for (n, t) in pinjaman {
+                let mut asal = asal.clone();
+                asal.langkah.extend(jalur_muatan(s.pohon, t));
+                if !vc.ikat_pinjaman(n, asal, j) {
+                    let isi = vc.isi_tempat(s.pohon, &s.nilai, &mut s.isi, t);
+                    vc.deklarasikan(n, isi, j);
+                }
+            }
+            vc.blok(&k.badan, j)
+        });
+    }
+
+    /// Varian semua nilai yang memuat `pinjaman` sudah pasti di `j`, dan tetap
+    /// begitu selama pinjamannya hidup.
+    fn pastikan_varian(
+        &mut self,
+        asal: &Jejak,
+        pohon: &PohonCocok,
+        pinjaman: &[(&'a String, u32)],
+        j: &mut Jalur,
+    ) {
+        // Yang memuat selalu bernomor lebih kecil daripada isinya.
+        let mut varian = BTreeMap::new();
+        for (_, t) in pinjaman {
+            let mut kini = *t;
+            while let Some(a) = pohon.tempat[kini as usize].asal {
+                if varian.insert(a.tempat, a.varian as usize).is_some() {
+                    break;
+                }
+                kini = a.tempat;
+            }
+        }
+        for (t, varian) in varian {
+            let mut asal = asal.clone();
+            asal.langkah.extend(jalur_muatan(pohon, t));
+            let Ok(asal) = asal.dangkal() else {
                 continue;
             };
-            let awal = self.isi_tempat(t.pohon, &t.nilai, &mut isi_lama, *tempat);
-            if kini.isi.is_some() || kini.term != awal.term {
-                berubah.insert(*tempat, (Some(kini), Vec::new()));
+            if let Some(n) = self.baca(&asal, j) {
+                let n = self.uraikan_varian(&n, varian);
+                self.tulis(&asal, n, j);
             }
         }
-        while let Some((i, (seluruh, muatan))) = berubah.pop_last() {
-            let baru = match (seluruh, muatan.first()) {
-                (Some(n), _) => n,
-                (None, Some(&(varian, ..))) => {
-                    let lama = self.isi_tempat(t.pohon, &t.nilai, &mut isi_lama, i);
-                    let banyak = match &lama.ty {
-                        Ty::Nama(e) => self.sema.enumerasi.get(e),
-                        _ => None,
-                    };
-                    let banyak = banyak.and_then(|e| e.muatan.get(varian));
-                    let mut isi: Vec<Option<Nl>> = vec![None; banyak.map_or(0, Vec::len)];
-                    for (_, k, n) in muatan {
-                        isi[k] = Some(n);
-                    }
-                    let isi = isi.into_iter().enumerate();
-                    let isi = isi.filter_map(|(k, n)| match n {
-                        Some(n) => Some(n),
-                        None => self.muatan(&lama, varian, k),
-                    });
-                    let isi = isi.collect();
-                    let n = self.literal_varian(lama.ty.clone(), varian, isi);
-                    self.catat_sah(&n, j);
-                    n
-                }
-                _ => continue,
-            };
-            match t.pohon.tempat.get(i as usize).and_then(|p| p.asal) {
-                Some(a) => {
-                    let induk = berubah.entry(a.tempat).or_default();
-                    let muatan = (a.varian as usize, a.muatan as usize, baru);
-                    induk.1.push(muatan);
-                }
-                None => return Some(baru),
-            }
-        }
-        None
     }
 
     pub(super) fn cocok(
@@ -288,15 +284,7 @@ impl<'a> Vc<'a> {
             if let (Some(n), [(_, uji)]) = (s.nama, s.pohon.uji[i].as_slice()) {
                 self.pastikan(n, uji, &mut c);
             }
-            let (nama, tunda) = self.ikatan_kasus(&mut s, i, k.id);
-            let baru = self.di_lingkup(nama, &mut c, |vc, c| {
-                vc.blok(&k.badan, c);
-                let t = tunda.filter(|_| c.hidup)?;
-                Some((vc.isi_baru(&t, c)?, t.tempat))
-            });
-            if let Some((n, tempat)) = baru {
-                self.tulis(&tempat, n, &mut c);
-            }
+            self.badan_kasus(&mut s, i, k, &mut c);
             cabang.push((syarat.clone(), c));
             if habis {
                 break;
@@ -330,7 +318,7 @@ impl<'a> Vc<'a> {
             Uji::Varian(k) if !self.bertingkat(&v.ty) => titik(*k as i128),
             _ => return,
         };
-        j.env.insert(n.into(), v);
+        j.env.ubah(n, v);
     }
 
     /// `n` bukan salah satu literal yang sudah ditangani.
@@ -459,7 +447,7 @@ impl<'a> Vc<'a> {
             }
             habis = syarat == Syarat::Pasti(true);
             let syarat = syarat.suku();
-            let (nama, _) = self.ikatan_kasus(&mut s, i, k.id);
+            let nama = self.nilai_ikatan(&mut s, i);
             let mut dalam = Jalur {
                 env: j.env.clone(),
                 pc: c.pc.clone(),
@@ -469,7 +457,7 @@ impl<'a> Vc<'a> {
                 dalam.pc.push(syarat.clone());
             }
             for (n, v) in nama {
-                dalam.env.insert(n, v);
+                dalam.env.ikat(&n, v);
             }
             let n = isi(self, &k.badan, &mut dalam);
             hasil.push((syarat.clone(), n));

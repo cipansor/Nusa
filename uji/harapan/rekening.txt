@@ -1,0 +1,4 @@
+kirim 200: benar, ani 300, budi 240
+kirim 1000: salah, ani 300, budi 240
+kirim saat beku: salah
+ani sesudah 3 tahun: 346

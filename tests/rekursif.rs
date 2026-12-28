@@ -569,7 +569,7 @@ fn kepemilikan_elemen_dijaga() {
 }
 
 /// Isi `Daftar` tidak dimodelkan: fungsi yang mengubahnya dilewati, tidak
-/// pernah dinyatakan terbukti, dan tipe rekursif tidak membuatnya berputar.
+/// pernah dinyatakan terbukti. Tipe rekursif dimodelkan tanpa berputar.
 #[test]
 fn verifier_melewati_yang_tidak_dimodelkan() {
     let f = tulis(
@@ -578,7 +578,7 @@ fn verifier_melewati_yang_tidak_dimodelkan() {
         "\
 enumerasi P { Daun, X(P, bil) }
 fungsi keluar(d: &ubah Daftar<bil>) -> bil jamin hasil == 0 { kembali d.keluarkan() }
-fungsi tukar_dua(d: &ubah Daftar<bil>) { d.tukar(0, 1); tegas(d[0] == 1, \"salah\") }
+fungsi tukar_dua(d: &ubah Daftar<bil>) { d.tukar(0, 1); tegas d[0] == 1, \"salah\" }
 fungsi tinggi(p: &P) -> bil jamin hasil == 7 { kembali cocok p { kasus Daun { 0 } kasus X(a, _) { 1 + tinggi(a) } } }
 fungsi nyata(n: bil) -> bil perlu n > 0 dan n < 9 jamin hasil > 1 { kembali n + 1 }
 fungsi utama() { cetak(nyata(1)) }
@@ -587,12 +587,15 @@ fungsi utama() { cetak(nyata(1)) }
     let o = nusa(&["bukti", f.to_str().unwrap()]);
     let k = teks(&o.stdout);
     if k.is_empty() {
-        eprintln!("dilewati: {}", teks(&o.stderr));
+        let galat = teks(&o.stderr);
+        assert!(galat.contains("z3"), "{galat}");
+        eprintln!("dilewati: {galat}");
         return;
     }
-    for nama in ["keluar", "tukar_dua", "tinggi"] {
+    for nama in ["keluar", "tukar_dua"] {
         assert!(k.contains(&format!("[lewat] {nama}:")), "{k}");
     }
+    assert!(k.contains("[!!] tinggi\n"), "{k}");
     assert!(
         k.contains("[ok]    nyata") || k.contains("[ok] nyata"),
         "{k}"

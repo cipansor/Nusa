@@ -13,8 +13,9 @@
 //! batas, dan nilai di jalur yang tidak pernah ditempuh boleh apa saja.
 //!
 //! Struk di variabel disimpan terurai ([`Isi`]): penugasan satu medan tidak
-//! menulis ulang medan lain, dan rentang tiap medan tetap diketahui. Suku
-//! utuhnya baru dibuat bila diperlukan ([`Vc::utuh`]).
+//! menulis ulang medan lain, dan rentang tiap medan tetap diketahui. Begitu
+//! juga varian yang muatannya diubah lewat `cocok &ubah`. Suku utuhnya baru
+//! dibuat bila diperlukan ([`Vc::utuh`]).
 
 use super::*;
 use crate::graf;
@@ -48,13 +49,33 @@ pub(super) struct Bentuk {
     rekursif: Vec<bool>,
 }
 
-/// Isi struk yang diketahui medan demi medan.
+/// Isi struk yang diketahui medan demi medan, atau isi sebuah varian yang
+/// diketahui muatan demi muatan.
 pub(super) struct Isi {
+    varian: Option<usize>,
     /// Asal medan yang tidak ada di `medan`; `None` untuk literal.
     dasar: Option<Rc<Nl>>,
-    /// Setiap nilainya atomik.
+    /// Menurut nama medannya, atau nomor muatannya. Setiap nilainya atomik.
     medan: Peta<Nl>,
     utuh: OnceCell<String>,
+}
+
+impl Isi {
+    fn baru(varian: Option<usize>, dasar: Option<Rc<Nl>>, medan: Peta<Nl>) -> Self {
+        Isi {
+            varian,
+            dasar,
+            medan,
+            utuh: OnceCell::new(),
+        }
+    }
+
+    fn dari(n: &Nl) -> Self {
+        match &n.isi {
+            Some(i) => Isi::baru(i.varian, i.dasar.clone(), i.medan.clone()),
+            None => Isi::baru(None, Some(Rc::new(n.clone())), Peta::new()),
+        }
+    }
 }
 
 /// Nilai yang dibuat dari komponennya.
@@ -160,6 +181,14 @@ impl Model {
 pub(super) fn lihat(t: &Ty) -> &Ty {
     match t {
         Ty::Ref { ubah: false, dalam } => lihat(dalam),
+        t => t,
+    }
+}
+
+/// Tipe isi sebuah parameter: `T` untuk `T`, `&T`, dan `&ubah T`.
+pub(super) fn isi_param(t: &Ty) -> &Ty {
+    match t {
+        Ty::Ref { dalam, .. } => isi_param(dalam),
         t => t,
     }
 }
@@ -589,6 +618,17 @@ impl<'a> Vc<'a> {
 
     /// Muatan ke-`i` varian ke-`varian` dari enumerasi `n`.
     pub(super) fn muatan(&mut self, n: &Nl, varian: usize, i: usize) -> Option<Nl> {
+        if let Some(isi) = &n.isi {
+            if isi.varian != Some(varian) {
+                let n = self.jadikan_utuh(n);
+                return self.muatan(&n, varian, i);
+            }
+            if let Some(v) = isi.medan.get(&i.to_string()) {
+                return Some(v.clone());
+            }
+            let dasar = isi.dasar.clone()?;
+            return self.muatan(&dasar, varian, i);
+        }
         let k = self.muatan_tipe(&n.ty, varian, i)?;
         Some(self.komponen(n, k))
     }
@@ -598,6 +638,9 @@ impl<'a> Vc<'a> {
         if !self.bertingkat(&n.ty) {
             let pasti = n.konstan().and_then(|k| usize::try_from(k).ok());
             return (n.term.clone(), pasti);
+        }
+        if let Some(v) = n.isi.as_ref().and_then(|i| i.varian) {
+            return (v.to_string(), Some(v));
         }
         let d = self.nama_suku("nilai", &n.ty, &n.term);
         if let Some(v) = self.model.rakitan.get(&d).and_then(|r| r.varian) {
@@ -637,18 +680,14 @@ impl<'a> Vc<'a> {
         }
     }
 
-    /// Struk `ty` dengan `medan` yang diketahui; sisanya dari `dasar`.
-    fn terurai(&mut self, ty: Ty, dasar: Option<Rc<Nl>>, medan: Peta<Nl>, muat: bool) -> Nl {
+    /// Nilai bertipe `ty` yang isinya diketahui bagian demi bagian.
+    fn terurai(&mut self, ty: Ty, isi: Isi, muat: bool) -> Nl {
         self.model.nomor += 1;
         let mut n = Nl::baru(format!("{TERURAI}{}", self.model.nomor), ty);
         if !muat {
             n.rentang = Some(TAK_BERBATAS);
         }
-        n.isi = Some(Rc::new(Isi {
-            dasar,
-            medan,
-            utuh: OnceCell::new(),
-        }));
+        n.isi = Some(Rc::new(isi));
         n
     }
 
@@ -660,22 +699,40 @@ impl<'a> Vc<'a> {
             muat &= self.muat(&v);
             medan.insert(nama.to_string(), self.simpan_atomik(nama, v));
         }
-        self.terurai(ty, None, medan, muat)
+        self.terurai(ty, Isi::baru(None, None, medan), muat)
     }
 
     /// `n` dengan medan `nama` diganti `v`.
     pub(super) fn setel_medan(&mut self, n: &Nl, nama: &str, v: Nl) -> Nl {
         let muat = self.muat(&v) && n.rentang.is_none();
         let v = self.simpan_atomik(nama, v);
-        let (dasar, mut medan) = self.urai(n);
-        medan.insert(nama.to_string(), v);
-        self.terurai(n.ty.clone(), dasar, medan, muat)
+        let mut isi = Isi::dari(n);
+        isi.medan.insert(nama.to_string(), v);
+        self.terurai(n.ty.clone(), isi, muat)
     }
 
-    fn urai(&self, n: &Nl) -> (Option<Rc<Nl>>, Peta<Nl>) {
+    /// `n`, yang variannya `varian`, dengan muatan ke-`i` diganti `v`.
+    pub(super) fn setel_muatan(&mut self, n: &Nl, varian: usize, i: usize, v: Nl) -> Nl {
+        let muat = self.muat(&v) && n.rentang.is_none();
+        let v = self.simpan_atomik("muatan", v);
+        let mut isi = self.isi_varian(n, varian);
+        isi.medan.insert(i.to_string(), v);
+        self.terurai(n.ty.clone(), isi, muat)
+    }
+
+    /// `n`, yang variannya `varian`, sebagai nilai yang terurai.
+    pub(super) fn uraikan_varian(&mut self, n: &Nl, varian: usize) -> Nl {
+        let isi = self.isi_varian(n, varian);
+        self.terurai(n.ty.clone(), isi, n.rentang.is_none())
+    }
+
+    fn isi_varian(&mut self, n: &Nl, varian: usize) -> Isi {
         match &n.isi {
-            Some(i) => (i.dasar.clone(), i.medan.clone()),
-            None => (Some(Rc::new(n.clone())), Peta::new()),
+            Some(i) if i.varian == Some(varian) => Isi::dari(n),
+            _ => {
+                let dasar = self.jadikan_utuh(n);
+                Isi::baru(Some(varian), Some(Rc::new(dasar)), Peta::new())
+            }
         }
     }
 
@@ -701,12 +758,16 @@ impl<'a> Vc<'a> {
         if let Some(t) = isi.utuh.get() {
             return t.clone();
         }
-        let komponen = self.komponen_tipe(&n.ty, None);
+        if let (Some(d), true) = (&isi.dasar, isi.medan.kosong()) {
+            return d.term.clone();
+        }
+        let komponen = self.komponen_tipe(&n.ty, isi.varian);
         let suku = if lapis > LAPIS_MAKS || !self.bayar(komponen.len()) {
             self.segar("nilai", &n.ty)
         } else {
-            let nama: Vec<String> = match &n.ty {
-                Ty::Nama(s) => self.sema.struk.get(s).map_or_else(Vec::new, |s| {
+            let nama: Vec<String> = match (&n.ty, isi.varian) {
+                (_, Some(_)) => (0..komponen.len()).map(|i| i.to_string()).collect(),
+                (Ty::Nama(s), None) => self.sema.struk.get(s).map_or_else(Vec::new, |s| {
                     s.medan.iter().map(|(n, _)| n.clone()).collect()
                 }),
                 _ => Vec::new(),
@@ -719,7 +780,7 @@ impl<'a> Vc<'a> {
                     v
                 }));
             }
-            self.rakit(&n.ty, None, komponen, diketahui, isi.dasar.clone())
+            self.rakit(&n.ty, isi.varian, komponen, diketahui, isi.dasar.clone())
         };
         let _ = isi.utuh.set(suku.clone());
         suku
@@ -827,8 +888,12 @@ impl<'a> Vc<'a> {
             false => format!("(= {ini} (and {}))", sah.join(" ")),
         });
         if !sah_asal.is_empty() {
-            let asal = self.sifat_nilai(ty, "sah", "Bool", &asal);
-            self.fakta(&format!("(=> {asal} (and {}))", sah_asal.join(" ")));
+            let mut syarat = self.sifat_nilai(ty, "sah", "Bool", &asal);
+            if let Some(v) = varian {
+                // Selain di jalur ini, varian asalnya boleh yang lain.
+                syarat = format!("(and {syarat} (= {} {v}))", self.suku_varian(ty, &asal));
+            }
+            self.fakta(&format!("(=> {syarat} (and {}))", sah_asal.join(" ")));
         }
         // Rentang di sini hanya berlaku di jalur ini, sedangkan namanya dapat
         // muncul lagi di jalur lain.
@@ -1070,26 +1135,34 @@ impl<'a> Vc<'a> {
         fakta: &mut Vec<String>,
     ) -> Nl {
         if a.isi.is_some() || b.isi.is_some() {
-            let ((da, ma), (db, mb)) = (self.urai(a), self.urai(b));
-            let seasal = match (&da, &db) {
+            let (mut isi, lain) = (Isi::dari(a), Isi::dari(b));
+            let seasal = match (&isi.dasar, &lain.dasar) {
                 (Some(x), Some(y)) => x.term == y.term && x.rentang == y.rentang,
                 (None, None) => true,
                 _ => false,
             };
-            if !seasal {
+            if !seasal || isi.varian != lain.varian {
                 let (a, b) = (self.jadikan_utuh(a), self.jadikan_utuh(b));
                 return self.gabung_nilai(nama, k, &a, &b, fakta);
             }
-            // Hanya medan yang berbeda yang digabung.
-            let mut medan = ma.clone();
-            for f in Peta::beda(&ma, &mb) {
-                if let (Some(x), Some(y)) = (self.medan(a, &f), self.medan(b, &f)) {
-                    let n = self.gabung_nilai(&f, k, &x, &y, fakta);
-                    medan.insert(f, n);
+            // Hanya bagian yang berbeda yang digabung.
+            let varian = isi.varian;
+            for f in Peta::beda(&isi.medan, &lain.medan) {
+                let mut baca = |n: &Nl| match varian {
+                    Some(v) => self.muatan(n, v, f.parse().ok()?),
+                    None => self.medan(n, &f),
+                };
+                if let (Some(x), Some(y)) = (baca(a), baca(b)) {
+                    let nama = match varian {
+                        Some(_) => "muatan",
+                        None => &f,
+                    };
+                    let n = self.gabung_nilai(nama, k, &x, &y, fakta);
+                    isi.medan.insert(f, n);
                 }
             }
             let muat = a.rentang.is_none() && b.rentang.is_none();
-            return self.terurai(a.ty.clone(), da, medan, muat);
+            return self.terurai(a.ty.clone(), isi, muat);
         }
         let term = if a.term == b.term {
             a.term.clone()

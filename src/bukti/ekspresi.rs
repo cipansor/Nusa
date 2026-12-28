@@ -31,8 +31,7 @@ impl<'a> Vc<'a> {
     pub(super) fn eks(&mut self, e: &'a Expr, j: &mut Jalur) -> Nl {
         let mut n = self.eks_dalam(e, j);
         if self.sema.baca_lewat.contains(&e.id) && matches!(n.ty, Ty::Ref { .. }) {
-            // Isi yang dibaca lewat `&ubah` tidak dilacak: penugasan lewat
-            // peminjam lain tidak pernah sampai ke sini.
+            // Pinjaman yang tempat asalnya tidak dilacak, mis. `rs[0]`.
             let t = self.tipe(e);
             n = self.buram("isi", &t);
         }
@@ -55,9 +54,9 @@ impl<'a> Vc<'a> {
             ExprKind::Var(_) if self.sema.fungsi_nilai.contains_key(&e.id) => {
                 self.lewati_fungsi(&t)
             }
-            ExprKind::Var(n) => match j.env.get(n).cloned() {
-                // Ikatan `kasus` ke tempat yang boleh diubah dilacak isinya.
-                // Sebagai nilai, yang diserahkan pinjamannya.
+            ExprKind::Var(n) => match self.nilai_var(n, j) {
+                // Pinjaman `&ubah` dilacak isinya. Sebagai nilai, yang
+                // diserahkan pinjamannya.
                 Some(_) if matches!(t, Ty::Ref { ubah: true, .. }) => self.pinjaman(e, t, j),
                 Some(x) => x,
                 None => self.buram(n, &t),
@@ -495,15 +494,17 @@ impl<'a> Vc<'a> {
     ///
     /// Sebagai argumen, nilai lamanya masih boleh dibaca argumen berikutnya,
     /// jadi isinya baru dilupakan setelah panggilan selesai. Pinjaman yang
-    /// disimpan (`tetap r = &ubah a`) dilupakan sekarang juga: `a` tidak dapat
-    /// dibaca selama `r` hidup, jadi simbol barunya mewakili isi `a` setelah
-    /// `r` berakhir.
+    /// disimpan di dalam nilai lain (`[&ubah a, &ubah b]`) dilupakan sekarang
+    /// juga: `a` tidak dapat dibaca selama pinjamannya hidup, jadi simbol
+    /// barunya mewakili isi `a` sesudahnya.
     pub(super) fn pinjam_ubah(&mut self, dasar: &'a Expr, j: &mut Jalur) -> Nl {
         let (nilai, jejak) = self.telusuri(dasar, j);
         if let Some(t) = jejak {
             match self.dipinjam_ubah.last_mut() {
                 Some(d) => d.push(t),
-                None => self.lupakan(&t, j),
+                None => {
+                    self.lupakan(&t, j);
+                }
             }
         }
         nilai
@@ -513,10 +514,12 @@ impl<'a> Vc<'a> {
     /// `d.panjang()`.
     pub(super) fn eks_dasar(&mut self, e: &'a Expr, j: &mut Jalur) -> Nl {
         match &e.kind {
-            ExprKind::Var(n) if !self.sema.fungsi_nilai.contains_key(&e.id) => match j.env.get(n) {
-                Some(x) => x.clone(),
-                None => self.eks(e, j),
-            },
+            ExprKind::Var(n) if !self.sema.fungsi_nilai.contains_key(&e.id) => {
+                match self.nilai_var(n, j) {
+                    Some(x) => x,
+                    None => self.eks(e, j),
+                }
+            }
             _ => self.eks(e, j),
         }
     }
@@ -533,7 +536,7 @@ impl<'a> Vc<'a> {
         persempit(&mut masuk, a, dan);
         let sebelum = masuk.clone();
         let y = self.eks(b, &mut masuk);
-        if masuk.pc.sama(&sebelum.pc) && Peta::beda(&masuk.env, &sebelum.env).is_empty() {
+        if masuk.pc.sama(&sebelum.pc) && Env::beda(&masuk.env, &sebelum.env).is_empty() {
             return y;
         }
         let mut lewati = j.clone();
@@ -554,11 +557,10 @@ impl<'a> Vc<'a> {
         if indeks.tanpa_panggilan() {
             return (d, self.eks(indeks, j));
         }
-        let akar = tempat::akar(dasar);
+        let akar = tempat::akar(dasar).map(|n| Jejak::nama(n, &j.env).akar);
         let kini = |j: &Jalur| {
-            j.env
-                .get(akar?)
-                .map(|n| (n.term.clone(), n.panjang.clone()))
+            let n = j.env.isi(akar.as_ref()?)?;
+            Some((n.term.clone(), n.panjang.clone()))
         };
         let sebelum = kini(j);
         let i = self.eks(indeks, j);
@@ -585,8 +587,10 @@ impl<'a> Vc<'a> {
     ///
     /// Elemen larik selalu dianggap muat di tipenya. Di kontrak hitungannya
     /// tidak terbatas, jadi elemen yang tidak muat menjadi tidak diketahui.
+    /// Rentang selain rentang tipenya hanya pasti di jalurnya, sedangkan
+    /// fakta ini dapat dipakai di luar jalur itu.
     fn catat_elemen(&mut self, v: &Nl, isi: &str, fakta: String, j: &mut Jalur) {
-        let tentu = !self.spek || v.literal() && self.muat(v);
+        let tentu = !self.spek || v.rentang.is_none() || v.literal() && self.muat(v);
         let syarat = match tentu {
             true => None,
             false => self.syarat_tipe(&v.ty, isi),
@@ -637,6 +641,11 @@ impl<'a> Vc<'a> {
                     let desk = "indeks `ambil` di dalam batas".into();
                     return self.elemen_ke(&a, &i, desk, e, j);
                 }
+                LAMA => {
+                    let nama = args.first().and_then(tempat::akar);
+                    let isi = nama.and_then(|n| self.lama.get(n)).cloned();
+                    return isi.unwrap_or_else(|| self.buram("lama", &hasil_ty));
+                }
                 _ => {
                     for a in args {
                         self.eks(a, j);
@@ -673,9 +682,19 @@ impl<'a> Vc<'a> {
         let prog = self.prog;
         let indeks = self.indeks_fungsi.get(nama).copied();
         let f = indeks.map(|i| &prog.fungsi[i]);
-        let mut argv = Vec::new();
+        let mut argv = Vec::with_capacity(args.len());
+        let mut dipinjam: Vec<(usize, Option<Jejak>)> = Vec::new();
         for (k, a) in args.iter().enumerate() {
             let p = f.and_then(|f| f.params.get(k)).map(|p| &p.ty);
+            if let Some(Ty::Ref { ubah: true, .. }) = p {
+                let dasar = match &a.kind {
+                    ExprKind::Alamat { ubah: true, dasar } => dasar,
+                    _ => a,
+                };
+                dipinjam.push((k, self.telusuri(dasar, j).1));
+                argv.push(Nl::baru("0", Ty::Kosong));
+                continue;
+            }
             let mut n = self.argumen(a, p, j);
             if n.ty == Ty::Teks {
                 self.lengkapi_panjang(&mut n, j);
@@ -686,54 +705,106 @@ impl<'a> Vc<'a> {
         if let (true, Some(i)) = (self.spek, indeks) {
             return self.sebut(i, &argv, baris, j);
         }
-        if let Some(i) = indeks {
-            self.turun_saat_jalan(i, &argv, baris, j);
-        }
         let hasil = f.map_or(hasil_ty, |f| f.hasil.clone());
-        let kontrak = f.filter(|f| {
-            boleh_verifikasi(&f.hasil)
-                && f.params.iter().all(|p| boleh_verifikasi(&p.ty))
-                && !ada_lompat(&f.badan)
-        });
         let hasil = lihat(&hasil).clone();
         let mut res = Nl::baru(self.segar_nilai(&format!("{nama}_hasil"), &hasil), hasil);
-        self.lengkapi_panjang(&mut res, j);
-        if let Some(f) = kontrak {
-            let mut jj = j.clone();
-            for (p, v) in f.params.iter().zip(&argv) {
-                let mut v = v.clone();
-                if yg_bulat(&v.ty) && v.ty != *lihat(&p.ty) {
-                    v.rentang = None;
-                }
-                jj.env.insert(p.nama.clone(), v.bertipe(&p.ty));
-            }
-            if !f.params.iter().any(|p| p.nama == "hasil") {
-                jj.env.insert("hasil".into(), res.clone());
-            }
-            let lama_spek = self.spek_mulai();
-            for e in &f.perlu {
-                let t = self.eks(e, &mut jj);
-                let pc = jj.pc.clone();
-                let desk = format!("prasyarat `{}` saat dipanggil", nama);
-                if t.konstan() == Some(1) {
-                    self.tugas_pasti(desk, e.span.baris);
-                } else {
-                    self.tugas(desk, e.span.baris, t.term, &pc);
-                }
-            }
-            // Fungsi itu sudah selesai dan mengembalikan `res`, jadi
-            // kontraknya berlaku dan `res` nilai matematisnya.
-            if let Some(i) = indeks.filter(|&i| self.logika[i].dipakai && self.logika[i].murni) {
-                let nilai = self.sebut(i, &argv, baris, j);
-                j.pc.push(format!("(= {} {})", res.term, nilai.term));
-            }
-            for e in &f.jamin {
-                let t = self.eks(e, &mut jj);
-                j.pc.push(t.term);
-            }
-            self.spek_selesai(lama_spek);
+        let (Some(i), Some(f)) = (indeks, f) else {
+            self.lengkapi_panjang(&mut res, j);
+            return res;
+        };
+        // Isinya dibaca fungsi itu setelah semua argumennya dihitung.
+        for (k, asal) in &dipinjam {
+            let p = &f.params[*k];
+            let isi = asal.as_ref().and_then(|t| self.baca(t, j));
+            let isi = match isi {
+                Some(n) => n,
+                None => self.sembarang(&p.nama, isi_param(&p.ty), j),
+            };
+            argv[*k] = self.sesuaikan(isi, &p.ty, j);
         }
+        self.turun_saat_jalan(i, &argv, baris, j);
+        self.lengkapi_panjang(&mut res, j);
+        let berkontrak = boleh_verifikasi(&f.hasil)
+            && f.params.iter().all(|p| boleh_param(&p.ty))
+            && !ada_lompat(&f.badan);
+        if !berkontrak {
+            for t in dipinjam.iter().filter_map(|(_, t)| t.as_ref()) {
+                self.lupakan(t, j);
+            }
+            return res;
+        }
+        for (p, v) in f.params.iter().zip(&mut argv) {
+            if yg_bulat(&v.ty) && v.ty != *isi_param(&p.ty) {
+                v.rentang = None;
+            }
+        }
+        let mut jj = Jalur {
+            env: Self::env_param(f, &argv),
+            pc: j.pc.clone(),
+            hidup: true,
+        };
+        let luar = self.spek_mulai();
+        for e in &f.perlu {
+            let t = self.eks(e, &mut jj);
+            let pc = jj.pc.clone();
+            let desk = format!("prasyarat `{}` saat dipanggil", nama);
+            if t.konstan() == Some(1) {
+                self.tugas_pasti(desk, baris);
+            } else {
+                self.tugas(desk, baris, t.term, &pc);
+            }
+        }
+        // Fakta tentang nilai di dalam klausanya tetap berlaku sesudahnya.
+        j.pc = jj.pc;
+        // Fungsi itu sudah selesai dan mengembalikan `res`, jadi kontraknya
+        // berlaku dan `res` nilai matematisnya.
+        if self.logika[i].dipakai && self.logika[i].murni {
+            let nilai = self.sebut(i, &argv, baris, j);
+            j.pc.push(format!("(= {} {})", res.term, nilai.term));
+        }
+        let lama = self.isi_sesudah(f, &dipinjam, &mut argv, j);
+        let lama = std::mem::replace(&mut self.lama, lama);
+        jj.env = Self::env_param(f, &argv);
+        jj.pc = j.pc.clone();
+        if !f.params.iter().any(|p| p.nama == "hasil") {
+            jj.env.ikat("hasil", res.clone());
+        }
+        for e in &f.jamin {
+            let t = self.eks(e, &mut jj);
+            jj.pc.push(t.term);
+        }
+        j.pc = jj.pc;
+        self.lama = lama;
+        self.spek_selesai(luar);
         res
+    }
+
+    /// `f` sudah selesai: isi yang dipinjamnya boleh menjadi apa saja, dan
+    /// `argv` menjadi isi barunya. Hasilnya isi lamanya, menurut nama
+    /// parameternya.
+    fn isi_sesudah(
+        &mut self,
+        f: &Fungsi,
+        dipinjam: &[(usize, Option<Jejak>)],
+        argv: &mut [Nl],
+        j: &mut Jalur,
+    ) -> HashMap<String, Nl> {
+        let mut semua = HashMap::new();
+        for (k, asal) in dipinjam {
+            let p = &f.params[*k];
+            let baru = asal.as_ref().and_then(|t| self.lupakan(t, j));
+            let baru = match baru {
+                Some(n) => n,
+                None => self.sembarang(&p.nama, isi_param(&p.ty), j),
+            };
+            let mut baru = self.sesuaikan(baru, &p.ty, j);
+            if let Ty::Irisan(_) = baru.ty {
+                baru.panjang.clone_from(&argv[*k].panjang);
+            }
+            let lama = std::mem::replace(&mut argv[*k], baru);
+            semua.insert(p.nama.clone(), lama);
+        }
+        semua
     }
 }
 

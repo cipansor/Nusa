@@ -1021,6 +1021,9 @@ fungsi buka(x: [bil; 3]) -> bil jamin hasil == 3 { ubah n = 0; untuk i, v dalam 
 fungsi rentang(p: &Peta<bil8, nat8>, h: &Himpunan<bil8>) -> bil { untuk k, v dalam p { tegas k >= -128 dan v <= 255 } untuk k dalam h { tegas k <= 127 } kembali 0 }
 fungsi isi(k: bil) -> bil jamin hasil == 2 { ubah p: Peta<bil, bil> = peta(); p[k] = 3; p.hapus(k); ubah h: Himpunan<bil> = himpunan(); h.tambah(k); kembali 2 }
 fungsi medan(a: S) -> S jamin hasil.n == 3 { ubah b = a; b.p[1] = 2; b.n = 3; kembali b }
+fungsi catat(p: &ubah Peta<bil, bil>, n: &ubah bil) jamin n == lama(n) - lama(n) { p[n] = 3; n = 0 }
+fungsi x_tulis(p: &ubah Peta<bil, bil>) jamin p == lama(p) { p[1] = 3 }
+fungsi x_punya(p: &ubah Peta<bil, bil>) jamin p.punya(1) == lama(p).punya(1) { p[1] = 3 }
 fungsi x_ada(k: bil) -> log jamin hasil { ubah p: Peta<bil, bil> = peta(); p[k] = 3; kembali p.punya(k + 0) }
 fungsi x_sama(a: S) -> log jamin hasil { ubah b = a; b.p[1] = 2; kembali b.p == b.p }
 fungsi x_kosong() -> log jamin bukan hasil { ubah p: Peta<bil, bil> = peta(); kembali p.punya(1) }
@@ -1032,7 +1035,7 @@ fungsi l_baca(p: &Peta<bil, bil>) -> bil { kembali p[1] }
 fungsi l_tambah(k: bil) { ubah p: Peta<bil, bil> = peta(); p[k] = 1; p[k] += 1 }
 fungsi l_keluarkan() -> bil { ubah p: Peta<bil, bil> = peta(); kembali p.keluarkan(1) }
 fungsi l_dalam() { ubah p: Peta<bil, [bil; 2]> = peta(); p[1][0] = 3 }
-fungsi l_ubah(p: &ubah Peta<bil, bil>) { p[1] = 3 }
+fungsi l_ubah(p: &ubah Peta<bil, bil>) { p[1] += 3 }
 fungsi l_panjang(p: &Peta<bil, bil>) -> bil jamin hasil >= 0 { kembali panjang(p) }
 fungsi utama() { }
 ";
@@ -1040,7 +1043,9 @@ fungsi utama() { }
     let o = nusa(&["bukti", f.to_str().unwrap()]);
     let k = teks(&o.stdout);
     if k.is_empty() {
-        eprintln!("dilewati: {}", teks(&o.stderr));
+        let galat = teks(&o.stderr);
+        assert!(galat.contains("z3"), "{galat}");
+        eprintln!("dilewati: {galat}");
         return;
     }
     for baris in ISI.lines().filter(|l| l.starts_with("fungsi ")) {

@@ -134,8 +134,9 @@ nilai, `contoh/robot.ns` untuk pola bersarang dan pola literal,
 `contoh/wadah.ns` untuk generik, `contoh/pohon.ns` untuk tipe rekursif,
 `contoh/diskon.ns` untuk fungsi sebagai nilai, `contoh/kamus.ns` untuk `Peta`
 dan `Himpunan`, `contoh/induksi.ns` untuk
-kontrak yang dibuktikan dengan induksi dan lemma, dan `contoh/bentuk.ns` untuk
-struk, enumerasi, dan pohon yang terbukti.
+kontrak yang dibuktikan dengan induksi dan lemma, `contoh/bentuk.ns` untuk
+struk, enumerasi, dan pohon yang terbukti, dan `contoh/rekening.ns` untuk
+kontrak fungsi yang mengubah datanya di tempat.
 
 Penafsir sengaja **tidak** melonggarkan keamanan: ia selalu memeriksa batas
 indeks, luber, dan pembagian nol walau `--bebas-jaga` diberikan — pembuangan
@@ -380,6 +381,36 @@ fungsi cari(a: [bil], kunci: bil) -> bil
 bukti`, tidak dijalankan, dan boleh memanggil fungsi lain (§5.2).
 
 Parameter `&ubah` adalah pinjaman eksklusif, `&T` pinjaman bersama.
+
+**`lama(x)`.** Fungsi yang mengubah parameter `&ubah` menjelaskan perubahannya
+dengan membandingkan isi sesudah dan sebelumnya:
+
+```
+fungsi tarik(r: &ubah Rekening, uang: bil) -> log
+    perlu uang >= 0 dan r.saldo >= 0
+    jamin hasil == (lama(r).saldo >= uang)
+    jamin r.saldo == (jika hasil { lama(r).saldo - uang } lain { lama(r).saldo })
+{
+    jika r.saldo < uang { kembali salah }
+    r.saldo -= uang
+    kembali benar
+}
+```
+
+| Di dalam | `r` berarti | `lama(r)` |
+|---|---|---|
+| `perlu`, `susut` | isinya saat fungsi dipanggil | tidak perlu, jadi ditolak (`E0422`) |
+| `jamin` | isinya saat fungsi selesai | isinya saat fungsi dipanggil |
+| `invarian`, argumen lemma | isinya saat itu | isinya saat fungsi dipanggil |
+
+- Yang ditulis di dalam kurung selalu nama parameternya: `lama(r).saldo`, bukan
+  `lama(r.saldo)`.
+- `lama` bukan kata kunci. Variabel boleh tetap bernama `lama`, dan fungsi
+  `lama` buatan sendiri didahulukan.
+- Kontrak hanya melihat: `&ubah`, fungsi yang menerimanya, dan metode yang
+  mengubah isinya ditolak di sana (`E0423`).
+
+Contoh lengkapnya ada di `contoh/rekening.ns`.
 
 **Nilai utuh lewat pinjaman.** Di dalam fungsi, `x: &ubah T` dibaca dan ditulis
 seperti variabel bertipe `T`; tidak ada operator khusus untuk membukanya, dan
@@ -1293,6 +1324,8 @@ galat[E0320]: `d` sudah dipindahkan (move); nilai tidak boleh dipakai lagi
 | `E0419` | `susut` bukan bilangan bulat |
 | `E0420` | kunci `Peta`/`Himpunan`, atau nilai bawaan `ambil`, bertipe lain |
 | `E0421` | `p.ambil(k, bawaan)` atas nilai yang tidak dapat disalin |
+| `E0422` | `lama(…)` di luar `jamin`, `invarian`, dan argumen lemma, atau isinya bukan nama parameter `&ubah` |
+| `E0423` | kontrak atau lemma mengubah sesuatu: `&ubah x`, fungsi yang menerima `&ubah`, atau metode seperti `tambah` |
 | `E0211` | ada jalur yang tidak mengembalikan nilai |
 
 ### 4.1 Contoh: peminjaman eksklusif
@@ -1347,11 +1380,16 @@ larik, irisan, struk, dan enumerasi, juga yang rekursif) diterjemahkan menjadi
   operasi yang belum dimodelkan sama sekali (mis. `sisip`, `hapus`,
   `keluarkan`, dan `tukar` pada `Daftar`, atau membaca `p[k]`) membuat fungsinya
   dilaporkan *dilewati*;
-* `&ubah x` yang diteruskan atau disimpan membuat isi `x` tidak diketahui lagi
-  (simbol segar); bila yang dipinjam satu medan atau elemen, hanya bagian itu.
-  Nilai yang dibaca lewat `&ubah` yang disimpan juga simbol segar, dan fungsi
-  dengan parameter `&ubah` dilaporkan *dilewati*. Parameter `&T` dimodelkan
-  seperti nilainya;
+* parameter `&T` dimodelkan seperti nilainya, dan parameter `x: &ubah T` seperti
+  variabel berisi nilai itu yang dapat berubah; `lama(x)` adalah isi awalnya;
+* `tetap r = &ubah x.y` adalah **nama lain** untuk `x.y`: yang ditulis lewat `r`
+  langsung diketahui di `x`, dan sebaliknya bagian lain dari `x` tetap diketahui.
+  Begitu pula ikatan di `cocok &ubah x`. Pinjaman yang disimpan di dalam nilai
+  lain (mis. `[&ubah a, &ubah b]`) atau lebih dari 128 lapis dalamnya tidak
+  dilacak: isi tempat asalnya menjadi simbol segar sejak dipinjam;
+* `f(&ubah x)` mengganti isi `x` dengan simbol segar yang hanya diketahui lewat
+  `jamin` milik `f`; bila yang dipinjam satu medan atau elemen, hanya bagian itu.
+  Jadi yang tidak disebut di `jamin` dianggap mungkin berubah;
 * sisi kanan `dan`/`atau` diperlakukan sebagai cabang: kewajibannya boleh
   memakai sisi kiri (`i < panjang(a) dan a[i] > 0`), dan faktanya tidak
   bocor ke luar;
@@ -1360,7 +1398,7 @@ larik, irisan, struk, dan enumerasi, juga yang rekursif) diterjemahkan menjadi
   berakhir `gagal`/`kembali` tidak ikut digabung;
 * `cocok` memecah jalur per kasus: di dalam `kasus Satu(n)`, nilainya diketahui
   bervarian `Satu` dengan muatan `n`, dan kasus-kasus sebelumnya diketahui
-  tidak cocok. `cocok &ubah x` menulis perubahan pada ikatannya kembali ke `x`;
+  tidak cocok;
 * loop rentang/koleksi dengan batas atau panjang tetap yang kecil dibuka per
   iterasi agar bukti luber dan indeks tidak kehilangan nilai awal; loop lain,
   dan setiap loop yang punya **invarian**, dibuktikan dengan induksi: invarian
@@ -1369,7 +1407,7 @@ larik, irisan, struk, dan enumerasi, juga yang rekursif) diterjemahkan menjadi
   loop `i` bernilai `b` (`b + 1` untuk `a..=b`), atau `a` bila rentangnya
   kosong;
 * `kembali` memeriksa `jamin` (dengan `hasil` = nilai kembali, dan nama
-  parameter = nilainya saat dipanggil, walau sudah dibayangi);
+  parameter = parameternya, walau di sana sudah dibayangi);
 * pemanggilan fungsi memeriksa `perlu`-nya dan **mengandaikan** `jamin`-nya,
   apa pun tipe hasilnya, tanpa melihat badannya — jadi verifikasi tetap modular.
 
@@ -1749,10 +1787,10 @@ setiap tahap bisa dipakai dan diuji langsung dari Rust.
 |---|---|---|
 | `src/sintaks/` | `lex.rs` (lexer, kata kunci Indonesia), `ast.rs`, `salin.rs` (penyalin deklarasi generik), `urai/` (pengurai presedensi dengan batas kedalaman: `deklarasi`, `pernyataan`, `pola`, `ekspresi`, `interpolasi`) | ±5.250 |
 | `src/ruang.rs` | ruang nama per berkas: impor, alias, penggabungan modul menjadi satu program | ±1.540 |
-| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `rekursif` (tipe yang memuat dirinya), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `pola` (pohon keputusan `cocok`), `panggilan` (dua fase, pinjaman ulang), `generik` (penyimpulan tipe, salinan per tipe, anggarannya), `closure` (tangkapan, tipe parameter), `kontrak` (`perlu`/`jamin`/`susut` dan `lemma`), `peta` (aturan kunci dan metodenya) | ±10.200 |
+| `src/analisis/` | pemeriksa semantik: `deklarasi` (aturan tipe), `rekursif` (tipe yang memuat dirinya), `alur`, `kepemilikan` (pindah, pinjaman, tempat), `pernyataan`, `ekspresi`, `percabangan` (`jika`/`cocok` sebagai nilai), `pola` (pohon keputusan `cocok`), `panggilan` (dua fase, pinjaman ulang), `generik` (penyimpulan tipe, salinan per tipe, anggarannya), `closure` (tangkapan, tipe parameter), `kontrak` (`perlu`/`jamin`/`susut` dan `lemma`), `peta` (aturan kunci dan metodenya) | ±10.340 |
 | `src/tafsir/` | `turun.rs` (AST → kode berslot), `kode.rs`, `nilai.rs`, `teks.rs` (penyangga teks), `sistem.rs` (papan ketik, berkas, argumen), `peta.rs` (tabel hash berurutan), `sajian.rs` (keluaran bertampung), `mesin/` (penafsir: `ekspresi`, `tempat`, `panggilan`, `pernyataan`, `pustaka`, `peta`, `sistem`) | ±6.630 |
 | `src/llvm/` | pembangkit LLVM IR tekstual (SSA via alloca): `pernyataan`, `percabangan`, `pola`, `ekspresi`, `tempat` (penjaga, irisan), `agregat` (nilai besar lewat alamat), `banding`, `enumerasi`, `panggilan`, `teks` (hitungan rujukan), `pustaka` (juga fungsi sistem), `fungsi` (closure, panggilan lewat nilai, `urutkan`), `peta` | ±6.660 |
-| `src/bukti/` | pembangkit VC + SMT-LIB2: `bentuk` (struk, enumerasi, dan kesamaannya), `cocok`, `tempat` (membaca dan menulis bagian nilai), `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `diubah` (yang ditulis sebuah loop), `logika` (fungsi mana yang menjadi definisi, ukuran rekursinya), `definisi` (fakta definisi, induksi, lemma), `teks`, `contoh` (contoh penyangkal), `z3` (batas waktu keras) | ±7.140 |
+| `src/bukti/` | pembangkit VC + SMT-LIB2: `bentuk` (struk, enumerasi, dan kesamaannya), `cocok`, `lingkup` (arti setiap nama: variabel, bayangan, pinjaman), `tempat` (membaca dan menulis bagian nilai), `pernyataan`, `ekspresi`, `pengulangan` (unroll/havok), `diubah` (yang ditulis sebuah loop), `logika` (fungsi mana yang menjadi definisi, ukuran rekursinya), `definisi` (fakta definisi, induksi, lemma), `teks`, `contoh` (contoh penyangkal), `z3` (batas waktu keras) | ±7.480 |
 | `src/pustaka.rs` | metode `teks` yang dipakai bersama semua tahap: nama, tipe, pencarian dua arah, pembaca bilangan | ±450 |
 | `src/sistem.rs` | fungsi yang menyentuh papan ketik, berkas, dan argumen: nama, argumen, tipe | ±110 |
 | `src/kompilasi/` | pemuat modul (`impor`), pencarian alat, perakitan & penautan, cache runtime, berkas sementara privat | ±1.020 |
@@ -1770,7 +1808,7 @@ dibangkitkan, tetap cepat karena `llc -O2`.
 ## 9. Uji
 
 ```bash
-cargo test                 # unit, 196 regresi, pinjaman, nilai_utuh, percabangan, muatan, pola, modul, generik, rekursif, closure, peta, lemma, teks, masukan, berkas, skala, dan enam uji acak
+cargo test                 # unit, 196 regresi, pinjaman, nilai_utuh, percabangan, muatan, pola, modul, generik, rekursif, closure, peta, lemma, bentuk, ubah_bukti, teks, masukan, berkas, skala, dan enam uji acak
 ./uji/jalankan.sh          # uji ujung-ke-ujung + kesetaraan dua mesin
 ```
 
@@ -1806,7 +1844,10 @@ Enam uji berbasis program acak, tanpa dependensi luar:
   salah menggagalkan uji.
 * **`tests/bentuk_acak.rs`** — hal yang sama untuk struk, enumerasi, `cocok`,
   dan pohon: keadaan yang sungguh tercapai tidak boleh dinyatakan mustahil, dan
-  klaim yang dinyatakan terbukti dijalankan pada ratusan masukan acak.
+  klaim yang dinyatakan terbukti dijalankan pada ratusan masukan acak. Fungsi
+  acak berparameter `&ubah` juga dijalankan: perubahan yang sungguh terjadi pada
+  parameternya tidak boleh dinyatakan mustahil, baik di fungsinya (dengan
+  `lama`) maupun di pemanggilnya.
 
 `tests/pinjaman.rs` memuat tabel program sah dan tidak sah untuk aturan
 pinjaman; yang sah dijalankan di kedua mesin. `tests/teks.rs` menjalankan
@@ -1832,8 +1873,9 @@ lima tipe kunci sekaligus yang setiap keluarannya dicocokkan dengan rujukan
 polos;
 `tests/lemma.rs` untuk induksi, `susut`, dan lemma, termasuk pembuktian yang
 berputar atau tidak berdasar, yang wajib tetap tak terbukti; `tests/bentuk.rs`
-untuk struk, enumerasi, `cocok`, dan pohon di `nusa bukti`, dengan klaim benar
-dan klaim hampir benar yang berpasangan.
+untuk struk, enumerasi, `cocok`, dan pohon di `nusa bukti`, dan
+`tests/ubah_bukti.rs` untuk parameter `&ubah`, `lama`, dan pinjaman lokal,
+keduanya dengan klaim benar dan klaim hampir benar yang berpasangan.
 
 Sesi panjang (benih dicetak agar temuan bisa diulang; program yang berbeda
 disimpan di `target/tmp/diferensial-<benih>/beda*.ns`):
@@ -1872,17 +1914,18 @@ test result: ok. 11 passed; 0 failed          (peta)
 test result: ok. 15 passed; 0 failed          (lemma)
 test result: ok. 1 passed; 0 failed           (lemma_acak)
 test result: ok. 11 passed; 0 failed          (bentuk)
-test result: ok. 2 passed; 0 failed           (bentuk_acak)
+test result: ok. 13 passed; 0 failed          (ubah_bukti)
+test result: ok. 3 passed; 0 failed           (bentuk_acak)
 test result: ok. 3 passed; 0 failed           (kesehatan_bukti)
 test result: ok. 14 passed; 0 failed          (teks)
 test result: ok. 8 passed; 0 failed           (masukan)
 test result: ok. 8 passed; 0 failed           (berkas)
-test result: ok. 42 passed; 0 failed          (skala)
-ringkasan uji: 120 lulus, 0 gagal
+test result: ok. 43 passed; 0 failed          (skala)
+ringkasan uji: 125 lulus, 0 gagal
 ```
 
-Cakupan: 25 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
-dengan biner** pada 24 contoh dan satu program unit (bilangan bertipe sempit,
+Cakupan: 26 program contoh (periksa + bangun + tafsir), **kesetaraan penafsir
+dengan biner** pada 25 contoh dan satu program unit (bilangan bertipe sempit,
 `sebagai`, `lanjut`/`henti`, teks, larik), verifikasi formal (semua terbukti
 vs. jujur tak terbukti), penjaga runtime di kedua mode, penolakan
 `--bebas-jaga`, dan 8 program tidak aman yang **wajib** ditolak dengan kode
@@ -1910,7 +1953,7 @@ dengan muatan apa saja, `cocok` dengan pola bersarang dan pemeriksaan kelengkapa
 `cocok` sebagai nilai, fungsi, struk, dan enumerasi generik, tipe rekursif dan
 `Daftar` bersarang, fungsi sebagai nilai (closure) dan `urutkan`, alias `jenis`, modul dengan ruang nama sendiri dan impor selektif, kontrol alur lengkap, kontrak
 + invarian + `tegas`, verifikasi SMT untuk bilangan bulat, larik, struk,
-enumerasi, dan `cocok` dengan induksi dan lemma, penjaga runtime, `teks` yang bisa disambung, dipotong, dicari, dipisah, dan diubah ke
+enumerasi, `cocok`, dan perubahan lewat `&ubah`, dengan induksi dan lemma, penjaga runtime, `teks` yang bisa disambung, dipotong, dicari, dipisah, dan diubah ke
 angka, `Daftar<teks>`, papan ketik, berkas, argumen baris perintah,
 `--bebas-jaga`, blok `takaman` yang wajib diaktifkan eksplisit, pesan
 galat berbahasa Indonesia dengan saran "mungkin maksud Anda", interpolasi di
@@ -1930,7 +1973,7 @@ Yang **belum** (dan tidak diklaim ada):
 * closure yang memanggil dirinya sendiri, dan metode siap pakai seperti
   `saring` atau `petakan` (mudah ditulis sendiri, lihat `contoh/diskon.ns`);
 * verifikasi untuk `pecah`, isi `teks` (selain panjang dan nilai bilangannya),
-  isi `Daftar<T>` dan `Peta<K, V>`, parameter `&ubah`, `henti`/`lanjut`, serta fungsi sebagai
+  isi `Daftar<T>` dan `Peta<K, V>`, `henti`/`lanjut`, serta fungsi sebagai
   nilai (dilaporkan sebagai "dilewati" atau tak terbukti, bukan diklaim
   terbukti);
 * deklarasi privat: semua isi modul dapat diimpor; pengelola paket dan jalur
@@ -1948,9 +1991,9 @@ Yang **belum** (dan tidak diklaim ada):
 Seluruh bahasa yang dijelaskan di README ini berperilaku sama di penafsir dan di
 biner.
 
-Peta jalan: parameter `&ubah` di `bukti` (dengan `lama(…)` di dalam kontrak),
-lalu isi dan panjang `Daftar`. Sesudah itu, menulis pengurai Nusa dalam Nusa
-sendiri; `Peta` dan `Himpunan` adalah bagian terakhir yang diperlukannya.
+Peta jalan: isi dan panjang `Daftar` di `bukti`. Sesudah itu, menulis pengurai
+Nusa dalam Nusa sendiri; `Peta` dan `Himpunan` adalah bagian terakhir yang
+diperlukannya.
 
 ---
 

@@ -1,0 +1,116 @@
+// Fungsi yang mengubah datanya di tempat, dan terbukti benar:
+//
+//     nusa bukti contoh/rekening.ns
+//
+// Di `jamin`, `r` berarti isinya sesudah fungsi selesai, dan `lama(r)` isinya
+// saat fungsi dipanggil.
+
+enumerasi Status { Aktif, Beku(bil) }
+
+struk Rekening { nomor: bil, saldo: bil, status: Status }
+
+// Dipakai di dalam kontrak: hanya saldonya yang boleh berbeda.
+fungsi selain_saldo(a: &Rekening, b: &Rekening) -> log {
+    kembali a.nomor == b.nomor dan a.status == b.status
+}
+
+fungsi buka(nomor: bil, saldo: bil) -> Rekening
+    jamin hasil == Rekening { nomor: nomor, saldo: saldo, status: Status::Aktif }
+{
+    kembali Rekening { nomor: nomor, saldo: saldo, status: Status::Aktif }
+}
+
+fungsi setor(r: &ubah Rekening, uang: bil)
+    perlu r.saldo >= 0 dan r.saldo <= 1000000000
+    perlu uang >= 0 dan uang <= 1000000000
+    jamin r.saldo == lama(r).saldo + uang
+    jamin selain_saldo(&r, &lama(r))
+{
+    r.saldo += uang
+}
+
+// `salah` bila uangnya kurang atau rekeningnya beku; isinya lalu tetap.
+fungsi tarik(r: &ubah Rekening, uang: bil) -> log
+    perlu uang >= 0 dan r.saldo >= 0
+    jamin hasil == (lama(r).status == Status::Aktif dan lama(r).saldo >= uang)
+    jamin r.saldo == (jika hasil { lama(r).saldo - uang } lain { lama(r).saldo })
+    jamin selain_saldo(&r, &lama(r))
+{
+    jika r.status != Status::Aktif atau r.saldo < uang { kembali salah }
+    r.saldo -= uang
+    kembali benar
+}
+
+// Uang tidak hilang dan tidak muncul begitu saja. Yang dilihat dari `tarik` dan
+// `setor` hanya kontraknya, bukan badannya.
+fungsi kirim(asal: &ubah Rekening, tujuan: &ubah Rekening, uang: bil) -> log
+    perlu uang >= 0 dan uang <= 1000000000
+    perlu asal.saldo >= 0
+    perlu tujuan.saldo >= 0 dan tujuan.saldo <= 1000000000
+    jamin asal.saldo + tujuan.saldo == lama(asal).saldo + lama(tujuan).saldo
+    jamin hasil == (lama(asal).status == Status::Aktif dan lama(asal).saldo >= uang)
+    jamin asal.saldo == (jika hasil { lama(asal).saldo - uang } lain { lama(asal).saldo })
+    jamin selain_saldo(&asal, &lama(asal)) dan selain_saldo(&tujuan, &lama(tujuan))
+{
+    jika bukan tarik(asal, uang) { kembali salah }
+    setor(tujuan, uang)
+    kembali benar
+}
+
+// Setiap pelanggaran dihitung. Isi varian ditulis langsung di tempatnya.
+fungsi langgar(r: &ubah Rekening)
+    perlu cocok r.status { kasus Beku(kali) { kali < 1000 } lainnya { benar } }
+    jamin r.saldo == lama(r).saldo dan r.nomor == lama(r).nomor
+    jamin r.status == cocok lama(r).status {
+        kasus Beku(kali) { Status::Beku(kali + 1) }
+        kasus Aktif { Status::Beku(1) }
+    }
+{
+    cocok &ubah r.status {
+        kasus Beku(kali) {
+            kali += 1
+            kembali
+        }
+        lainnya { }
+    }
+    r.status = Status::Beku(1)
+}
+
+// `saldo` nama lain untuk `r.saldo`. `invarian` juga boleh menyebut isi awal.
+fungsi bunga(r: &ubah Rekening, tahun: bil)
+    perlu r.saldo >= 0 dan r.saldo <= 1000000000
+    jamin r.saldo >= lama(r).saldo
+    jamin selain_saldo(&r, &lama(r))
+{
+    tetap saldo = &ubah r.saldo
+    untuk i dalam 0..tahun
+        invarian saldo >= lama(r).saldo
+    {
+        jika saldo <= 1000000000 { saldo += saldo / 20 }
+    }
+}
+
+fungsi utama() {
+    ubah ani = buka(1, 500)
+    ubah budi = buka(2, 40)
+
+    tetap jadi = kirim(&ubah ani, &ubah budi, 200)
+    tegas jadi dan ani.saldo == 300 dan budi.saldo == 240
+    cetak("kirim 200: {jadi}, ani {ani.saldo}, budi {budi.saldo}")
+
+    tetap lebih = kirim(&ubah budi, &ubah ani, 1000)
+    tegas bukan lebih dan ani.saldo == 300 dan budi.saldo == 240
+    cetak("kirim 1000: {lebih}, ani {ani.saldo}, budi {budi.saldo}")
+
+    langgar(&ubah budi)
+    langgar(&ubah budi)
+    tegas budi == Rekening { nomor: 2, saldo: 240, status: Status::Beku(2) }
+
+    tetap beku = kirim(&ubah budi, &ubah ani, 10)
+    tegas bukan beku
+    cetak("kirim saat beku: {beku}")
+
+    bunga(&ubah ani, 3)
+    tegas ani.nomor == 1 dan ani.saldo >= 300
+    cetak("ani sesudah 3 tahun: {ani.saldo}")
+}

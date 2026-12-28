@@ -61,7 +61,7 @@ for f in contoh/*.ns; do
 done
 
 echo "== kesetaraan penafsir dengan hasil kompilasi =="
-for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan pesanan pilihan wadah pohon robot kata kas lampu catatan toko diskon induksi bentuk; do
+for d in halo pemula teks daftar struk pencarian faktorial padu interpolasi muatan pesanan pilihan wadah pohon robot kata kas lampu catatan toko diskon induksi bentuk rekening; do
   harap_sama "$d"
 done
 
@@ -163,6 +163,7 @@ harap_sukses "bukti pencarian.ns (semua tugas terbukti)" "$NUSA" bukti contoh/pe
 harap_sukses "bukti faktorial.ns (semua tugas terbukti)" "$NUSA" bukti contoh/faktorial.ns
 harap_sukses "bukti induksi.ns (semua tugas terbukti)" "$NUSA" bukti contoh/induksi.ns
 harap_sukses "bukti bentuk.ns (semua tugas terbukti)" "$NUSA" bukti contoh/bentuk.ns
+harap_sukses "bukti rekening.ns (semua tugas terbukti)" "$NUSA" bukti contoh/rekening.ns
 if "$NUSA" bukti contoh/jaga.ns >"$TMP/b" 2>&1; then
   no "bukti jaga.ns seharusnya melaporkan tugas tak terbukti"
 else

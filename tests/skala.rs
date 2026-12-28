@@ -1822,6 +1822,113 @@ lemma l(p: &P) jamin c(&c(p)) == p {{ cocok p {{ kasus Cabang(a, _, b) {{\n{}}} 
     }
 }
 
+/// Pinjaman adalah nama lain untuk tempat asalnya, jadi menulis lewatnya hanya
+/// membayar bagian yang ditulis: tidak ada salinan yang ditulis balik di akhir
+/// setiap lingkup, dan pinjaman dari pinjaman tidak menumpuk.
+#[test]
+fn pinjaman_linear_di_verifier() {
+    let deret = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<String>();
+    let set = "fungsi set(x: &ubah bil, n: bil) -> bil jamin x == n jamin hasil == lama(x) { tetap h = x; x = n; kembali h }\n";
+    let medan = deret(1_000, &|i| format!("m{i}: bil, "));
+    let kasus = [
+        (
+            "lokal",
+            format!(
+                "fungsi f(x: &ubah bil) jamin x == 5999 {{\n{}}}\n",
+                deret(6_000, &|i| format!("{{ tetap r = &ubah x; r = {i} }}\n"))
+            ),
+        ),
+        (
+            "rantai",
+            format!(
+                "fungsi f(x: &ubah bil) jamin x == 1 {{ tetap r0 = &ubah x\n{}r5000 = 1 }}\n",
+                deret(5_000, &|i| format!("tetap r{} = &ubah r{i}\n", i + 1))
+            ),
+        ),
+        (
+            // Lebih dalam dari yang dilacak: dilupakan, bukan ditelusuri.
+            "dalam",
+            format!(
+                "struk S0 {{ x: bil }}\n{}fungsi f(s: &ubah S900) jamin s.b == lama(s).b {{ tetap r900 = &ubah s\n{}r0.x = 1 }}\n",
+                deret(900, &|i| format!("struk S{} {{ s: S{i}, b: bil }}\n", i + 1)),
+                deret(900, &|i| format!("tetap r{} = &ubah r{}.s\n", 899 - i, 900 - i))
+            ),
+        ),
+        (
+            "medan",
+            format!(
+                "struk S {{ {medan} }}\nfungsi f(s: &ubah S, k: bil) jamin s.m0 == lama(s).m0 atau k > 0 {{\n{}}}\n",
+                deret(1_000, &|i| format!("jika k > {i} {{ tetap r = &ubah s.m{i}; r = {i} }}\n"))
+            ),
+        ),
+        (
+            "muatan",
+            format!(
+                "enumerasi V {{ N, B({}) }}\nfungsi f(v: &ubah V) jamin v == V::N atau lama(v) != V::N {{ cocok v {{ kasus B({}) {{\n{}}} lainnya {{ }} }} }}\n",
+                deret(1_000, &|_| "bil, ".into()),
+                deret(1_000, &|i| format!("m{i}, ")),
+                deret(1_000, &|i| format!("m{i} = {i}\n")),
+            ),
+        ),
+        (
+            "panggilan",
+            format!(
+                "{set}fungsi f(a: &ubah [bil; 9]) jamin a[1] == 991 {{\n{}}}\n",
+                deret(1_000, &|i| format!("tetap h{i} = set(&ubah a[{}], {i})\n", i % 9 % 8)),
+            ),
+        ),
+        (
+            "parameter",
+            format!(
+                "fungsi f({}) perlu x0 == 0 {} {{\n{}}}\nfungsi g() {{\n{}f({})\ntegas x7 == 4 }}\n",
+                deret(1_000, &|i| format!("x{i}: &ubah bil, ")),
+                deret(1_000, &|i| format!("jamin x{i} == lama(x{i}) / 2 + 1 ")),
+                deret(1_000, &|i| format!("x{i} = x{i} / 2 + 1\n")),
+                deret(1_000, &|i| format!("ubah x{i} = {i}\n")),
+                deret(1_000, &|i| format!("&ubah x{i}, ")),
+            ),
+        ),
+        (
+            "bayangan",
+            format!(
+                "fungsi f(x: &ubah bil) jamin x == lama(x) {{\n{}}}\n",
+                deret(5_000, &|i| format!("{{ tetap x = {i}; {{ tetap x = x + 1; cetak(x) }} }}\n")),
+            ),
+        ),
+        (
+            "keluar",
+            format!(
+                "fungsi f(x: &ubah bil) jamin x >= lama(x) {{\n{}}}\n",
+                deret(1_000, &|i| format!("jika x == {i} {{ tetap r = &ubah x; r += 1; kembali }}\n")),
+            ),
+        ),
+        (
+            "loop",
+            format!(
+                "struk T {{ a: bil, b: bil }}\nfungsi f(t: &ubah T, k: bil) jamin t.b == lama(t).b {{ tetap r = &ubah t.a\n{}}}\n",
+                deret(1_500, &|_| "untuk i dalam 0..k { r = i }\n".into()),
+            ),
+        ),
+    ];
+    for (nama, isi) in kasus {
+        let f = tulis(
+            &format!("pinjaman_{nama}.ns"),
+            &format!("{isi}fungsi utama() {{ }}\n"),
+        );
+        let (o, lama) = jalankan_terukur(&["bukti", f.to_str().unwrap()]);
+        let keluar = String::from_utf8_lossy(&o.stdout);
+        if !keluar.contains("ringkasan") {
+            assert!(galat(&o).contains("z3"), "{nama}: {}", galat(&o));
+            return;
+        }
+        let akhir = keluar.lines().last().unwrap_or_default();
+        assert!(o.status.success(), "{nama}: {akhir}");
+        assert!(akhir.contains(" 0 fungsi dilewati"), "{nama}: {akhir}");
+        assert!(lama < BATAS, "{nama}: {lama:?}");
+        eprintln!("{nama}: {lama:?} {akhir}");
+    }
+}
+
 /// Setiap operasi `Peta` dan `Himpunan` rata-rata tetap biayanya: juga bila
 /// isinya selalu diambil dari depan, dari belakang, atau hampir kosong, dan
 /// bila kuncinya berpola.

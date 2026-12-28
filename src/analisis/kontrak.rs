@@ -17,9 +17,17 @@ impl Pemeriksa<'_> {
         hasil
     }
 
-    /// Tipe satu klausa kontrak.
+    /// Seperti [`Self::di_kontrak`], di bagian yang boleh menyebut `lama(x)`.
+    fn dengan_lama<T>(&mut self, isi: impl FnOnce(&mut Self) -> T) -> T {
+        let luar = std::mem::replace(&mut self.ctx.boleh_lama, true);
+        let hasil = self.di_kontrak(isi);
+        self.ctx.boleh_lama = luar;
+        hasil
+    }
+
+    /// Tipe satu `jamin` atau `invarian`.
     pub(super) fn klausa(&mut self, e: &Expr) -> Ty {
-        self.di_kontrak(|s| s.eks(e, Some(&Ty::Log)))
+        self.dengan_lama(|s| s.eks(e, Some(&Ty::Log)))
     }
 
     pub(super) fn invarian(&mut self, invarian: &[Expr]) {
@@ -38,7 +46,7 @@ impl Pemeriksa<'_> {
     /// `perlu`, `jamin`, dan `susut` fungsi `f`.
     pub(super) fn kontrak_fungsi(&mut self, f: &Fungsi) {
         for e in &f.perlu {
-            let t = self.klausa(e);
+            let t = self.di_kontrak(|s| s.eks(e, Some(&Ty::Log)));
             self.wajib_log("perlu", e, &t);
         }
         for e in &f.susut {
@@ -65,6 +73,83 @@ impl Pemeriksa<'_> {
             let pesan = format!("`{klausa}` harus bertipe `log`, bukan `{}`", t.sebutan());
             self.galat(e.span, pesan, "E0300");
         }
+    }
+
+    /// `lama(x)`: isi parameter `&ubah x` saat fungsinya dipanggil.
+    pub(super) fn lama(&mut self, e: &Expr, args: &[Expr]) -> Ty {
+        const KODE: &str = "E0422";
+        let [a] = args else {
+            let pesan = "`lama` memerlukan satu nama parameter `&ubah`, mis. `lama(x)`";
+            self.galat(e.span, pesan.into(), KODE);
+            self.buang(args);
+            return Ty::Galat;
+        };
+        let nama = match &a.kind {
+            ExprKind::Var(n) => Some(n.as_str()),
+            _ => None,
+        };
+        let v = nama.and_then(|n| self.cari(n));
+        if nama.is_some() && v.is_none() {
+            // Nama yang tidak dikenal dilaporkan seperti biasa.
+            self.buang(args);
+            return Ty::Galat;
+        }
+        let param = v.filter(|v| v.id <= self.ctx.jumlah_param);
+        let isi = param.and_then(|v| match &v.ty {
+            Ty::Ref { ubah: true, dalam } => Some((**dalam).clone()),
+            _ => None,
+        });
+        let (pesan, saran) = match (nama, &isi) {
+            _ if self.ctx.closure.is_some() => (
+                "`lama` tidak dapat dipakai di dalam closure".into(),
+                "`lama(x)` berarti isi parameter saat fungsi yang dibuktikan dipanggil, dan closure tidak dibuktikan".into(),
+            ),
+            _ if !self.ctx.boleh_lama => (
+                "`lama` hanya boleh dipakai di `jamin`, `invarian`, dan argumen lemma".into(),
+                match (self.ctx.dalam_kontrak, nama) {
+                    (true, Some(n)) => {
+                        format!("di sini `{n}` sudah berarti isinya saat fungsi dipanggil")
+                    }
+                    _ => "simpan nilainya di awal fungsi, mis. `tetap awal = x;`".into(),
+                },
+            ),
+            (_, Some(_)) => {
+                let t = isi.unwrap_or(Ty::Galat);
+                self.catat_tipe(a.id, t.clone());
+                return t;
+            }
+            (Some(n), None) if param.is_some() => (
+                format!("`{n}` bukan parameter `&ubah`, jadi isinya tidak pernah berubah"),
+                format!("tulis `{n}` saja"),
+            ),
+            (Some(n), None) => (
+                format!("`{n}` bukan parameter `&ubah`"),
+                "`lama(x)` berarti isi parameter saat fungsi dipanggil; untuk variabel lain, simpan nilainya dengan `tetap` sebelum diubah".into(),
+            ),
+            (None, None) => (
+                "`lama` memerlukan nama parameter `&ubah`, bukan ekspresi".into(),
+                "tulis bagiannya di luar, mis. `lama(p).x` atau `lama(a)[i]`".into(),
+            ),
+        };
+        self.galat_saran(e.span, pesan, KODE, saran);
+        Ty::Galat
+    }
+
+    /// Kontrak dan lemma hanya melihat nilai: tolak `apa` yang mengubahnya.
+    pub(super) fn tolak_ubah(&mut self, span: Span, apa: impl FnOnce() -> String) -> bool {
+        if !self.ctx.dalam_kontrak {
+            return false;
+        }
+        let di = match self.ctx.dalam_lemma {
+            true => "lemma",
+            false => "kontrak",
+        };
+        let pesan = format!(
+            "{} di dalam {di}: {di} dibuktikan, tidak dijalankan, jadi tidak dapat mengubah apa pun",
+            apa()
+        );
+        self.galat(span, pesan, "E0423");
+        true
     }
 
     /// Badan lemma mengikuti aturan kontrak dari awal sampai akhir.
@@ -126,7 +211,7 @@ impl Pemeriksa<'_> {
     /// closure yang tidak menghasilkan nilai.
     pub(super) fn lemma(&mut self, e: &Expr, nama: &str, sig: &Sig, args: &[Expr]) -> Ty {
         let sah = [self.ctx.pernyataan, self.ctx.boleh_kosong].contains(&Some(e.id));
-        self.di_kontrak(|s| s.argumen_semua(nama, args, &sig.params, &Ty::Kosong));
+        self.dengan_lama(|s| s.argumen_semua(nama, args, &sig.params, &Ty::Kosong));
         if !sah {
             self.lemma_bukan_nilai(e.span, nama);
             return Ty::Galat;

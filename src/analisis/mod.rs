@@ -312,6 +312,8 @@ struct FungsiCtx {
     sebagai_dasar: u32,
     dalam_selama: u32,
     dalam_jamin: bool,
+    /// Bagian kontrak yang boleh menyebut keadaan awal dengan `lama(x)`.
+    boleh_lama: bool,
     /// Memeriksa klausa kontrak atau lemma, yang tidak pernah dijalankan.
     dalam_kontrak: bool,
     dalam_lemma: bool,
@@ -350,6 +352,7 @@ impl FungsiCtx {
             sebagai_dasar: 0,
             dalam_selama: 0,
             dalam_jamin: false,
+            boleh_lama: false,
             dalam_kontrak: false,
             dalam_lemma: false,
             pernyataan: None,
@@ -401,6 +404,7 @@ pub const BAWAAN: &[&str] = &[
     "daftar",
     PETA_BARU,
     HIMPUNAN_BARU,
+    LAMA,
     "tambah",
     "tmb",
     "panjang",

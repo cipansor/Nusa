@@ -57,6 +57,10 @@ impl<V: Clone> Peta<V> {
         Self::default()
     }
 
+    pub(super) fn kosong(&self) -> bool {
+        self.akar.is_none()
+    }
+
     pub(super) fn get(&self, k: &str) -> Option<&V> {
         let h = hash(k);
         let mut s = self.akar.as_deref()?;

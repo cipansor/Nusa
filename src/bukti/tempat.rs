@@ -5,18 +5,47 @@
 
 use super::*;
 
+/// Pinjaman yang tempatnya lebih dalam dari ini tidak dilacak: setiap baca dan
+/// tulis lewatnya menelusuri seluruh jejaknya.
+const JEJAK_MAKS: usize = 128;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Langkah {
     Medan(String),
     /// Suku indeksnya, yang sudah dihitung.
     Elemen(String),
+    /// Muatan ke sekian dari varian ke sekian. Selama tempat ini dapat
+    /// disebut, variannya tidak dapat diganti.
+    Muatan(usize, usize),
 }
 
-/// Sebuah tempat di dalam variabel `akar`.
+/// Sebuah tempat di dalam variabel.
 #[derive(Clone, Debug)]
 pub(super) struct Jejak {
+    /// Kunci variabelnya, lihat [`Env::kunci`].
     pub(super) akar: String,
     pub(super) langkah: Vec<Langkah>,
+}
+
+impl Jejak {
+    /// Variabel atau pinjaman `nama` sendiri.
+    pub(super) fn nama(nama: &str, env: &Env) -> Self {
+        match (env.pinjaman(nama), env.kunci(nama)) {
+            (Some(t), _) => (**t).clone(),
+            (None, kunci) => Jejak {
+                akar: kunci.unwrap_or(nama).to_string(),
+                langkah: Vec::new(),
+            },
+        }
+    }
+
+    /// Tempat ini, bila cukup dangkal untuk dilacak sebagai pinjaman.
+    pub(super) fn dangkal(self) -> Result<Self, Self> {
+        match self.langkah.len() <= JEJAK_MAKS {
+            true => Ok(self),
+            false => Err(self),
+        }
+    }
 }
 
 impl<'a> Vc<'a> {
@@ -25,14 +54,11 @@ impl<'a> Vc<'a> {
     /// bila `e` bukan tempat di dalam variabel yang dilacak.
     pub(super) fn telusuri(&mut self, e: &'a Expr, j: &mut Jalur) -> (Nl, Option<Jejak>) {
         match &e.kind {
-            ExprKind::Var(n) => match j.env.get(n) {
+            ExprKind::Var(n) => match self.nilai_var(n, j) {
                 Some(v) => {
-                    let jejak = Jejak {
-                        akar: n.clone(),
-                        langkah: Vec::new(),
-                    };
                     let dilacak = !matches!(v.ty, Ty::Ref { .. });
-                    (v.clone(), dilacak.then_some(jejak))
+                    let jejak = dilacak.then(|| Jejak::nama(n, &j.env));
+                    (v, jejak)
                 }
                 None => (self.eks(e, j), None),
             },
@@ -63,6 +89,14 @@ impl<'a> Vc<'a> {
                 (v, jejak)
             }
             _ => (self.eks(e, j), None),
+        }
+    }
+
+    /// Isi variabel atau pinjaman `nama`.
+    pub(super) fn nilai_var(&mut self, nama: &str, j: &Jalur) -> Option<Nl> {
+        match j.env.pinjaman(nama).cloned() {
+            Some(t) => self.baca(&t, j),
+            None => j.env.get(nama).cloned(),
         }
     }
 
@@ -126,12 +160,12 @@ impl<'a> Vc<'a> {
 
     /// `v` disimpan di `jejak`.
     pub(super) fn tulis(&mut self, jejak: &Jejak, v: Nl, j: &mut Jalur) {
-        let Some(lama) = j.env.get(&jejak.akar).cloned() else {
+        let Some(lama) = j.env.isi(&jejak.akar).cloned() else {
             return;
         };
         let baru = self.ganti(&lama, &jejak.langkah, v, j);
-        let baru = self.simpan_atomik(&jejak.akar, baru);
-        j.env.insert(jejak.akar.clone(), baru);
+        let baru = self.simpan_atomik(nama_kunci(&jejak.akar), baru);
+        j.env.setel(jejak.akar.clone(), baru);
     }
 
     /// `d` dengan isi di `langkah` diganti `v`.
@@ -146,6 +180,13 @@ impl<'a> Vc<'a> {
                 };
                 let dalam = self.ganti(&dalam, sisa, v, j);
                 self.setel_medan(d, nama, dalam)
+            }
+            Langkah::Muatan(varian, i) => {
+                let Some(dalam) = self.muatan(d, *varian, *i) else {
+                    return d.clone();
+                };
+                let dalam = self.ganti(&dalam, sisa, v, j);
+                self.setel_muatan(d, *varian, *i, dalam)
             }
             Langkah::Elemen(i) => {
                 let v = match sisa.is_empty() {
@@ -180,31 +221,48 @@ impl<'a> Vc<'a> {
     }
 
     /// Isi `jejak` boleh menjadi apa saja. Panjang larik dan irisannya tetap.
-    pub(super) fn lupakan(&mut self, jejak: &Jejak, j: &mut Jalur) {
-        let Some(lama) = self.baca(jejak, j) else {
-            return;
-        };
+    /// Hasilnya isi barunya, bila tempat itu dilacak.
+    pub(super) fn lupakan(&mut self, jejak: &Jejak, j: &mut Jalur) -> Option<Nl> {
+        let lama = self.baca(jejak, j)?;
         if matches!(lama.ty, Ty::Ref { .. }) {
-            return;
+            return None;
         }
         let nama = jejak.langkah.iter().rev().find_map(|l| match l {
-            Langkah::Medan(m) => Some(m),
-            Langkah::Elemen(_) => None,
+            Langkah::Medan(m) => Some(m.as_str()),
+            _ => None,
         });
-        let nama = nama.unwrap_or(&jejak.akar);
+        let nama = nama.unwrap_or(nama_kunci(&jejak.akar));
         let mut baru = self.sembarang(nama, &lama.ty, j);
         if matches!(lama.ty, Ty::Irisan(_)) {
             baru.panjang = lama.panjang;
         }
-        self.tulis(jejak, baru, j);
+        self.tulis(jejak, baru.clone(), j);
+        Some(baru)
+    }
+
+    /// `tetap nama = &ubah asal`: `nama` menjadi nama lain untuk `asal`.
+    /// `false` bila terlalu dalam untuk dilacak. `asal` tidak dapat dibaca
+    /// selama pinjamannya hidup, jadi isi barunya mewakili isi sesudahnya.
+    pub(super) fn ikat_pinjaman(&mut self, nama: &str, asal: Jejak, j: &mut Jalur) -> bool {
+        match asal.dangkal() {
+            Ok(t) => {
+                j.env.ikat_pinjaman(nama, t);
+                true
+            }
+            Err(t) => {
+                self.lupakan(&t, j);
+                false
+            }
+        }
     }
 
     /// Nilai yang kini ada di `jejak`.
-    fn baca(&mut self, jejak: &Jejak, j: &Jalur) -> Option<Nl> {
-        let mut v = j.env.get(&jejak.akar)?.clone();
+    pub(super) fn baca(&mut self, jejak: &Jejak, j: &Jalur) -> Option<Nl> {
+        let mut v = j.env.isi(&jejak.akar)?.clone();
         for l in &jejak.langkah {
             v = match l {
                 Langkah::Medan(m) => self.medan(&v, m)?,
+                Langkah::Muatan(varian, i) => self.muatan(&v, *varian, *i)?,
                 Langkah::Elemen(i) => match v.ty {
                     Ty::Array(..) | Ty::Irisan(_) => self.elemen_larik(&v, i),
                     _ => return None,

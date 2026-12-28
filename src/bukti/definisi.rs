@@ -138,10 +138,10 @@ impl<'a> Vc<'a> {
     }
 
     /// Lingkungan yang hanya berisi parameter `f`.
-    fn env_param(f: &Fungsi, args: &[Nl]) -> Env {
-        let mut env = Env::new();
+    pub(super) fn env_param(f: &Fungsi, args: &[Nl]) -> Env {
+        let mut env = Env::default();
         for (p, a) in f.params.iter().zip(args) {
-            env.insert(p.nama.clone(), a.clone().bertipe(&p.ty));
+            env.setel(p.nama.clone(), a.clone().bertipe(isi_param(&p.ty)));
         }
         env
     }
@@ -171,24 +171,27 @@ impl<'a> Vc<'a> {
         a.bertipe(ty)
     }
 
-    /// Argumen panggilan `a` untuk parameter `p`. Isi `Daftar` dan pinjaman
-    /// `&ubah` tidak dimodelkan, jadi menjadi larik sembarang.
+    /// Argumen panggilan `a` untuk parameter bertipe `p`.
     pub(super) fn argumen(&mut self, a: &'a Expr, p: Option<&Ty>, j: &mut Jalur) -> Nl {
-        let mut n = self.eks(a, j);
-        let Some(p) = p.map(lihat) else {
-            return n;
-        };
+        let n = self.eks(a, j);
+        match p {
+            Some(p) => self.sesuaikan(n, p, j),
+            None => n,
+        }
+    }
+
+    /// `n` sebagai isi parameter bertipe `p`. Isi `Daftar` tidak dimodelkan,
+    /// jadi menjadi larik sembarang.
+    pub(super) fn sesuaikan(&mut self, mut n: Nl, p: &Ty, j: &mut Jalur) -> Nl {
+        let p = isi_param(p);
         if matches!(p, Ty::Array(..) | Ty::Irisan(_)) {
-            self.lengkapi_panjang(&mut n, j);
             if !matches!(n.ty, Ty::Array(..) | Ty::Irisan(_)) {
                 let isi = self.segar_nilai("isi", p);
                 n = Nl::baru(isi, p.clone()).berpanjang(n.panjang);
             }
+            self.lengkapi_panjang(&mut n, j);
         }
-        match matches!(p, Ty::Ref { .. }) {
-            true => n,
-            false => n.bertipe(p),
-        }
+        n.bertipe(p)
     }
 
     /// Fungsi yang hasilnya tidak diketahui apa-apanya, juga rentangnya:
@@ -391,7 +394,7 @@ impl<'a> Vc<'a> {
             }];
             if info.jamin_matematis() {
                 if !f.params.iter().any(|p| p.nama == "hasil") {
-                    j.env.insert("hasil".into(), sendiri);
+                    j.env.ikat("hasil", sendiri);
                 }
                 for c in &f.jamin {
                     isi.push(self.eks(c, &mut j).term);
@@ -543,7 +546,7 @@ impl<'a> Vc<'a> {
                         n = n.bertipe(t);
                     }
                     let n = self.simpan_atomik(nama, n);
-                    j.env.insert(nama.clone(), n);
+                    j.env.ikat(nama, n);
                     continue;
                 }
                 Stmt::Kembali(Some(e), _) => {
@@ -787,14 +790,12 @@ impl<'a> Vc<'a> {
             return;
         };
         let mut jj = j.clone();
-        jj.env.insert(
-            p.nama.clone(),
-            Nl {
-                term: format!("(- {} 1)", kini.term),
-                rentang: None,
-                ..kini
-            },
-        );
+        let sebelumnya = Nl {
+            term: format!("(- {} 1)", kini.term),
+            rentang: None,
+            ..kini
+        };
+        jj.env.ubah(&p.nama, sebelumnya);
         let syarat = self.domain_argumen(f, &mut jj);
         let turun = self.lebih_kecil(self.indeks, &mut jj);
         let penjaga = dan(&syarat, &turun);
@@ -855,27 +856,23 @@ impl<'a> Vc<'a> {
         }
         let lama = self.spek_mulai();
         let wajib = std::mem::replace(&mut self.bukaan.wajib_turun, false);
-        // Nama parameter berarti parameternya, walau di sini dibayangi.
-        let mut jj = j.clone();
-        let mut args = Vec::with_capacity(f.params.len());
-        for (p, awal) in f.params.iter().zip(&self.params) {
-            // Yang tidak dibayangi mungkin sudah lebih sempit rentangnya.
-            let kini = j.env.get(&p.nama).filter(|v| v.term == awal.term);
-            args.push(kini.unwrap_or(awal).clone());
-            if kini.is_none() {
-                jj.env.insert(p.nama.clone(), awal.clone());
-            }
-        }
+        let mut jj = Jalur {
+            env: j.env.dari_kontrak(),
+            pc: j.pc.clone(),
+            hidup: true,
+        };
         if let Some(h) = &hasil {
             // Nilai yang dikembalikan adalah `f(parameter)` itu sendiri.
             if info.dipakai && info.murni {
+                let args = f.params.iter().filter_map(|p| jj.env.get(&p.nama));
+                let args: Vec<Nl> = args.cloned().collect();
                 let diri = self.sebut(self.indeks, &args, baris, &mut jj);
                 self.tautkan_panjang(h);
                 let h = self.utuh(h);
                 jj.pc.push(format!("(= {} {})", diri.term, h));
             }
             if !f.params.iter().any(|p| p.nama == "hasil") {
-                jj.env.insert("hasil".into(), h.clone());
+                jj.env.ikat("hasil", h.clone());
             }
         }
         let desk = match f.lemma {
