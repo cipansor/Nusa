@@ -1,0 +1,4 @@
+Nama kas: tidak dimengerti: 'salah ketik'
+bukan angka: 'dua puluh ribu'
+Warung Bu Sari: masuk 585000, keluar 165000, saldo 420000
+2 catatan dilewati

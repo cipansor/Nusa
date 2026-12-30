@@ -1,0 +1,19 @@
+0 catatan
+dicatat: beli beras
+dicatat: bayar listrik, air
+dicatat: 
+1. beli beras
+2. bayar listrik, air
+3. 
+3 catatan
+selesai: bayar listrik, air
+tidak ada catatan nomor 9
+kode 1
+tidak ada catatan nomor dua
+1. beli beras
+2. 
+2 catatan
+selesai: beli beras
+selesai: 
+0 catatan
+isi: 0

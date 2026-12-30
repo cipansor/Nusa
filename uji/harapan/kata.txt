@@ -1,0 +1,9 @@
+6 kata: padi | menguning | padi | merunduk | padi | dipanen
+Padi: 3
+Menguning: 1
+Merunduk: 1
+Dipanen: 1
+sebelum koma: padi menguning
+bukan angka: 'gagal'
+panen: 50 karung
+<<<<<1>2>3>4>5>

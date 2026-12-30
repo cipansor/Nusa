@@ -1,0 +1,73 @@
+// Fungsi sebagai nilai: aturan diskon disimpan sebagai data, lalu dipakai,
+// disaring, dan diurutkan. Jalankan dengan `nusa jalan contoh/diskon.ns`.
+
+struk Barang { nama: teks, harga: bil, jumlah: bil }
+struk Aturan { nama: teks, potong: fungsi(&Barang) -> bil }
+
+// `&fungsi(…)` meminjam fungsi, cukup untuk memanggilnya.
+fungsi saring<T>(d: &Daftar<T>, cocok_kah: &fungsi(&T) -> log) -> Daftar<T> {
+    ubah hasil_saring: Daftar<T> = daftar()
+    untuk x dalam d {
+        jika cocok_kah(&x) { hasil_saring.tambah(x) }
+    }
+    kembali hasil_saring
+}
+
+// `&ubah fungsi(…)` juga boleh mengubah variabel milik pemanggilnya.
+fungsi setiap<T>(d: &Daftar<T>, kerjakan: &ubah fungsi(&T)) {
+    untuk x dalam d { kerjakan(&x) }
+}
+
+// Fungsi yang membuat fungsi: `persen` ikut tersimpan di dalamnya.
+fungsi potong_persen(persen: bil) -> fungsi(&Barang) -> bil {
+    kembali |b| b.harga * b.jumlah * persen / 100
+}
+
+fungsi grosir(b: &Barang) -> bil {
+    kembali jika b.jumlah >= 10 { b.jumlah * 500 } lain { 0 }
+}
+
+fungsi terbaik(aturan: &Daftar<Aturan>, b: &Barang) -> bil {
+    ubah pilihan_terbaik = 0
+    untuk i dalam 1..aturan.panjang() {
+        jika aturan[i].potong(b) > aturan[pilihan_terbaik].potong(b) { pilihan_terbaik = i }
+    }
+    kembali pilihan_terbaik
+}
+
+fungsi utama() {
+    ubah barang: Daftar<Barang> = daftar()
+    barang.tambah(Barang { nama: "beras", harga: 14000, jumlah: 5 })
+    barang.tambah(Barang { nama: "telur", harga: 2500, jumlah: 30 })
+    barang.tambah(Barang { nama: "garam", harga: 4000, jumlah: 1 })
+    barang.tambah(Barang { nama: "gula", harga: 16000, jumlah: 2 })
+
+    ubah aturan: Daftar<Aturan> = daftar()
+    aturan.tambah(Aturan { nama: "tanpa diskon", potong: |_| 0 })
+    aturan.tambah(Aturan { nama: "hemat 10%", potong: potong_persen(10) })
+    aturan.tambah(Aturan { nama: "grosir", potong: grosir })
+
+    // Closure melihat dan mengubah `total` di tempatnya.
+    ubah total = 0
+    setiap(&barang, |b| {
+        tetap a = terbaik(&aturan, b)
+        tetap bayar = b.harga * b.jumlah - aturan[a].potong(b)
+        cetak("{b.nama}: {bayar} ({aturan[a].nama})")
+        total += bayar
+    })
+    cetak("total: {total}")
+
+    tetap batas = 10000
+    tetap mahal = saring(&barang, |b| b.harga > batas)
+    cetak("di atas {batas}: {mahal.panjang()} macam")
+
+    // `urutkan` menerima pembanding; tanpa itu, dari yang terkecil.
+    barang.urutkan(|a, b| a.harga * a.jumlah > b.harga * b.jumlah)
+    untuk b dalam barang { tulis(b.nama, " ") }
+    cetak("")
+
+    ubah nama: Daftar<teks> = daftar()
+    untuk b dalam barang { nama.tambah(b.nama) }
+    nama.urutkan()
+    cetak(nama[0], " ", nama[3])
+}

@@ -1,0 +1,8 @@
+(1 * x * x + (0 + 3)) = 28 untuk x = 5
+(x * x + 3) = 28
+rumah (471)
+  unduhan (300)
+  foto (170)
+    liburan (120)
+    keluarga (50)
+dibuang: unduhan, sisa 171

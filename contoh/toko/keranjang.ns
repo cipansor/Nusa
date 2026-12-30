@@ -1,0 +1,33 @@
+// Keranjang belanja. Impornya sendiri: apa yang dilihat berkas ini tidak
+// tergantung pada berkas yang memakainya.
+
+impor Barang, sebutan, rupiah dari "barang"
+
+struk Baris { barang: Barang, banyak: bil }
+
+struk Keranjang { baris: Daftar<Baris> }
+
+fungsi kosong_baru() -> Keranjang {
+    kembali Keranjang { baris: daftar() }
+}
+
+fungsi isi(k: &ubah Keranjang, barang: Barang, banyak: bil) {
+    k.baris.tambah(Baris { barang: barang, banyak: banyak });
+}
+
+fungsi harga_baris(b: &Baris) -> bil {
+    kembali b.barang.harga * b.banyak
+}
+
+fungsi tulis_baris(k: &Keranjang, i: bil) -> teks {
+    tetap b = &k.baris[i];
+    kembali "{b.banyak} x {sebutan(&b.barang)} = {rupiah(harga_baris(b))}"
+}
+
+fungsi total(k: &Keranjang) -> bil {
+    ubah jumlah = 0;
+    untuk i dalam 0..k.baris.panjang() {
+        jumlah += harga_baris(&k.baris[i]);
+    }
+    kembali jumlah
+}

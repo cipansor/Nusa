@@ -1,4 +1,4 @@
-// Teks adalah irisan byte yang tidak dapat diubah (aman, tanpa alokasi).
+// Membaca teks: indeks, panjang, dan perbandingan tidak mengalokasikan memori.
 fungsi hitung_huruf(s: teks, c: huruf) -> bil {
     ubah n: bil = 0;
     ubah i: bil = 0;

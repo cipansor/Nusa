@@ -1,0 +1,36 @@
+// Buku kas: baca catatan "keterangan, jumlah" baris demi baris.
+//
+//   nusa jalan contoh/kas.ns                            ketik sendiri, akhiri dengan Ctrl+D
+//   nusa jalan contoh/kas.ns < uji/masukan/kas.txt      dari berkas
+
+struk Kas { masuk: bil, keluar: bil, ditolak: bil }
+
+// Yang diketik orang bisa apa saja, jadi periksa dulu sebelum dipakai.
+fungsi catat(k: &ubah Kas, catatan: teks) {
+    tetap bagian = catatan.pisah(", ");
+    jika panjang(bagian) != 2 {
+        cetak("tidak dimengerti: '{catatan}'")
+        k.ditolak += 1;
+        kembali
+    }
+    tetap jumlah = bagian[1];
+    jika bukan jumlah.bisa_bil() {
+        cetak("bukan angka: '{jumlah}'")
+        k.ditolak += 1;
+        kembali
+    }
+    tetap n = jumlah sebagai bil;
+    jika n >= 0 { k.masuk += n } lain { k.keluar -= n }
+}
+
+fungsi utama() {
+    tetap nama = baca_baris("Nama kas: ");
+    ubah k = Kas { masuk: 0, keluar: 0, ditolak: 0 };
+    selama ada_baris() {
+        tetap catatan = baca_baris();
+        jika panjang(catatan) > 0 { catat(&ubah k, catatan) }
+    }
+    tetap saldo = k.masuk - k.keluar;
+    cetak("{nama}: masuk {k.masuk}, keluar {k.keluar}, saldo {saldo}")
+    jika k.ditolak > 0 { cetak("{k.ditolak} catatan dilewati") }
+}

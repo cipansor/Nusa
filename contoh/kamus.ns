@@ -1,0 +1,96 @@
+// `Peta<K, V>` dan `Himpunan<T>`: hitungan kata, indeks kata ke baris,
+// dan tabel yang kuncinya struk.
+
+struk Letak { baris: bil, kolom: bil }
+
+enumerasi Jenis { Angka, Kata, Lain }
+
+fungsi jenis_dari(s: teks) -> Jenis {
+    jika s.bisa_bil() { kembali Jenis::Angka }
+    untuk c dalam s {
+        jika c == '_' { kembali Jenis::Lain }
+    }
+    kembali Jenis::Kata
+}
+
+// Kunci dan nilainya generik: apa pun yang dapat dibandingkan dapat dihitung.
+fungsi hitung<K>(isi: &Daftar<K>) -> Peta<K, bil> {
+    ubah p: Peta<K, bil> = peta()
+    untuk x dalam isi { p[x] = p.ambil(x, 0) + 1 }
+    kembali p
+}
+
+fungsi baris_kata(naskah: teks) -> Peta<teks, Daftar<bil>> {
+    ubah indeks: Peta<teks, Daftar<bil>> = peta()
+    untuk i, baris dalam naskah.baris() {
+        untuk kata dalam baris.pisah(" ") {
+            jika !indeks.punya(kata) { indeks[kata] = daftar() }
+            indeks[kata].tambah(i + 1)
+        }
+    }
+    kembali indeks
+}
+
+fungsi utama() {
+    tetap naskah = "padi tumbuh di sawah\nsawah hijau 7 petak\npadi_gogo di ladang 7"
+
+    ubah kata: Daftar<teks> = daftar()
+    untuk baris dalam naskah.baris() {
+        untuk k dalam baris.pisah(" ") { kata.tambah(k) }
+    }
+
+    // Isi peta selalu diulang menurut urutan ditambahkan.
+    cetak("== hitungan ==")
+    ubah hitungan = hitung(&kata)
+    untuk k, n dalam hitungan {
+        jika n > 1 { cetak("{k}: {n} kali") }
+    }
+    cetak("{panjang(hitungan)} kata berbeda dari {panjang(kata)}")
+
+    cetak("== indeks ==")
+    ubah indeks = baris_kata(naskah)
+    untuk k, baris dalam indeks {
+        tulis(k, ":")
+        untuk b dalam baris { tulis(" ", b) }
+        cetak("")
+    }
+
+    // `keluarkan` mengambil nilainya, `hapus` membuangnya.
+    tetap sawah = indeks.keluarkan("sawah")
+    indeks.hapus("tidak ada")
+    cetak("sawah di {panjang(sawah)} baris; sisa {panjang(indeks)} kata")
+
+    cetak("== jenis ==")
+    ubah jenis_kata: Peta<Jenis, Himpunan<teks>> = peta()
+    untuk k dalam kata {
+        tetap j = jenis_dari(k)
+        jika !jenis_kata.punya(j) { jenis_kata[j] = himpunan() }
+        jenis_kata[j].tambah(k)
+    }
+    untuk j, isi dalam jenis_kata {
+        tetap nama = cocok j {
+            kasus Angka -> "angka",
+            kasus Kata -> "kata",
+            kasus Lain -> "lain",
+        }
+        cetak("{nama}: {panjang(isi)}")
+    }
+
+    // Kunci struk dibandingkan menurut isinya.
+    cetak("== papan ==")
+    ubah papan: Peta<Letak, huruf> = peta()
+    untuk i dalam 0..3 { papan[Letak { baris: i, kolom: 2 - i }] = 'x' }
+    papan[Letak { baris: 1, kolom: 1 }] = 'o'
+    untuk b dalam 0..3 {
+        untuk k dalam 0..3 { tulis(papan.ambil(Letak { baris: b, kolom: k }, '.')) }
+        cetak("")
+    }
+
+    // `==` tidak melihat urutan.
+    ubah a: Himpunan<bil> = himpunan()
+    ubah b: Himpunan<bil> = himpunan()
+    untuk i dalam 0..5 { a.tambah(i); b.tambah(4 - i) }
+    cetak(a == b)
+    b.hapus(3)
+    cetak(a == b)
+}

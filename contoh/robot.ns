@@ -1,0 +1,72 @@
+// Pola bersarang dan pola literal: satu `cocok` memeriksa bentuk, arah, dan
+// angka sekaligus. Kompilator memastikan semua kemungkinan tertangani dan
+// menolak `kasus` yang tidak pernah tercapai.
+
+enumerasi Arah { Utara, Timur, Selatan, Barat }
+enumerasi Belok { Kiri, Kanan }
+enumerasi Perintah {
+    Maju(bil),
+    Putar(Belok, bil),
+    Ucap(teks),
+    Salah(teks),
+}
+
+struk Robot { x: bil, y: bil, arah: Arah }
+
+fungsi baca(baris: teks) -> Perintah {
+    tetap kata = baris.pisah(" ");
+    tetap n = jika panjang(kata) > 1 dan kata[1].bisa_bil() { kata[1] sebagai bil } lain { 1 };
+    kembali cocok kata[0] {
+        kasus "maju" -> Perintah::Maju(n),
+        kasus "mundur" -> Perintah::Maju(-n),
+        kasus "kiri" -> Perintah::Putar(Belok::Kiri, n),
+        kasus "kanan" -> Perintah::Putar(Belok::Kanan, n),
+        kasus "halo" -> Perintah::Ucap("halo juga"),
+        lainnya -> Perintah::Salah(baris),
+    }
+}
+
+fungsi putar(a: Arah, b: Belok) -> Arah {
+    tetap kanan = cocok a {
+        kasus Utara -> Arah::Timur,
+        kasus Timur -> Arah::Selatan,
+        kasus Selatan -> Arah::Barat,
+        kasus Barat -> Arah::Utara,
+    };
+    // Belok kiri sama dengan tiga kali belok kanan.
+    kembali cocok b {
+        kasus Kanan -> kanan,
+        kasus Kiri -> putar(putar(kanan, Belok::Kanan), Belok::Kanan),
+    }
+}
+
+fungsi jalankan(r: &ubah Robot, p: Perintah) -> teks {
+    cocok p {
+        kasus Maju(0) { kembali "diam di tempat" }
+        kasus Maju(n) {
+            cocok r.arah {
+                kasus Utara { r.y += n }
+                kasus Selatan { r.y -= n }
+                kasus Timur { r.x += n }
+                kasus Barat { r.x -= n }
+            }
+            kembali "ke ({r.x}, {r.y})"
+        }
+        kasus Putar(_, 0) { kembali "tidak berputar" }
+        kasus Putar(Kiri, 2) { kembali jalankan(r, Perintah::Putar(Belok::Kanan, 2)) }
+        kasus Putar(b, n) {
+            untuk _ dalam 0..n { r.arah = putar(r.arah, b) }
+            kembali "menghadap {r.arah}"
+        }
+        kasus Ucap(s) { kembali "\"{s}\"" }
+        kasus Salah("") { kembali "(kosong)" }
+        kasus Salah(s) { kembali "tidak paham: {s}" }
+    }
+}
+
+fungsi utama() {
+    ubah r = Robot { x: 0, y: 0, arah: Arah::Utara };
+    untuk baris dalam "maju 3,kanan,maju 2,maju 0,kiri 2,mundur 5,kanan 0,halo,,terbang 9,kiri".pisah(",") {
+        cetak("{baris} -> {jalankan(&ubah r, baca(baris))}");
+    }
+}

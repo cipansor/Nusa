@@ -1,6 +1,6 @@
-// Rekursi + kontrak. Perkalian `n * h` TIDAK dapat dibuktikan aman dari
-// kontrak ini (butuh spesifikasi fungsional/induksi), jadi kompiler tetap
-// menyisipkan penjaga runtime: contoh jujur dari model gagal-aman.
+// Rekursi + kontrak. `nusa bukti` membuktikan semuanya: rekursinya berakhir
+// karena `n` mengecil, hasilnya paling sedikit 1, dan perkaliannya muat di
+// `bil` untuk setiap `n` yang diizinkan `perlu`.
 fungsi faktorial(n: bil) -> bil
     perlu n >= 0
     perlu n <= 12

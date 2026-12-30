@@ -1,5 +1,7 @@
-// Harus DITOLAK: Daftar di dalam Daftar (kepemilikan bersarang belum dimodelkan).
+// Harus DITOLAK: elemen yang memiliki heap tidak dapat disalin keluar.
 fungsi utama() -> bil {
     ubah d: Daftar<Daftar<bil>> = daftar();
-    kembali 0
+    d.tambah(daftar());
+    tetap x = d[0];
+    kembali panjang(x)
 }

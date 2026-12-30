@@ -1,0 +1,8 @@
+beras: 63000 (hemat 10%)
+telur: 60000 (grosir)
+garam: 3600 (hemat 10%)
+gula: 28800 (hemat 10%)
+total: 155400
+di atas 10000: 2 macam
+telur beras gula garam 
+beras telur

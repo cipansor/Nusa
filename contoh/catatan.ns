@@ -1,0 +1,46 @@
+// Buku catatan yang tersimpan di catatan.txt.
+//
+//   nusa contoh/catatan.ns tambah "beli beras"
+//   nusa contoh/catatan.ns lihat
+//   nusa contoh/catatan.ns selesai 1
+
+fungsi muat(jalur: teks) -> Daftar<teks> {
+    jika bisa_baca(jalur) { kembali baca_berkas(jalur).baris() }
+    kembali daftar()
+}
+
+fungsi simpan(jalur: teks, d: &Daftar<teks>) {
+    ubah isi = "";
+    untuk c dalam d { isi += "{c}\n" }
+    tulis_berkas(jalur, isi)
+}
+
+fungsi utama() -> bil {
+    tetap jalur = "catatan.txt";
+    tetap a = argumen();
+    jika panjang(a) == 2 dan a[0] == "tambah" {
+        tambah_berkas(jalur, "{a[1]}\n")
+        cetak("dicatat: {a[1]}")
+        kembali 0
+    }
+    ubah semua = muat(jalur);
+    jika panjang(a) == 1 dan a[0] == "lihat" {
+        untuk i dalam 0..panjang(semua) { cetak("{i + 1}. {semua[i]}") }
+        cetak("{panjang(semua)} catatan")
+        kembali 0
+    }
+    jika panjang(a) == 2 dan a[0] == "selesai" {
+        // Yang diketik orang bisa apa saja, jadi periksa dulu.
+        tetap n = jika a[1].bisa_bil() { a[1] sebagai bil } lain { 0 };
+        jika n < 1 atau n > panjang(semua) {
+            cetak("tidak ada catatan nomor {a[1]}")
+            kembali 1
+        }
+        cetak("selesai: {semua[n - 1]}")
+        semua.hapus(n - 1)
+        simpan(jalur, &semua)
+        kembali 0
+    }
+    cetak("pemakaian: tambah <isi> | lihat | selesai <nomor>")
+    kembali 0
+}
